@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/grafana/ai-sdk/provider"
 )
+
+const maxSafeInteger = 1<<53 - 1
 
 func buildAnthropicProviderMetadata(fields map[string]json.RawMessage, usageRaw, iterationsRaw json.RawMessage) (provider.ProviderMetadata, error) {
 	var usage any = map[string]any{}
@@ -22,6 +25,9 @@ func buildAnthropicProviderMetadata(fields map[string]json.RawMessage, usageRaw,
 		"iterations":        mapUsageIterations(rawJSONValue(iterationsRaw)),
 		"container":         mapContainerMetadata(rawJSONValue(fields["container"])),
 		"contextManagement": mapContextManagementMetadata(rawJSONValue(fields["context_management"])),
+	}
+	if serviceTier, ok := resolveServiceTier(usageRaw, fields["service_tier"]); ok {
+		metadata["serviceTier"] = serviceTier
 	}
 	if stopDetails := mapStopDetailsMetadata(rawJSONValue(fields["stop_details"])); stopDetails != nil {
 		metadata["stopDetails"] = stopDetails
@@ -157,6 +163,22 @@ func usageIterationsField(usageRaw json.RawMessage) json.RawMessage {
 	return usage["iterations"]
 }
 
+// resolveServiceTier returns the applied tier from usage.service_tier, falling
+// back to the message's top-level service_tier as compatible providers send it.
+func resolveServiceTier(usageRaw, messageTier json.RawMessage) (string, bool) {
+	var usage struct {
+		ServiceTier *string `json:"service_tier"`
+	}
+	if json.Unmarshal(usageRaw, &usage) == nil && usage.ServiceTier != nil {
+		return *usage.ServiceTier, true
+	}
+	var tier *string
+	if json.Unmarshal(messageTier, &tier) == nil && tier != nil {
+		return *tier, true
+	}
+	return "", false
+}
+
 func messageMetadataFields(raw string) map[string]json.RawMessage {
 	var message map[string]json.RawMessage
 	_ = json.Unmarshal([]byte(raw), &message)
@@ -226,9 +248,52 @@ func mapUsageIterations(value any) any {
 		if tokens, ok := nonzeroJSONNumber(iteration["cache_read_input_tokens"]); ok {
 			mapped["cacheReadInputTokens"] = tokens
 		}
+		if cacheCreation := mapIterationCacheCreation(iteration["cache_creation"]); cacheCreation != nil {
+			mapped["cacheCreation"] = cacheCreation
+		}
 		result = append(result, mapped)
 	}
 	return result
+}
+
+func mapIterationCacheCreation(value any) map[string]any {
+	breakdown, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	mapped := make(map[string]any, 2)
+	nonzero := false
+	for _, field := range []struct {
+		from string
+		to   string
+	}{
+		{from: "ephemeral_5m_input_tokens", to: "ephemeral5mInputTokens"},
+		{from: "ephemeral_1h_input_tokens", to: "ephemeral1hInputTokens"},
+	} {
+		tokens, present, ok := optionalTokenCount(breakdown[field.from])
+		if !ok {
+			return nil
+		}
+		if present {
+			mapped[field.to] = tokens
+			nonzero = nonzero || tokens != 0
+		}
+	}
+	if !nonzero {
+		return nil
+	}
+	return mapped
+}
+
+func optionalTokenCount(value any) (tokens float64, present, ok bool) {
+	if value == nil {
+		return 0, false, true
+	}
+	tokens, isNumber := value.(float64)
+	if !isNumber || tokens < 0 || tokens > maxSafeInteger || tokens != math.Trunc(tokens) {
+		return 0, false, false
+	}
+	return tokens, true, true
 }
 
 func mapStopDetailsMetadata(value any) map[string]any {

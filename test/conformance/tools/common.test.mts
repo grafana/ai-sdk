@@ -24,6 +24,9 @@ import {
   createSourceIdNormalizer,
   normalizeRequestSnapshot,
   parseConfig,
+  parseRequestSnapshots,
+  requestSnapshotForComparison,
+  serializeRequestSnapshots,
   unsupportedGenerateFields,
 } from "./common.mts";
 import { checkRequestSnapshots, requestTargetCases } from "./request-snapshots.mts";
@@ -65,7 +68,72 @@ describe("request snapshot targets", () => {
   });
 });
 
+describe("request snapshot body boundaries", () => {
+  const cases: {
+    name: string;
+    provider: string;
+    method?: string;
+    path: string;
+    expected: string;
+    actual: string;
+    invalid?: string;
+    invalidSnapshot?: string;
+    match: boolean;
+    compareMatch?: boolean;
+  }[] = JSON.parse(
+    readFileSync(new URL("../testdata/request-snapshots/body-cases.json", import.meta.url), "utf8"),
+  );
+
+  for (const tc of cases) {
+    it(tc.name, () => {
+      const req = { method: tc.method ?? "POST", url: tc.path, headers: {} };
+      const invalid = tc.invalid;
+      if (invalid !== undefined) {
+        assert.throws(() => normalizeRequestSnapshot(tc.provider, req, invalid), SyntaxError);
+        return;
+      }
+      const invalidSnapshot = tc.invalidSnapshot;
+      if (invalidSnapshot !== undefined) {
+        assert.throws(() => parseRequestSnapshots(invalidSnapshot), SyntaxError);
+        return;
+      }
+      const serialize = (body: string) =>
+        serializeRequestSnapshots([normalizeRequestSnapshot(tc.provider, req, body)]);
+      const expected = serialize(tc.expected);
+      const actual = serialize(tc.actual);
+      const [expectedSnapshot] = parseRequestSnapshots(expected);
+      const [actualSnapshot] = parseRequestSnapshots(actual);
+      assert.deepEqual(expectedSnapshot.body, JSON.parse(tc.expected));
+      assert.deepEqual(actualSnapshot.body, JSON.parse(tc.actual));
+      assert.equal(actual === expected, tc.match);
+      const project = (snapshot: typeof actualSnapshot) => requestSnapshotForComparison(tc.provider, snapshot);
+      if (tc.match || tc.compareMatch) {
+        assert.deepEqual(project(actualSnapshot), project(expectedSnapshot));
+      } else {
+        assert.notDeepEqual(project(actualSnapshot), project(expectedSnapshot));
+      }
+      assert.deepEqual(actualSnapshot, JSON.parse(actual));
+      assert.deepEqual(expectedSnapshot, JSON.parse(expected));
+    });
+  }
+});
+
 describe("conformance common config", () => {
+  it("orders logical tool names and synthetic object results before conversion", async () => {
+    const result = { zebra: [2, 1], apple: "text" };
+    const tools = buildTools({
+      zebra: { description: "test", inputSchema: { type: "object" }, mockResults: [result] },
+    }, {
+      apple: { id: "anthropic.web_search_20250305" },
+    })!;
+
+    assert.deepEqual(Object.keys(tools), ["apple", "zebra"]);
+    const execute = tools.zebra.execute!;
+    const output = await execute({}, {} as Parameters<typeof execute>[1]);
+    assert.equal(JSON.stringify(output), '{"apple":"text","zebra":[2,1]}');
+    assert.deepEqual(Object.keys(result), ["zebra", "apple"]);
+  });
+
   it("normalizes source IDs consistently", () => {
     const normalize = createSourceIdNormalizer();
 
@@ -369,6 +437,13 @@ describe("fixture config keys", () => {
       assert.throws(() => parseConfig(raw, name), (err: Error) => err.message.includes(`unknown field "${unknown}"`));
     });
   }
+
+  it("rejects conflicting structured output assertions", () => {
+    assert.throws(
+      () => parseConfig("model: test\nassertOutputValue: true\nexpectOutputValidationError: true\n", "conflict.yaml"),
+      /assertOutputValue and expectOutputValidationError are mutually exclusive/,
+    );
+  });
 
   it("accepts every key and keeps payload maps open", () => {
     // Every TypeScript key must appear in all-keys.yaml, which the Go loader

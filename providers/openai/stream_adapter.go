@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 // ongoingToolCall tracks per-output-index tool call state during streaming.
@@ -19,6 +19,7 @@ type ongoingToolCall struct {
 	toolCallID        string
 	containerID       string
 	codeInputDone     bool
+	codeHasDelta      bool
 	toolCallEmitted   bool
 	applyPatchHasDiff bool
 	applyPatchDone    bool
@@ -73,6 +74,7 @@ type streamAdapter struct {
 
 	startEmitted           bool
 	encounteredStreamError bool
+	finishDisposition      provider.StreamDisposition
 	finishResponse         *responses.Response
 	finishReason           provider.FinishReason
 
@@ -87,6 +89,7 @@ type streamAdapter struct {
 	activeReasoning           map[string]*activeReasoningState
 	activeOutputItemIDs       map[int64]string
 	hasFunctionCall           bool
+	hasRefusal                bool
 	responseID                string
 	activeMessagePhase        string
 	hostedToolSearchCallIDs   []string
@@ -148,6 +151,14 @@ func (a *streamAdapter) handleEvent(event responses.ResponseStreamEventUnion, ch
 		if a.br.logprobsRequested && e.JSON.Logprobs.Valid() {
 			a.logprobs = append(a.logprobs, convertTextDeltaLogprobs(e.Logprobs))
 		}
+
+	case responses.ResponseRefusalDeltaEvent:
+		a.hasRefusal = true
+		itemID := a.resolveOptionalOutputItemID(e.ItemID, e.OutputIndex, e.JSON.OutputIndex.Valid())
+		ch <- provider.StreamPart{Type: provider.PartTextDelta, ID: itemID, Delta: e.Delta}
+
+	case responses.ResponseRefusalDoneEvent:
+		a.hasRefusal = true
 
 	case responses.ResponseOutputTextAnnotationAddedEvent:
 		// Accumulate the raw annotation; attached to the text-end metadata.
@@ -230,7 +241,11 @@ func (a *streamAdapter) handleEvent(event responses.ResponseStreamEventUnion, ch
 	case responses.ResponseCodeInterpreterCallCodeDeltaEvent:
 		id := e.ItemID
 		if tc := a.ongoingToolCalls[e.OutputIndex]; tc != nil {
+			if tc.codeInputDone {
+				return
+			}
 			id = tc.toolCallID
+			tc.codeHasDelta = tc.codeHasDelta || e.Delta != ""
 		}
 		ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: id, Delta: jsonEscape(e.Delta)}
 
@@ -260,21 +275,21 @@ func (a *streamAdapter) handleEvent(event responses.ResponseStreamEventUnion, ch
 		a.recordFinish(e.Response)
 
 	case responses.ResponseFailedEvent:
-		if !a.encounteredStreamError {
-			if apiErr := openAIStreamEventError(event, a.requestBody, a.response); apiErr != nil {
-				a.encounteredStreamError = true
-				ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
-			}
+		apiErr, valid := lateOpenAIStreamEventError(event, "", a.requestBody, a.response)
+		if !valid {
+			a.recordStreamError("")
+			ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
+			break
+		}
+		if !a.encounteredStreamError && apiErr != nil {
+			a.encounteredStreamError = true
+			ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
 		}
 		a.recordFailedFinish(e.Response)
 
 	case responses.ResponseErrorEvent:
-		a.recordStreamError("error")
-		apiErr := openAIStreamEventError(event, a.requestBody, a.response)
-		if apiErr == nil {
-			apiErr = provider.NewAPICallError(provider.APICallErrorOptions{Message: e.Message})
-		}
-		ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
+		apiErr, _ := lateOpenAIStreamEventError(event, e.Message, a.requestBody, a.response)
+		a.emitErrorEvent(apiErr, ch)
 
 	default:
 		a.handleRawEvent(event.RawJSON(), ch)
@@ -341,9 +356,7 @@ func (a *streamAdapter) handleOutputItemAdded(e responses.ResponseOutputItemAdde
 		name := a.br.toolNameMapping.toCustomToolName("code_interpreter")
 		a.ongoingToolCalls[e.OutputIndex] = &ongoingToolCall{toolName: name, toolCallID: v.ID, containerID: v.ContainerID}
 		ch <- provider.StreamPart{Type: provider.PartToolInputStart, ID: v.ID, ToolName: name, ProviderExecuted: true}
-		// Seed the input with the container id and an open "code" string, matching
-		// upstream so the accumulated tool input is valid JSON once code deltas land.
-		ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: v.ID, Delta: `{"containerId":"` + v.ContainerID + `","code":"`}
+		ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: v.ID, Delta: `{"containerId":"` + jsonEscape(v.ContainerID) + `","code":"`}
 
 	case responses.ResponseOutputItemImageGenerationCall:
 		name := a.br.toolNameMapping.toCustomToolName("image_generation")
@@ -470,12 +483,13 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 
 	case responses.ResponseFunctionWebSearch:
 		delete(a.ongoingToolCalls, e.OutputIndex)
-		name := a.br.webSearchCustomToolName()
+		result, isError := webSearchResult(v)
 		ch <- provider.StreamPart{
 			Type:       provider.PartToolResult,
 			ToolCallID: v.ID,
-			ToolName:   name,
-			Result:     webSearchOutput(v.Action),
+			ToolName:   a.br.webSearchCustomToolName(),
+			Result:     result,
+			IsError:    isError,
 		}
 		sources := webSearchSources(v.Action, a.generateID)
 		a.hasWebSearchSources = a.hasWebSearchSources || len(sources) > 0
@@ -538,7 +552,10 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 		name := a.br.toolNameMapping.toCustomToolName("code_interpreter")
 		tc := a.ongoingToolCalls[e.OutputIndex]
 		if tc == nil {
-			tc = &ongoingToolCall{toolName: name, toolCallID: v.ID, containerID: v.ContainerID}
+			tc = &ongoingToolCall{toolName: name, toolCallID: v.ID, codeInputDone: true}
+		}
+		if v.JSON.ContainerID.Valid() {
+			tc.containerID = v.ContainerID
 		}
 		a.emitCodeInterpreterToolCall(tc, v.Code, ch)
 		delete(a.ongoingToolCalls, e.OutputIndex)
@@ -671,6 +688,9 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 
 func (a *streamAdapter) emitCodeInterpreterToolCall(tc *ongoingToolCall, code string, ch chan<- provider.StreamPart) {
 	if !tc.codeInputDone {
+		if !tc.codeHasDelta && code != "" {
+			ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: tc.toolCallID, Delta: jsonEscape(code)}
+		}
 		ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: tc.toolCallID, Delta: `"}`}
 		ch <- provider.StreamPart{Type: provider.PartToolInputEnd, ID: tc.toolCallID}
 		tc.codeInputDone = true
@@ -752,7 +772,7 @@ func (a *streamAdapter) handleRawEvent(raw string, ch chan<- provider.StreamPart
 	switch event.Type {
 	case "response.apply_patch_call_operation_diff.delta":
 		ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: tc.toolCallID, Delta: jsonEscape(event.Delta)}
-		tc.applyPatchHasDiff = true
+		tc.applyPatchHasDiff = tc.applyPatchHasDiff || event.Delta != ""
 	case "response.apply_patch_call_operation_diff.done":
 		if !tc.applyPatchHasDiff {
 			ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: tc.toolCallID, Delta: jsonEscape(event.Diff)}
@@ -784,17 +804,27 @@ func jsonEscape(s string) string {
 
 func (a *streamAdapter) recordFinish(resp responses.Response) {
 	if !a.encounteredStreamError {
-		a.finishReason = mapFinishReason(resp.IncompleteDetails.Reason, a.hasFunctionCall)
+		a.finishReason = mapFinishReason(resp.IncompleteDetails.Reason, a.hasFunctionCall, a.hasRefusal)
 	}
 	a.finishResponse = &resp
 }
 
 func (a *streamAdapter) recordFailedFinish(resp responses.Response) {
+	a.finishDisposition = provider.StreamNativeFailedFinish
 	a.finishReason = provider.FinishReason{Unified: provider.FinishReasonError, Raw: "error"}
 	if resp.IncompleteDetails.Reason != "" {
-		a.finishReason = mapFinishReason(resp.IncompleteDetails.Reason, a.hasFunctionCall)
+		a.finishReason = mapFinishReason(resp.IncompleteDetails.Reason, a.hasFunctionCall, a.hasRefusal)
 	}
 	a.finishResponse = &resp
+}
+
+func (a *streamAdapter) emitErrorEvent(apiErr *provider.APICallError, ch chan<- provider.StreamPart) {
+	if apiErr.Stream.Origin == provider.StreamErrorDecode {
+		a.recordStreamError("")
+	} else {
+		a.recordStreamError("error")
+	}
+	ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
 }
 
 func (a *streamAdapter) recordStreamError(raw string) {
@@ -839,6 +869,7 @@ func (a *streamAdapter) flush(ch chan<- provider.StreamPart) {
 	usage := convertResponseUsage(resp.Usage)
 	ch <- provider.StreamPart{
 		Type:             provider.PartFinish,
+		Disposition:      a.finishDisposition,
 		FinishReason:     &a.finishReason,
 		Usage:            &usage,
 		ProviderMetadata: responseMeta(a.providerOptionsName, resp, a.logprobs),

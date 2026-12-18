@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/grafana/ai-sdk/internal/streamrecover"
@@ -42,7 +43,10 @@ const (
 	outcomeError     = "error"
 	outcomeCancelled = "cancelled"
 	outcomeTimeout   = "timeout"
+	outcomeDenied    = "denied"
 )
+
+const errorClassDenied = "denied"
 
 type modelLogger struct {
 	opts normalizedOptions
@@ -59,9 +63,10 @@ func (l *modelLogger) wrapGenerate(ctx context.Context, p middleware.WrapGenerat
 	result, err := p.DoGenerate(ctx)
 	duration := l.opts.clock().Sub(started)
 	if err != nil {
-		attrs := append(commonAttrs(callID, "generate", p.Model), terminalAttrs(duration, outcomeError)...)
-		attrs = append(attrs, errorAttrs(err, l.opts.capture)...)
-		l.log(ctx, EventGenerateError, l.opts.errorLevel, attrs...)
+		outcome, level, errAttrs := l.callError(err)
+		attrs := append(commonAttrs(callID, "generate", p.Model), terminalAttrs(duration, outcome)...)
+		attrs = append(attrs, errAttrs...)
+		l.log(ctx, EventGenerateError, level, attrs...)
 		return nil, err
 	}
 
@@ -412,6 +417,25 @@ func warningAttrs(warnings []provider.Warning) []slog.Attr {
 	return attrs
 }
 
+// callError returns the terminal outcome, level and error attributes of a
+// failed call, classifying a denial with the configured classifier.
+func (l *modelLogger) callError(err error) (string, slog.Level, []slog.Attr) {
+	if l.opts.denied(err) {
+		return outcomeDenied, l.opts.level, withErrorClass(errorAttrs(err, l.opts.capture), errorClassDenied)
+	}
+	return outcomeError, l.opts.errorLevel, errorAttrs(err, l.opts.capture)
+}
+
+// withErrorClass replaces the error classification in attrs.
+func withErrorClass(attrs []slog.Attr, class string) []slog.Attr {
+	for i, attr := range attrs {
+		if attr.Key == "ai_sdk.error.type" {
+			attrs[i] = slog.String("ai_sdk.error.type", class)
+		}
+	}
+	return attrs
+}
+
 func errorAttrs(err error, capture CaptureOptions) []slog.Attr {
 	if err == nil {
 		return nil
@@ -550,7 +574,51 @@ func jsonValueAttr(key string, value any, size int, capture CaptureOptions) slog
 	if size > capture.MaxJSONBytes {
 		return truncatedJSONAttr(key, value, size)
 	}
+	redactBedrockRequestAccount(key, value)
 	return slog.Any(key, value)
+}
+
+func redactBedrockRequestAccount(key string, value any) {
+	object, _ := value.(map[string]any)
+	switch key {
+	case "ai_sdk.request.body":
+		for field, raw := range object {
+			if strings.EqualFold(field, "providerOptions") {
+				options, _ := raw.(map[string]any)
+				redactBedrockProviderOptions(options)
+			}
+		}
+	case "ai_sdk.request.provider_options":
+		redactBedrockProviderOptions(object)
+	}
+}
+
+func redactBedrockProviderOptions(options map[string]any) {
+	gateway, _ := options["gateway"].(map[string]any)
+	for field, raw := range gateway {
+		if !strings.EqualFold(field, "byok") {
+			continue
+		}
+		byok, _ := raw.(map[string]any)
+		switch accounts := byok["bedrock"].(type) {
+		case []any:
+			for _, entry := range accounts {
+				if account, ok := entry.(map[string]any); ok {
+					redactBedrockAccountFields(account)
+				}
+			}
+		case map[string]any:
+			redactBedrockAccountFields(accounts)
+		}
+	}
+}
+
+func redactBedrockAccountFields(account map[string]any) {
+	for name := range account {
+		if strings.EqualFold(name, "accessKeyId") || strings.EqualFold(name, "secretAccessKey") {
+			account[name] = redactedValue
+		}
+	}
 }
 
 func truncatedJSONAttr(key string, value any, size int) slog.Attr {
@@ -666,6 +734,8 @@ func sanitizeTools(tools []provider.Tool, capture CaptureOptions) []provider.Too
 			out[i].InputSchema = nil
 			out[i].InputExamples = nil
 			out[i].Args = nil
+		} else if tool.Type == provider.ToolTypeProvider {
+			out[i].Args = toolArgsForLog(tool)
 		}
 		if !capture.ProviderOptions {
 			out[i].ProviderOptions = nil

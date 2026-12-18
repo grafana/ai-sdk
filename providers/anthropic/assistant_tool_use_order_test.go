@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -178,7 +178,7 @@ func TestBuildParams_AssistantToolUseOrder(t *testing.T) {
 					assert.Empty(t, warnings)
 					assert.Equal(t, tc.prompt(), prompt)
 					require.Len(t, p.Messages, 1)
-					body, err := json.Marshal(p.Messages[0].Content)
+					body, err := json.Marshal(requestMessageContent(t, p.Messages[0]))
 					require.NoError(t, err)
 					assert.JSONEq(t, "["+strings.Join(tc.expected, ",")+"]", string(body))
 				})

@@ -1,0 +1,32 @@
+# Design
+
+## Context
+
+App SDK and its logging module move together from v0.63.4 to v0.64.2. The Gateway already requires Plugin SDK v0.303.1. App SDK v0.64.2 uses that SDK for the platform environment constants and for verification on the plugin server. The current Gateway generator launcher pins v0.63.4 independently of `go.mod`.
+
+## Goals / Non-Goals
+
+**Goals:** Keep the production and in-process authentication paths equivalent at the Gateway boundary. Make the actual generator and runtime version match observable independently of generated output drift.
+
+**Non-goals:** A new authenticator, deployment option, SDK override, scaffold upgrade, resource schema, or provider wire change. Do not change the Vercel baseline, security targets, or module release policy.
+
+## Decisions
+
+1. **Use Plugin SDK verification and preserve the idle refusal explicitly.** Bind the moved constants from `backend/auth`, leaving Gateway JWKS and API-access precedence, validation and errors intact. Keep passing the Gateway authenticator to `plugin.Run`. App SDK v0.64.2 passes it to the Plugin SDK in `ManageOpts.Authentication`; in production the SDK's unary and stream interceptors verify v3 tokens and the App SDK wrappers still check group and namespace. Install the same interceptors in the existing in-process host. Do not invent an authenticator for idle mode: doing so would change the v3 error path. When the Gateway is idle, add a v2 handler middleware through `WithManageOpts`. Plugin SDK `withAuthentication` runs its default and v2 token checks before application middleware. The Gateway guard then rejects a presented token with the prior unauthenticated result, without calling the handler or exposing the token. Mirror token presence handling for the previously guarded v2 health, resource, query, chunked query, and subscribe/publish/run-stream calls. Tokenless health and metrics keep their existing paths. A configured Gateway does not add this middleware, and v3 services do not use this middleware chain in either mode.
+
+2. **Keep Gateway-owned runtime choices.** Select App SDK `TargetAll` explicitly to preserve the runner selection v0.63.4 used before `GF_APP_TARGET` was read. No other environment defaults change. The no-keys/insecure startup refusal remains in composition; when keys exist, the supplied verifier takes precedence. Assert the Gateway's `plugin_idle` event and fixed reason plus actual RPC refusals. The updated SDK still warns at startup that no authenticator is configured; vendor wording and incidental per-request SDK logs are not the Gateway diagnostic contract.
+
+3. **Import exactly one generated launcher.** `@grafana/create-plugin@10.2.2` resolves to `a76cb801a0c86eb31c6bd9d02e437e163feb0830`; its registry contains no migration for an existing App SDK launcher, and `add experimental-app-sdk` intentionally skips existing files. The narrow generated-import exception applies only to `ai-gateway/.config/app-sdk/generate-kinds.mjs`. Generate two disposable frontend-only app fixtures with the same pinned package: `pnpm dlx @grafana/create-plugin@10.2.2 generate --plugin-type app --no-backend --plugin-name sdkprobe --org-name grafana`. From each new `grafana-sdkprobe-app` root, run the scaffold's `pnpm install` (the addition loads the project's Prettier), then establish a clean scratch Git baseline and run `pnpm dlx @grafana/create-plugin@10.2.2 add experimental-app-sdk`. Compare both emitted launchers including the scaffold warning header byte-for-byte and record the digest. Both emitted launchers and the imported file matched byte-for-byte (SHA-256 `f6fe7d67580dd4d435b6717d0f48294da6aea3414e9e6dde8bf0250a81f64bc5`), using Node 26.10.0, pnpm 12.23.0 and the scaffold-resolved Prettier 3.10.2. No update of scaffold metadata or unrelated generated output from the disposable fixtures.
+
+   The [tagged launcher template](https://raw.githubusercontent.com/grafana/plugin-tools/a76cb801a0c86eb31c6bd9d02e437e163feb0830/packages/create-plugin/templates/app-sdk/.config/app-sdk/generate-kinds.mjs) is Git blob `2f2f6ec272a01323b2e86040c3bb462be0130cc4`, SHA-256 `fec704fc7d7f1c99ada339b4b480e6ac8fe0442c8c06dc26fa5e1c736d8d4d7e` before the tool adds its header. The published npm artifact reports integrity `sha512-x6TxEdjnDjKeOWcfd02tplj8mZBNo84mU2cYn9WqZHTkttwk1QGzeyaXK4YHY/4YpshICYw4tV7V+myftPsrlg==`. The launcher reads the pinned direct App SDK requirement in `go.mod`, with a fallback only when there is no matching entry; the Gateway input selects v0.64.2. `pnpm --filter ./ai-gateway generate:kinds` must use the matching official checksummed v0.64.2 release and existing CUE source with no binary override. In packaging validation, prove the selected CLI version matches the `go list -m` runtime version before accepting regeneration. Use a fresh launcher cache for the validation so an older or unused cached binary cannot be mistaken for the one selected; keep the independent generated-output comparison and replace the old source-text assertion for a literal `VERSION` with proof appropriate to a runtime-derived version.
+
+## Risks / Trade-offs
+
+- SDK warning text and auth middleware location change. Use real executable tests to prove tokenless idle health still succeeds and token-bearing idle, invalid, missing or out-of-scope protected calls are refused. Check that handler/provider work does not start on refusal. Exercise valid configured v2 health and v3 requests separately.
+- A successful re-generation can still produce a different access or schema declaration. Inspect generated changes semantically; stop if they modify public routes, permissions, schema or contracts rather than mechanically representing existing declarations.
+- Same-revision Go replacements do not prove published consumption. Preserve first-party requirements and test the source graphs; leave compatible tag coordination and no-replacement verification to the combined release policy.
+- The pinned harness compares against Vercel `768cd3ac4d4940cfe989a32d48dd3701d2ab835e` (`@ai-sdk/anthropic` 4.0.115). No fixture, expected provider request, or baseline change is implied by this Gateway migration.
+
+## Migration Plan
+
+Change the runtime, declared dependency checksums, host adapter and generator together. Verify the existing CUE source generates cleanly, then validate the candidate-source plugin package and protocol suites. No deployment data or settings migration is required. Revert the coordinated runtime and generator as a unit if later rolled back; do not retain mismatched generated output.

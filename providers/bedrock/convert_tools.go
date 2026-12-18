@@ -47,6 +47,9 @@ func prepareTools(tools []provider.Tool, toolChoice *provider.ToolChoice, modelI
 
 	rejectsForcedToolChoice := isAnthropic && rejectsForcedToolUse(modelID) && toolChoice != nil &&
 		(toolChoice.Type == provider.ToolChoiceRequired || toolChoice.Type == provider.ToolChoiceTool)
+	providerToolSelected := func(name string) bool {
+		return !rejectsForcedToolChoice || toolChoice.Type != provider.ToolChoiceTool || name == toolChoice.ToolName
+	}
 	usingAnthropicTools := false
 	var unknownProviderTools []provider.Tool
 
@@ -62,7 +65,7 @@ func prepareTools(tools []provider.Tool, toolChoice *provider.ToolChoice, modelI
 			continue
 		}
 		if t.Type == provider.ToolTypeProvider && isAnthropic {
-			if !rejectsForcedToolChoice || toolChoice.Type != provider.ToolChoiceTool || t.Name == toolChoice.ToolName {
+			if providerToolSelected(t.Name) {
 				usingAnthropicTools = true
 			}
 			if _, ok := anthropicProviderToolBetas[t.ID]; !ok {
@@ -82,7 +85,7 @@ func prepareTools(tools []provider.Tool, toolChoice *provider.ToolChoice, modelI
 	}
 	if usingAnthropicTools {
 		for _, t := range unknownProviderTools {
-			if !rejectsForcedToolChoice || toolChoice.Type != provider.ToolChoiceTool || t.Name == toolChoice.ToolName {
+			if providerToolSelected(t.Name) {
 				res.warnings = append(res.warnings, provider.Warning{Type: provider.WarnUnsupported, Feature: "tool " + t.ID})
 			}
 		}
@@ -149,11 +152,12 @@ func prepareTools(tools []provider.Tool, toolChoice *provider.ToolChoice, modelI
 		}
 	}
 
-	// Function tools: filter to a single tool when toolChoice targets one,
-	// matching upstream's behavior of pruning the tool list for a forced
-	// choice.
+	namedChoice := toolChoice != nil && toolChoice.Type == provider.ToolChoiceTool
+	if isAnthropic && namedChoice && disableParallelToolUse == nil {
+		disableParallelToolUse = new(true)
+	}
 	filteredFunctionTools := functionTools
-	if toolChoice != nil && toolChoice.Type == provider.ToolChoiceTool {
+	if namedChoice && !isAnthropic {
 		filteredFunctionTools = filteredFunctionTools[:0]
 		for _, t := range functionTools {
 			if t.Name == toolChoice.ToolName {

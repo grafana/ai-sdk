@@ -7,6 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { generateText } from "ai";
 import { createGateway } from "@ai-sdk/gateway";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import { redactTelemetryValue } from "@ai-sdk/provider-utils";
 import { buildGoClientCapture, captureGoClient } from "./go-client-capture";
 import { comprehensiveGoldenCase, fileInputGoldenCase, routingGatewayOptions } from "./request-cases";
 import { assertValidRequest } from "./schema";
@@ -18,6 +19,12 @@ before(() => {
   binary = buildGoClientCapture(directory, process.env.GRAFANA_CLIENT_MUTATION_SOURCE);
 });
 after(() => { rmSync(directory, { recursive: true, force: true }); });
+
+async function collect<T>(stream: ReadableStream<T>): Promise<T[]> {
+  const parts: T[] = [];
+  for await (const part of stream) parts.push(part);
+  return parts;
+}
 
 const unary = {
   content: [{ type: "text", text: "hello" }, { type: "text", text: "" }],
@@ -277,19 +284,31 @@ describe("Go and exact-pinned Gateway differential", () => {
     } finally { await server.stop(); }
   });
 
-  for (const [name, gateway] of [
+  for (const [name, gateway, modelID = "grafana/assistant"] of [
     ["routing and request-account controls", routingGatewayOptions],
+    ["Bedrock request accounts", { byok: { bedrock: [{ accessKeyId: "dummy-first", secretAccessKey: "dummy-secret-1" }, { accessKeyId: "dummy-next", secretAccessKey: "dummy-secret-2", region: "us-west-2" }], openai: [{ apiKey: "unchanged-direct" }] } }, "bedrock/profile"],
     ["explicit empty only", { only: [] }],
+    ["ordered Vertex and direct accounts", {
+      models: ["anthropic/fallback"],
+      byok: {
+        vertex: [
+          { project: "project-one", location: "us-east5", googleCredentials: { clientEmail: "first@example.test", privateKey: "dummy-key-one" } },
+          { project: "project-two", location: "global", googleCredentials: { clientEmail: "second@example.test", privateKey: "dummy-key-two" } },
+        ],
+        anthropic: [{ apiKey: "dummy-direct-key" }],
+        openai: [{ apiKey: "dummy-openai-key", organization: "fixture-org", project: "fixture-project" }],
+      },
+    }, "vertex/anthropic/claude-sonnet-4-6"],
   ] as const) {
     for (const streaming of [false, true]) it(`matches typed GatewayOptions with pinned GatewayProviderOptions for ${name} (streaming=${streaming})`, async () => {
       const body = streaming ? 'data: {"type":"stream-start","warnings":[]}\n\ndata: [DONE]\n\n' : JSON.stringify(unary);
       const server = await endpoint(body, 200, streaming ? "text/event-stream" : "application/json");
       try {
         const options: LanguageModelV4CallOptions = { prompt: [{ role: "user", content: [{ type: "text", text: "route" }] }], providerOptions: { gateway: structuredClone(gateway), anthropic: { sendReasoning: false } } };
-        const model = createGateway({ apiKey: "test-key", baseURL: server.baseURL, headers: { "x-access-token": "access-token" } })("grafana/assistant");
+        const model = createGateway({ apiKey: "test-key", baseURL: server.baseURL, headers: { "x-access-token": "access-token" } })(modelID);
         if (streaming) { for await (const _part of (await model.doStream(options)).stream) { /* drain */ } } else await model.doGenerate(options);
         const go = await captureGoClient(binary, {
-          baseURL: server.baseURL, accessToken: "access-token", modelID: "grafana/assistant", mode: streaming ? "stream" : "generate",
+          baseURL: server.baseURL, accessToken: "access-token", modelID, mode: streaming ? "stream" : "generate",
           options: { prompt: options.prompt, providerOptions: { anthropic: { sendReasoning: false } } }, gatewayOptions: gateway,
         });
         assert.equal(go.error, undefined);
@@ -299,6 +318,47 @@ describe("Go and exact-pinned Gateway differential", () => {
       } finally { await server.stop(); }
     });
   }
+
+  it("keeps Bedrock request metadata caller-owned and redacts the pinned telemetry view", async () => {
+    const account = { accessKeyId: "dummy-capture-id", secretAccessKey: "dummy-capture-secret", region: "us-east-2" };
+    const options: LanguageModelV4CallOptions = { prompt: [], providerOptions: { gateway: { byok: { bedrock: [account] } }, bedrock: { requestMetadata: { accessKeyId: "ordinary-metadata" } } } };
+    for (const streaming of [false, true]) {
+      for (const fails of [false, true]) {
+        const body = fails
+          ? JSON.stringify({ error: { type: "invalid_request_error", code: "invalid_request", message: "bad request" } })
+          : streaming ? 'data: {"type":"stream-start","warnings":[]}\n\ndata: [DONE]\n\n' : JSON.stringify(unary);
+        const server = await endpoint(body, fails ? 400 : 200, streaming && !fails ? "text/event-stream" : "application/json");
+        try {
+          const model = createGateway({ apiKey: "test-key", baseURL: server.baseURL })("bedrock/profile");
+          const call = () => streaming ? model.doStream(options) : model.doGenerate(options);
+          const retained: unknown[] = [];
+          if (fails) {
+            await assert.rejects(async () => call(), (err: unknown) => {
+              retained.push((err as { cause: { requestBodyValues: unknown } }).cause.requestBodyValues);
+              return true;
+            });
+          } else {
+            const result = await call();
+            if ("stream" in result) await collect(result.stream);
+            retained.push(result.request?.body);
+          }
+          assert.equal(server.requests.length, 1);
+          const [raw] = retained;
+          const captured = server.requests[0]!.body as LanguageModelV4CallOptions;
+          assert.deepEqual(raw, captured);
+          assert.deepEqual(captured.providerOptions?.gateway, options.providerOptions?.gateway);
+          assert.deepEqual(redactTelemetryValue(raw), {
+            ...captured,
+            providerOptions: {
+              ...captured.providerOptions,
+              gateway: { byok: { bedrock: [{ accessKeyId: "[redacted]", secretAccessKey: "[redacted]", region: "[redacted]" }] } },
+            },
+          });
+          assert.deepEqual(raw, captured);
+        } finally { await server.stop(); }
+      }
+    }
+  });
 
   it("decodes relevant variant fields without rejecting unrelated fields", async () => {
     const tools = [
@@ -336,6 +396,80 @@ describe("Go and exact-pinned Gateway differential", () => {
         assert.equal(got[1].dynamic, false);
         assert.equal(got[2].dynamic, false);
         assert.equal(got[2].preliminary, false);
+      } finally { await server.stop(); }
+    }
+  });
+
+  for (const streaming of [false, true]) it(`projects only the selected warning, source and file arms (streaming=${streaming})`, async () => {
+    const warnings = [
+      { type: "unsupported", feature: "temperature", details: "ignored for this model", message: {}, setting: null },
+      { type: "compatibility", feature: "seed", setting: [] },
+      { type: "deprecated", setting: "maxTokens", message: "use maxOutputTokens", details: 42, feature: [] },
+      { type: "other", message: "notice", feature: false },
+    ];
+    const content = [
+      { type: "source", sourceType: "url", id: "u", url: "https://example.com", title: "web", filename: 42, mediaType: {} },
+      { type: "source", sourceType: "document", id: "d", title: "doc", filename: "f.txt", mediaType: "text/plain", url: false },
+      { type: "file", mediaType: "text/plain", data: { type: "data", data: "YWJj", url: "opaque:inactive", originalUrl: 42 } },
+      { type: "reasoning-file", mediaType: "text/plain", data: { type: "url", url: "opaque:url", originalUrl: "", data: {} } },
+    ];
+    const start = { type: "stream-start", warnings, providerMetadata: false, id: {} };
+    const body = streaming ? [start, ...content].map(part => `data: ${JSON.stringify(part)}\n\n`).join("") : JSON.stringify({ ...unary, warnings, content });
+    const server = await endpoint(body, 200, streaming ? "text/event-stream" : "application/json");
+    try {
+      const model = createGateway({ apiKey: "test", baseURL: server.baseURL })("assistant");
+      const ts = streaming ? await collect((await model.doStream({ prompt: [] })).stream) : await model.doGenerate({ prompt: [] });
+      const go = await captureGoClient(binary, { baseURL: server.baseURL, accessToken: "token", modelID: "assistant", mode: streaming ? "stream" : "generate", options: { prompt: [] } });
+      assert.equal(go.error, undefined);
+      const tsWarnings = Array.isArray(ts) ? (ts[0] as typeof start).warnings : ts.warnings;
+      const tsContent = Array.isArray(ts) ? ts.slice(1) : ts.content;
+      assert.deepEqual(tsWarnings, warnings, "pinned client passes through inactive members");
+      assert.deepEqual(tsContent, content);
+      const gotWarnings = streaming ? go.parts[0].warnings : go.result.warnings;
+      const gotContent = streaming ? go.parts.slice(1) : go.result.content;
+      assert.deepEqual(gotWarnings, [
+        { type: "unsupported", feature: "temperature", details: "ignored for this model" },
+        { type: "compatibility", feature: "seed" },
+        { type: "deprecated", setting: "maxTokens", message: "use maxOutputTokens" },
+        { type: "other", message: "notice" },
+      ]);
+      for (const [i, fields] of [[0, { sourceType: "url", id: "u", url: "https://example.com", title: "web" }], [1, { sourceType: "document", id: "d", title: "doc", filename: "f.txt", mediaType: "text/plain" }]] as const) {
+        assert.equal(gotContent[i].type, "source");
+        const { type: _type, text: _legacyTitle, ...source } = gotContent[i];
+        assert.deepEqual(source, fields);
+      }
+      assert.deepEqual(gotContent.slice(2), [
+        { type: "file", mediaType: "text/plain", data: { type: "data", data: "YWJj" } },
+        { type: "reasoning-file", mediaType: "text/plain", data: { type: "url", url: "opaque:url", originalUrl: "" } },
+      ]);
+      assert.equal(server.requests.length, 2);
+    } finally { await server.stop(); }
+  });
+
+  it("fails explicitly for an unsupported response arm", async () => {
+    const event = { type: "unknown-future" };
+    const later = { type: "text-delta", id: "t", delta: "after" };
+    const document = { ...unary, content: [event] };
+    for (const streaming of [false, true]) {
+      const body = streaming ? `data: ${JSON.stringify(event)}\n\ndata: ${JSON.stringify(later)}\n\n` : JSON.stringify(document);
+      const server = await endpoint(body, 200, streaming ? "text/event-stream" : "application/json");
+      try {
+        const model = createGateway({ apiKey: "test", baseURL: server.baseURL })("assistant");
+        const go = await captureGoClient(binary, { baseURL: server.baseURL, accessToken: "token", modelID: "assistant", mode: streaming ? "stream" : "generate", options: { prompt: [] } });
+        if (streaming) {
+          assert.deepEqual(await collect((await model.doStream({ prompt: [] })).stream), [event, later], "pinned TS passes the event through");
+          assert.equal(go.error, undefined);
+          assert.equal(go.parts.length, 1);
+          assert.equal(go.parts[0].type, "error");
+          assert.equal(go.parts[0].error.isRetryable, false);
+        } else {
+          const ts = await model.doGenerate({ prompt: [] });
+          assert.deepEqual(ts.content, document.content, "pinned TS exposes the unknown arm in the generated content");
+          assert.deepEqual(ts.response?.body, document);
+          assert.equal(go.result, undefined);
+          assert.equal(go.error?.apiError?.isRetryable, false);
+        }
+        assert.equal(server.requests.length, 2);
       } finally { await server.stop(); }
     }
   });
@@ -514,6 +648,86 @@ describe("Go and exact-pinned Gateway differential", () => {
         }
       } finally { await server.stop(); }
     }
+  });
+
+  for (const [name, param] of [["omitted", {}], ["non-null", { param: { field: "opaque" } }]] as const) {
+    for (const mode of ["generate", "stream-setup", "stream-event"] as const) it(`treats ${name} param as opaque in ${mode} errors`, async () => {
+      const committed = mode === "stream-event";
+      const data = { native: { detail: [null, 0, false] } };
+      const error = { type: "internal_server_error", code: "upstream_error", message: "safe failure", ...param };
+      const envelope = { error, evidence: data };
+      const event = { type: "error", error: { ...error, data, statusCode: 502, retryable: true } };
+      const later = { type: "text-delta", id: "t", delta: "after" };
+      const body = committed ? `data: ${JSON.stringify(event)}\n\ndata: ${JSON.stringify(later)}\n\n` : JSON.stringify(envelope);
+      const server = await endpoint(body, committed ? 200 : 502, committed ? "text/event-stream" : "application/json");
+      try {
+        const model = createGateway({ apiKey: "test", baseURL: server.baseURL })("assistant");
+        const go = await captureGoClient(binary, { baseURL: server.baseURL, accessToken: "token", modelID: "assistant", mode: mode === "generate" ? "generate" : "stream", options: { prompt: [] } });
+        if (committed) {
+          const ts = await collect((await model.doStream({ prompt: [] })).stream);
+          assert.deepEqual(ts, [event, later]);
+          assert.equal(go.error, undefined);
+          assert.equal(go.parts.length, 2);
+          assert.equal(go.parts[0].type, "error");
+          assert.deepEqual(go.parts[0].error, { message: error.message, statusCode: 502, isRetryable: true, data });
+          assert.deepEqual(go.parts[1], later);
+        } else {
+          await assert.rejects(Promise.resolve(mode === "generate" ? model.doGenerate({ prompt: [] }) : model.doStream({ prompt: [] })), {
+            type: error.type, statusCode: 502, isRetryable: true, message: error.message,
+          });
+          assert.equal(go.error?.category, error.type);
+          assert.equal(go.error?.code, error.code);
+          assert.equal(go.error?.statusCode, 502);
+          assert.equal(go.error?.isRetryable, true);
+          assert.equal(go.error?.apiError?.responseBody, body);
+          assert.deepEqual(go.error?.apiError?.data, envelope);
+        }
+        assert.equal(server.requests.length, 2);
+      } finally { await server.stop(); }
+    });
+  }
+
+  it("does not treat a nonregistered status/type/code combination as a trusted error", async () => {
+    const error = { type: "invalid_request_error", code: "invalid_request", message: "not trusted" };
+    const server = await endpoint(JSON.stringify({ error }), 502);
+    try {
+      const model = createGateway({ apiKey: "test", baseURL: server.baseURL })("assistant");
+      await assert.rejects(Promise.resolve(model.doGenerate({ prompt: [] })), { type: error.type, statusCode: 502, message: error.message });
+      const go = await captureGoClient(binary, { baseURL: server.baseURL, accessToken: "token", modelID: "assistant", mode: "generate", options: { prompt: [] } });
+      assert.equal(go.error?.category, undefined);
+      assert.equal(go.error?.statusCode, 502);
+      assert.equal(go.error?.isRetryable, false);
+      assert.equal(go.error?.apiError?.data, undefined);
+      assert.equal(go.error?.apiError?.responseBody, undefined);
+      assert.ok(!go.error?.message.includes(error.message));
+      assert.equal(server.requests.length, 2);
+    } finally { await server.stop(); }
+  });
+
+  for (const [name, fields] of [
+    ["nonregistered status", { statusCode: 503 }],
+    ["inconsistent retryability", { retryable: false }],
+    ["null code", { code: null }],
+  ] as const) it(`rejects a committed SSE error with ${name}`, async () => {
+    const event = { type: "error", error: { type: "internal_server_error", code: "upstream_error", message: "not trusted", statusCode: 502, retryable: true, data: { native: "private detail" }, ...fields } };
+    const later = { type: "text-delta", id: "t", delta: "after" };
+    const server = await endpoint(`data: ${JSON.stringify(event)}\n\ndata: ${JSON.stringify(later)}\n\n`, 200, "text/event-stream");
+    try {
+      const model = createGateway({ apiKey: "test", baseURL: server.baseURL })("assistant");
+      assert.deepEqual(await collect((await model.doStream({ prompt: [] })).stream), [event, later]);
+      const go = await captureGoClient(binary, { baseURL: server.baseURL, accessToken: "token", modelID: "assistant", mode: "stream", options: { prompt: [] } });
+      assert.equal(go.error, undefined);
+      assert.equal(go.parts.length, 1, "an invalid event must end the stream before later parts");
+      const part = go.parts[0];
+      assert.equal(part.type, "error");
+      assert.equal(part.error.statusCode, 200);
+      assert.equal(part.error.isRetryable, false);
+      assert.equal(part.error.data, undefined);
+      assert.equal(part.error.responseBody, undefined);
+      assert.ok(!part.error.message.includes(event.error.message));
+      assert.ok(!part.error.message.includes(event.error.data.native));
+      assert.equal(server.requests.length, 2);
+    } finally { await server.stop(); }
   });
 
   it("matches all registered status categories and retryability", async () => {

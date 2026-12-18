@@ -478,3 +478,25 @@ func loadUIFixtureParts(t *testing.T, path string) []provider.StreamPart {
 	require.NoError(t, scanner.Err())
 	return parts
 }
+
+func TestUIConformance_ToolApprovalRequestReason(t *testing.T) {
+	fixtureDir := filepath.Join("ui", "tool-approval-request-reason")
+	parts := loadUIFixtureParts(t, filepath.Join(fixtureDir, "input.jsonl"))
+	expected := loadUIExpected(t, filepath.Join(fixtureDir, "expected.jsonl"))
+	result := aisdk.StreamText(t.Context(), uiFixtureModel{parts: parts},
+		aisdk.WithModelMessages(provider.UserText("transfer")),
+		aisdk.WithTools(aisdk.ToolSet{"transfer": {}}),
+		aisdk.WithGenerateID(func() string { return "approval-1" }),
+		aisdk.WithToolApproval(aisdk.ToolApprovalMap{"transfer": aisdk.ApprovalPolicy(aisdk.ToolApprovalUserApproval, "over budget")}),
+	)
+	var actual []map[string]any
+	for chunk := range result.ToUIMessageStream(aisdk.WithUIMessageStreamGenerateID(func() string { return "message-1" })) {
+		data, err := json.Marshal(chunk)
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal(data, &decoded))
+		actual = append(actual, decoded)
+	}
+	require.NoError(t, result.Err())
+	require.Equal(t, expected, actual)
+}

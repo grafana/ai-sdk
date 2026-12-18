@@ -1,26 +1,42 @@
 {
   "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
   "type": "app",
-  "name": "Grafana AI Gateway",
+  "name": "AI Gateway",
   "id": "grafana-aigateway-app",
   "backend": true,
   "executable": "gpx_aigateway",
   "info": {
-    "description": "Serves ProviderWire language-model calls to configured and request-supplied model providers.",
+    "description": "One API for Anthropic and OpenAI models, called through Grafana with your own provider keys or the models your administrator configures.",
     "author": {
       "name": "Grafana Labs",
       "url": "https://grafana.com"
     },
-    "keywords": ["ai", "llm", "gateway"],
+    "keywords": ["ai", "llm", "gateway", "anthropic", "openai", "byok", "ai sdk"],
     "logos": {
       "small": "img/logo.svg",
       "large": "img/logo.svg"
     },
     "links": [
       {
+        "name": "Documentation",
+        "url": "https://github.com/grafana/ai-sdk/blob/main/ai-gateway/README.md"
+      },
+      {
+        "name": "Authentication",
+        "url": "https://github.com/grafana/ai-sdk/blob/main/docs/guides/gateway-authentication.md"
+      },
+      {
         "name": "Source",
         "url": "https://github.com/grafana/ai-sdk/tree/main/ai-gateway"
+      },
+      {
+        "name": "Report an issue",
+        "url": "https://github.com/grafana/ai-sdk/issues/new"
       }
+    ],
+    "screenshots": [
+      { "name": "Overview", "path": "img/screenshots/overview-dark.png" },
+      { "name": "Overview, light theme", "path": "img/screenshots/overview-light.png" }
     ],
     "version": "%VERSION%",
     "updated": "%TODAY%"
@@ -32,6 +48,46 @@
       "path": "/a/%PLUGIN_ID%/overview",
       "addToNav": true,
       "defaultNav": true
+    },
+    {
+      "type": "page",
+      "name": "Model catalogs",
+      "path": "/a/%PLUGIN_ID%/catalogs",
+      "action": "aigateway.ext.grafana.app/modelcatalogs:get",
+      "addToNav": true
+    },
+    {
+      "type": "page",
+      "name": "Connect coding agent",
+      "path": "/a/%PLUGIN_ID%/connect-coding-agent",
+      "addToNav": true
+    }
+  ],
+  "iam": {
+    "permissions": [
+      { "action": "serviceaccounts:create" },
+      { "action": "serviceaccounts:read", "scope": "serviceaccounts:*" },
+      { "action": "serviceaccounts:write", "scope": "serviceaccounts:*" },
+      { "action": "roles:read", "scope": "roles:*" },
+      { "action": "users.roles:read", "scope": "users:*" },
+      { "action": "users.roles:add", "scope": "permissions:type:delegate" },
+      { "action": "plugins.app:access", "scope": "plugins:id:%PLUGIN_ID%" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs:get" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/chat-completions:get" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/config:get" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/language-model:get" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/messages:get" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/responses:get" }
+    ]
+  },
+  "roles": [
+    {
+      "role": {
+        "name": "Coding agent access",
+        "description": "Access the AI Gateway app API as a coding-agent service account.",
+        "permissions": [{ "action": "plugins.app:access", "scope": "plugins:id:%PLUGIN_ID%" }]
+      },
+      "grants": []
     }
   ],
   "dependencies": {

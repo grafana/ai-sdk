@@ -1,0 +1,16 @@
+model: gpt-4.1-mini
+prompt: First call receipt_step for the item toy train and omit prior_receipt. After that tool result, call receipt_step again for the item toy track with prior_receipt set to the receipt returned by the first tool. Then report the second receipt.
+stopWhenStepCount: 3
+providerOptions:
+  openai-compatible:
+    max_tokens: 112
+tools:
+  receipt_step:
+    description: Echo public arguments and return a receipt derived from them.
+    inputSchema:
+      type: object
+      properties:
+        item: {type: string}
+        prior_receipt: {type: string}
+      required: [item]
+      additionalProperties: false

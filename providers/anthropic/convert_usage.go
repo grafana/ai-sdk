@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -108,10 +108,11 @@ var usageIterationFields = map[string]struct{}{
 	"output_tokens":               {},
 	"cache_creation_input_tokens": {},
 	"cache_read_input_tokens":     {},
+	"cache_creation":              {},
 }
 
 // filterUsageIterations keeps the iteration fields upstream's response schema
-// declares and drops the rest, such as the nested cache_creation breakdown.
+// declares and drops the rest.
 func filterUsageIterations(raw json.RawMessage) (json.RawMessage, error) {
 	var iterations []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &iterations); err != nil {
@@ -129,6 +130,23 @@ func filterUsageIterations(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, fmt.Errorf("marshaling usage iterations: %w", err)
 	}
 	return filtered, nil
+}
+
+func projectUnaryUsage(raw json.RawMessage) (json.RawMessage, json.RawMessage, error) {
+	var usage map[string]json.RawMessage
+	if json.Unmarshal(raw, &usage) != nil || usage["iterations"] == nil {
+		return raw, nil, nil
+	}
+	iterations, err := filterUsageIterations(usage["iterations"])
+	if err != nil {
+		return nil, nil, err
+	}
+	usage["iterations"] = iterations
+	data, err := json.Marshal(usage)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshaling usage metadata: %w", err)
+	}
+	return data, iterations, nil
 }
 
 func convertAnthropicUsage(usage anthropicUsage) provider.Usage {

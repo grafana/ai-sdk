@@ -35,13 +35,38 @@ type APICallError struct {
 	// IsRetryable reports whether the provider considers the failure eligible
 	// for a fresh call. It does not make replaying an established stream safe;
 	// callers must separately ensure no output or effects escaped the attempt.
-	IsRetryable bool            `json:"isRetryable"`
-	Data        json.RawMessage `json:"data,omitempty"`
+	IsRetryable bool                `json:"isRetryable"`
+	Data        json.RawMessage     `json:"data,omitempty"`
+	Stream      *StreamErrorDetails `json:"stream,omitempty"`
 
 	// cause is the in-process underlying error. It is not serialized to JSON
 	// because Go errors are not generally serializable. Reconstructed errors
 	// from JSON have a nil cause.
 	cause error
+}
+
+// StreamErrorOrigin distinguishes a native error event from a local stream failure.
+// Origin alone does not determine whether the stream can continue.
+type StreamErrorOrigin string
+
+const (
+	StreamErrorProvider  StreamErrorOrigin = "provider"
+	StreamErrorDecode    StreamErrorOrigin = "decode"
+	StreamErrorTransport StreamErrorOrigin = "transport"
+)
+
+// StreamErrorDetails carries normalized diagnostics for an in-band failure.
+// For provider events, Code is a JSON string or number, zero StatusCode means
+// unknown, and Data is the provider-selected payload. Call-level fields on
+// APICallError remain independent of this event metadata.
+type StreamErrorDetails struct {
+	Origin      StreamErrorOrigin `json:"origin"`
+	Message     string            `json:"message,omitempty"`
+	Type        *string           `json:"type,omitempty"`
+	Code        json.RawMessage   `json:"code,omitempty"`
+	StatusCode  int               `json:"statusCode,omitempty"`
+	IsRetryable bool              `json:"isRetryable"`
+	Data        json.RawMessage   `json:"data,omitempty"`
 }
 
 var _ error = (*APICallError)(nil)
@@ -65,6 +90,7 @@ type APICallErrorOptions struct {
 	ResponseBody      string
 	IsRetryable       *bool
 	Data              json.RawMessage
+	Stream            *StreamErrorDetails
 	Cause             error
 }
 
@@ -91,6 +117,7 @@ func NewAPICallError(opts APICallErrorOptions) *APICallError {
 		ResponseBody:      opts.ResponseBody,
 		IsRetryable:       retryable,
 		Data:              opts.Data,
+		Stream:            opts.Stream,
 		cause:             opts.Cause,
 	}
 }

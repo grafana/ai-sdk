@@ -1,0 +1,23 @@
+{"type":"message_start","message":{"model":"claude-haiku-4-5-20251001","id":"msg_011ChrhYPDVZfNQkTx6yMAzg","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":818,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":1,"service_tier":"standard","inference_geo":"not_available","speed":"standard"},"diagnostics":null}       }
+{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}          }
+{"type": "ping"}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Based"}            }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" on the look"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ups, here"}  }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'s what I found about"}         }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" Oslo:\n\n**City Information"}       }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":":**\n- **"}               }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"City"}               }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":":** Oslo\n- **River:**"}           }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" Akerselva\n\n**Country Information"}             }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":":**\n- **City"}            }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":":** Oslo\n- **Country:** Norway"}               }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\n\nSo"}   }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" Oslo is the"}             }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" capital city"}           }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" of Norway and is situated"}            }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" along"}               }
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" the Akerselva river."}              }
+{"type":"content_block_stop","index":0           }
+{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":818,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":76}        }
+{"type":"message_stop"          }

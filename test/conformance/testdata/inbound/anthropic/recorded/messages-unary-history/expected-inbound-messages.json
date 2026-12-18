@@ -1,0 +1,87 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "5dd72fb84ef43d8ef38c08d45c90db9a0a9a99af35d3739f6c66014ce8d3e6da",
+    "input.response.json": "c88185a0595eadcaa38b84d83606f597fd72dce80a9c6b296443e6e652aaec63",
+    "recorded-requests.jsonl": "1e3ec4fa026668b05a49d77565eaa4ad362e0a1b97f9ce30a464a586c93c6ebc",
+    "recorded-sdk.json": "144185ea9ea8c924b6afd46664b2e09480a1d74d5e746325c8447d077f588fd6",
+    "recording.json": "f6dcc24a55e859cd8d75562ee8730b84f8dd18b720e611ef2a7df5295ac21cc3"
+  },
+  "capture": {
+    "completed": true,
+    "message": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_011ChrhBddaiASURcjfnNz8r",
+      "role": "assistant",
+      "stopReason": "end_turn",
+      "stopSequence": null,
+      "usage": [
+        55,
+        14,
+        0,
+        0
+      ],
+      "content": [
+        {
+          "type": "text",
+          "text": "The notebook cover is blue and its bookmark is yellow."
+        }
+      ]
+    },
+    "events": [],
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/messages",
+        "credential": "bearer",
+        "status": 200,
+        "model": "claude-haiku-4-5-20251001"
+      }
+    ]
+  },
+  "nativeRequest": {
+    "method": "POST",
+    "path": "/v1/messages",
+    "headers": {
+      "anthropic-version": "2023-06-01",
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "claude-haiku-4-5-20251001",
+      "messages": [
+        {
+          "role": "user",
+          "content": "My notebook has a blue cover.  "
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Its bookmark is yellow."
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "I will use those details.  "
+        },
+        {
+          "role": "user",
+          "content": "What are the colors of the notebook cover and its bookmark?"
+        }
+      ],
+      "max_tokens": 96,
+      "system": [
+        {
+          "type": "text",
+          "text": "Answer in one short, factual sentence."
+        }
+      ]
+    }
+  }
+}

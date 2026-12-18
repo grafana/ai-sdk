@@ -1,11 +1,12 @@
 package aisdk
 
 import (
-	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"strings"
 )
@@ -59,15 +60,11 @@ func maybeSignToolApproval(secret []byte, req *ToolApprovalRequest) error {
 }
 
 func approvalPayload(approvalID, toolCallID, toolName, inputDigest string) ([]byte, error) {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode([]string{"ai-sdk-tool-approval-v1", approvalID, toolCallID, toolName, inputDigest}); err != nil {
+	fields := [5]string{"ai-sdk-tool-approval-v1", approvalID, toolCallID, toolName, inputDigest}
+	payload, err := jsonv2.Marshal(fields, json.DefaultOptionsV1(), jsontext.EscapeForHTML(false), jsontext.EscapeForJS(false))
+	if err != nil {
 		return nil, fmt.Errorf("encoding tool approval payload: %w", err)
 	}
-	payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-	payload = bytes.ReplaceAll(payload, []byte(`\u2028`), []byte("\u2028"))
-	payload = bytes.ReplaceAll(payload, []byte(`\u2029`), []byte("\u2029"))
 	return payload, nil
 }
 

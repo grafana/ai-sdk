@@ -8,9 +8,7 @@
       "type": "tool-call",
       "toolCallId": "tu_1",
       "toolName": "get_weather",
-      "input": {
-        "city": "SF"
-      }
+      "input": "{\"city\":\"SF\"}"
     }
   ],
   "finishReason": {

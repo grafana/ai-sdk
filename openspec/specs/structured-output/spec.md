@@ -47,7 +47,7 @@ The system SHALL provide an `ObjectOutput[T]` implementation that accepts a `sch
 
 ### Requirement: Array output mode
 
-The system SHALL provide ArrayOutput[T] accepting element schema.Schema. Its JSON SHALL be wrapped as {"elements": [...]} in a new schema.Schema via schema.SchemaFromJSON. This SHALL remain the strict provider format with additionalProperties false and elements required. `WithMinItems` and `WithMaxItems` SHALL be `ArrayOption`s that only `Array` accepts, so passing them to `Object`, `ChoiceWithOptions` or `JSON` fails to compile; every `ObjectOption` SHALL also be an `ArrayOption`. They SHALL set optional `minItems` and `maxItems` keywords on the `elements` property; an unset bound SHALL be omitted and zero SHALL be sent as an explicit bound. `Array` SHALL return an error, before any model call, when a bound is negative or the minimum exceeds the maximum.
+The system SHALL provide ArrayOutput[T] accepting element schema.Schema. Its JSON SHALL be wrapped as {"elements": [...]} in a new schema.Schema via schema.SchemaFromJSON. This SHALL remain the strict provider format with additionalProperties false and elements required.
 
 #### Scenario: Generate an array of typed elements
 
@@ -68,6 +68,10 @@ The system SHALL provide ArrayOutput[T] accepting element schema.Schema. Its JSO
 
 - **WHEN** the LLM returns `{}`, `{"elements":null}`, `{"elements":{"name":"Paris"}}` or a document that is not a JSON object
 - **THEN** the result SHALL return an error wrapping `ErrNoObjectGenerated`
+
+### Requirement: Array output bounds
+
+`WithMinItems` and `WithMaxItems` SHALL be `ArrayOption`s that only `Array` accepts, so passing them to `Object`, `ChoiceWithOptions` or `JSON` fails to compile; every `ObjectOption` SHALL also be an `ArrayOption`. They SHALL set optional `minItems` and `maxItems` keywords on the `elements` property; an unset bound SHALL be omitted and zero SHALL be sent as an explicit bound. `Array` SHALL return an error, before any model call, when a bound is negative or the minimum exceeds the maximum.
 
 #### Scenario: Bounds reach the request schema
 
@@ -234,7 +238,7 @@ The system SHALL support combining structured output with tool calling in the sa
 
 ### Requirement: Partial output streaming
 
-StreamTextResult SHALL expose PartialOutputStream() as a channel of json.RawMessage partial snapshots from configured output mode. Partial failures SHALL be silently skipped. Partials SHALL parse only the step's first text part, which is the first text part any text event names, including `text-start`; deltas of other text parts SHALL pass through unparsed. A snapshot SHALL be published when it differs from the last snapshot published in the same step; each step SHALL start with no previous snapshot, as upstream's `start-step` reset does. Every published snapshot SHALL arrive exactly once in production order, losslessly even if consumed after generation. The stream SHALL close only after generation finishes and queued snapshots are delivered.
+StreamTextResult SHALL expose PartialOutputStream() as a channel of json.RawMessage partial snapshots from configured output mode. Partial failures SHALL be silently skipped. A snapshot SHALL be published when it differs from the last snapshot published in the same step; each step SHALL start with no previous snapshot, as upstream's `start-step` reset does.
 
 #### Scenario: Receive partial output during streaming
 
@@ -254,6 +258,15 @@ StreamTextResult SHALL expose PartialOutputStream() as a channel of json.RawMess
 - **WHEN** array output streams `{"elements":[`
 - **THEN** `PartialOutputStream()` SHALL emit `[]`, not `null`
 
+#### Scenario: No Output set
+
+- **WHEN** `Output` is nil
+- **THEN** `PartialOutputStream()` SHALL return a closed channel immediately
+
+### Requirement: Partial output parses the first text part
+
+Partials SHALL parse only the step's first text part, which is the first text part any text event names, including `text-start`; deltas of other text parts SHALL pass through unparsed.
+
 #### Scenario: Another text part interleaves with the output text
 
 - **WHEN** a step starts text parts `t1` and `t2`, and `t2` streams `note` between `t1`'s deltas `{"name":` and `"a"}`
@@ -265,20 +278,19 @@ StreamTextResult SHALL expose PartialOutputStream() as a channel of json.RawMess
 - **WHEN** a step starts `t1` and then `t2`, and `t2` streams a delta before `t1` does
 - **THEN** partials SHALL parse `t1`'s text, not `t2`'s
 
+### Requirement: Partial output delivery is lossless
+
+Every published partial snapshot SHALL arrive exactly once in production order, losslessly even if consumed after generation. The stream SHALL close only after generation finishes and queued snapshots are delivered.
+
 #### Scenario: Partial output consumption starts after the channel buffer is exceeded
 
 - **WHEN** generation produces more distinct partial snapshots than the public channel buffer can hold before the consumer starts reading
 - **THEN** `PartialOutputStream()` SHALL deliver every snapshot exactly once and in production order
 - **AND** structured output generation and result completion SHALL NOT block on the delayed consumer
 
-#### Scenario: No Output set
-
-- **WHEN** `Output` is nil
-- **THEN** `PartialOutputStream()` SHALL return a closed channel immediately
-
 ### Requirement: Array element streaming
 
-The system SHALL provide an `ElementStream()` method on `StreamTextResult` that returns a channel of `json.RawMessage` values, where each value is a complete validated array element. This SHALL only emit elements for array output mode. Every completed element SHALL be delivered exactly once and in array order. The delivered count SHALL carry over between steps, as upstream's single element transform does: a later step's array SHALL deliver only its elements past the number already delivered. The stream SHALL remain lossless when consumption starts after generation, and SHALL close only after generation finishes and all queued elements are delivered, except that for a `BoundedArrayOutput` with a maximum the stream SHALL deliver at most that many elements and SHALL close as soon as an element past the maximum is parsed in any step, and `ElementStreamError()` SHALL then return an error wrapping `ErrInvalidOutputText`. A negative maximum reported by a custom `BoundedArrayOutput` SHALL be treated as zero.
+`StreamTextResult` SHALL provide `ElementStream()`, a channel of `json.RawMessage` values that are complete validated array elements. This SHALL only emit elements for array output mode. Every completed element SHALL be delivered exactly once and in array order. The stream SHALL remain lossless when consumption starts after generation. Its channel SHALL close after generation ends and queued elements have been sent, except that overflow does not wait for generation to end.
 
 #### Scenario: Receive validated elements during array streaming
 
@@ -299,14 +311,9 @@ The system SHALL provide an `ElementStream()` method on `StreamTextResult` that 
 - **THEN** `ElementStream()` SHALL emit no values
 - **AND** the channel SHALL close when generation finishes
 
-#### Scenario: Model streams more elements than the maximum
+### Requirement: Array element count carries over between steps
 
-- **WHEN** the array output sets `WithMaxItems(2)` and the LLM streams four elements
-- **THEN** `ElementStream()` SHALL deliver only the first two elements
-- **AND** the channel SHALL close once the third element is parsed, before generation finishes
-- **AND** `ElementStreamError()` SHALL report the overflow once the channel is closed
-- **AND** `PartialOutputStream()` SHALL still include all four elements
-- **AND** `OutputError()` SHALL wrap `ErrNoObjectGenerated` and report the maximum when this is the final step
+The delivered element count SHALL carry over between steps, as upstream's single element transform does: a later step's array SHALL deliver only its elements past the number already delivered.
 
 #### Scenario: Element count carries over between steps
 
@@ -314,6 +321,19 @@ The system SHALL provide an `ElementStream()` method on `StreamTextResult` that 
 - **THEN** an unbounded `ElementStream()` SHALL deliver a, b and z
 - **AND** with `WithMaxItems(2)` it SHALL deliver a and b, and `ElementStreamError()` SHALL report the overflow
 - **AND** with `WithMaxItems(2)` and a step 2 that streams only x and y, it SHALL deliver a and b, and `ElementStreamError()` SHALL be nil
+
+### Requirement: Array element stream maximum
+
+For a `BoundedArrayOutput`, exceeding the maximum number of schema-valid elements in any step SHALL stop new element publication. `ElementStreamError()` SHALL then return an error wrapping `ErrInvalidOutputText`, without waiting for queued elements to be sent. The channel SHALL close after those elements have been sent. A negative maximum reported by a custom `BoundedArrayOutput` SHALL be treated as zero.
+
+#### Scenario: Model streams more elements than the maximum
+
+- **WHEN** the array output sets `WithMaxItems(2)` and the LLM streams four schema-valid elements
+- **THEN** `ElementStream()` SHALL deliver only the first two elements
+- **AND** `ElementStreamError()` SHALL report the overflow when the third schema-valid element is parsed
+- **AND** the channel SHALL close after sending the first two elements, without waiting for generation to finish
+- **AND** `PartialOutputStream()` SHALL still include all four elements
+- **AND** `OutputError()` SHALL wrap `ErrNoObjectGenerated` and report the maximum when this is the final step
 
 #### Scenario: Later step after an overflow
 
@@ -342,10 +362,28 @@ The system SHALL provide generic free functions in the `output` package for type
 - **WHEN** `output.Value[User](result)` is called but the stored output is a `Recipe`
 - **THEN** it SHALL return an error indicating type mismatch
 
-#### Scenario: TypedElementStream
+### Requirement: Best-effort typed element streaming
 
-- **WHEN** `output.TypedElementStream[City](result)` is called with array output mode
-- **THEN** it SHALL return a channel that emits each element unmarshaled into `City`
+`TypedElementStream[T]` SHALL consume the same channel returned by `ElementStream()`, not a separate copy. It SHALL unmarshal elements into `T` and emit successes in order, omitting failed conversions without recording a result error. Unlike upstream's schema-typed element stream, this Go helper applies a second, consumer-selected type conversion.
+
+#### Scenario: Schema-valid element fails the consumer's type conversion
+
+- **WHEN** the array schema accepts both integers and strings and the model generates the array `[1, "bad", 3]`
+- **THEN** a raw consumer SHALL receive all three elements
+- **AND** a typed consumer using `TypedElementStream[int]` on an identical run SHALL receive only `1` and `3`, in order
+- **AND** the conversion failure SHALL NOT set `ElementStreamError()` or change final output validation
+
+#### Scenario: A conversion failure does not free an element slot
+
+- **WHEN** the second schema-valid element fails conversion to `T` and a third schema-valid element exceeds a maximum of two
+- **THEN** the typed consumer SHALL receive only the successful conversion of the first element
+- **AND** `ElementStreamError()` SHALL report overflow, not the conversion failure
+
+#### Scenario: Typed channel closes after its source is drained
+
+- **WHEN** the raw element stream ends, including after overflow or cancellation of generation
+- **THEN** the typed channel SHALL close after it has processed the remaining raw elements and sent all successful conversions
+- **AND** cancellation alone SHALL NOT set `ElementStreamError()` or bypass a blocked send to an undrained typed channel
 
 ### Requirement: Convenience wrappers GenerateObject and StreamObject
 
@@ -449,3 +487,13 @@ Repair SHALL preserve original text, content, full/UI chunks, partial/array-elem
 - **WHEN** a builtin structured output rejects malformed JSON or schema-invalid JSON
 - **THEN** the callback's error SHALL satisfy `errors.Is(err, aisdk.ErrNoObjectGenerated)` and `errors.Is(err, aisdk.ErrInvalidOutputText)`
 - **AND** the underlying JSON parse or schema validation error SHALL be discoverable with `errors.As`
+
+### Requirement: Partial snapshot JSON equality
+
+Within a step, partial snapshots SHALL deduplicate as parsed JSON with number spellings preserved. Object member order and insignificant whitespace SHALL NOT affect equality; array order SHALL matter. Publication SHALL deliver the original snapshot bytes. For JSON object snapshots, the pinned TypeScript SDK instead compares serialized JavaScript values, which can distinguish reordered members.
+
+#### Scenario: Number spellings change
+
+- **WHEN** a number changes from `9007199254740992` to `9007199254740993`, or from `1` to `1.0`
+- **THEN** Go SHALL publish the new snapshot; the pinned TypeScript SDK may suppress it after parsing JavaScript numbers
+- **AND** Go MAY flush the associated text delta earlier without changing the assembled text of any part

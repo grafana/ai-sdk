@@ -8,9 +8,10 @@ import (
 	"strings"
 
 	"github.com/grafana/ai-sdk/internal/mediatype"
+	"github.com/grafana/ai-sdk/internal/toolhistory"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 // convertUserMessage converts a user message to a single input message item.
@@ -289,14 +290,13 @@ func convertToolMessage(msg provider.Message, ctx inputConversionContext) ([]res
 	for _, part := range msg.Content {
 		switch part.Type {
 		case provider.ContentPartTypeToolResult:
-			item, itemWarnings, err := convertProviderToolResult(part, ctx)
+			var itemWarnings []provider.Warning
+			var err error
+			items, itemWarnings, err = appendProviderToolResult(items, part, ctx)
 			if err != nil {
 				return nil, nil, err
 			}
 			warnings = append(warnings, itemWarnings...)
-			if item != nil {
-				items = append(items, *item)
-			}
 
 		case provider.ContentPartTypeToolApprovalResponse:
 			approvalID := part.ApprovalID
@@ -324,7 +324,7 @@ func serializeToolCallArguments(input []byte) string {
 	if len(input) == 0 || string(input) == "null" {
 		return "{}"
 	}
-	return string(input)
+	return toolhistory.Arguments(string(input))
 }
 
 // toolResultOutputString renders a tool result output to its string form.
@@ -433,7 +433,23 @@ func promptCacheBreakpoint(opts provider.ProviderOptions, providerOptionsName st
 	return po.PromptCacheBreakpoint
 }
 
+type ignoredPartOption struct{}
+
+func (*ignoredPartOption) UnmarshalJSON([]byte) error { return nil }
+
 func openAIPartOptionsFor(opts provider.ProviderOptions, providerOptionsName string) OpenAIPartOptions {
+	if raw, ok := opts[providerOptionsName].(provider.RawProviderOption); ok {
+		var po OpenAIPartOptions
+		// Additional tools are validated only on the paths that replay them.
+		view := struct {
+			*OpenAIPartOptions
+			AdditionalTools ignoredPartOption `json:"additionalTools"`
+		}{OpenAIPartOptions: &po}
+		if err := json.Unmarshal(raw.Raw, &view); err != nil {
+			return OpenAIPartOptions{}
+		}
+		return po
+	}
 	po, ok, err := provider.ResolveOption[OpenAIPartOptions](opts, providerOptionsName)
 	if err != nil || !ok {
 		return OpenAIPartOptions{}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/grafana/agento11y/go/agento11y"
+	"github.com/grafana/ai-sdk/internal/dataurl"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -116,30 +117,19 @@ func mediaDataURL(data *provider.DataContent) (rawURL, mediaType, path string, o
 }
 
 func mediaTypeFromDataURL(value string) (string, bool) {
-	trimmed := strings.TrimSpace(value)
-	if !strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+	parsed, ok := dataurl.Parse(value)
+	if !ok || parsed.Payload == "" {
 		return "", false
 	}
-	header, payload, found := strings.Cut(trimmed[len("data:"):], ",")
-	if !found || payload == "" {
-		return "", false
-	}
-
-	base64Encoded := false
-	mediaHeader := header
-	if index := strings.LastIndex(header, ";"); index >= 0 && strings.EqualFold(strings.TrimSpace(header[index+1:]), "base64") {
-		base64Encoded = true
-		mediaHeader = header[:index]
-	}
-	mediaType := concreteMediaType(mediaHeader)
+	mediaType := concreteMediaType(parsed.MediaHeader)
 	if mediaType == "" {
 		return "", false
 	}
-	decodedPayload, err := url.PathUnescape(payload)
+	decodedPayload, err := url.PathUnescape(parsed.Payload)
 	if err != nil {
 		return "", false
 	}
-	if base64Encoded {
+	if parsed.Base64Marker != "" {
 		return mediaType, validBase64(decodedPayload)
 	}
 	return mediaType, true

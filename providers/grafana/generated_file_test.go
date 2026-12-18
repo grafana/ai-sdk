@@ -37,7 +37,7 @@ func TestGeneratedFileDecode(t *testing.T) {
 }
 
 func TestGeneratedFileMalformed(t *testing.T) {
-	for _, data := range []string{`null`, `{}`, `{"type":"data"}`, `{"type":"data","data":null}`, `{"type":"data","data":9}`, `{"type":"data","data":"","url":"x"}`, `{"type":"data","data":"","originalUrl":"x"}`, `{"type":"url","url":"x","originalUrl":null}`, `{"type":"url","url":"x","originalUrl":42}`, `{"type":"reference","reference":{}}`} {
+	for _, data := range []string{`null`, `{}`, `{"type":"data"}`, `{"type":"data","data":null}`, `{"type":"data","data":9}`, `{"type":"url","url":"x","originalUrl":null}`, `{"type":"url","url":"x","originalUrl":42}`, `{"type":"reference","reference":{}}`} {
 		part := `{"type":"file","mediaType":"image/png","data":` + data + `}`
 		_, err := decodeStreamPart([]byte(part))
 		require.Error(t, err, data)

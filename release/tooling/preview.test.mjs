@@ -10,6 +10,7 @@ const silent = Object.fromEntries(['debug', 'info', 'warn', 'error', 'trace'].ma
 setLogger(silent);
 
 const modules = {
+  'ai-gateway/go.mod': 'module github.com/grafana/ai-sdk/ai-gateway\n\nrequire github.com/grafana/ai-sdk v0.1.0-alpha.1\n\nreplace github.com/grafana/ai-sdk => ..\n',
   'providers/openai/go.mod': 'module github.com/grafana/ai-sdk/providers/openai\n\nrequire github.com/grafana/ai-sdk v0.1.0-alpha.1\n',
   'middleware/logger/go.mod': 'module github.com/grafana/ai-sdk/middleware/logger\n\nrequire github.com/grafana/ai-sdk v0.1.0-alpha.1\n',
 };
@@ -25,11 +26,13 @@ function repository() {
       yield { sha: 'a'.repeat(40), message: 'fix: root behavior', files: ['stream.go'] };
       yield { sha: 'b'.repeat(40), message: 'fix: provider behavior', files: ['providers/openai/model.go'] };
       yield { sha: 'c'.repeat(40), message: 'fix: middleware behavior', files: ['middleware/logger/logger.go'] };
+      yield { sha: 'd'.repeat(40), message: 'fix: Gateway behavior', files: ['ai-gateway/pkg/gateway/gateway.go'] };
     },
     findFilesByFilenameAndRef: async () => Object.keys(modules),
     getFileContentsOnBranch: async path => ({ parsedContent: modules[path] }),
     buildChangeSet: async updates => new Map(updates.map(update => [
-      update.path, { originalContent: modules[update.path] ?? '', content: modules[update.path] ? update.updater.updateContent(modules[update.path]) : 'generated' },
+      update.path, { originalContent: modules[update.path] ?? '', content: modules[update.path] ? update.updater.updateContent(modules[update.path]) :
+        update.path === '.release-please-manifest.json' ? update.updater.updateContent('{".":"0.1.0-alpha.1"}') : 'generated' },
     ])),
   };
 }
@@ -45,13 +48,21 @@ test('pinned release-please selects root without downstream proposals', async ()
   assert.doesNotMatch(candidates[0].body.toString(), /provider behavior|middleware behavior/);
 });
 
-test('default preview combines library proposals into one release pull request', async () => {
-  const candidates = await prepareCandidates(repository());
-  assert.deepEqual(candidates.map(candidate => candidate.headRefName), ['release-please--branches--main']);
-  assert.equal(candidates[0].title.toString(), 'chore: release main');
-  assert.deepEqual(candidates[0].updates.map(update => update.path).sort(), [
-    '.release-please-manifest.json', 'CHANGELOG.md', 'middleware/logger/CHANGELOG.md', 'providers/openai/CHANGELOG.md',
+test('offline preview combines Gateway and libraries with released requirements', async () => {
+  const { proposals } = await preview(repository());
+  assert.deepEqual(proposals.map(proposal => proposal.branch), ['release-please--branches--main']);
+  const [proposal] = proposals;
+  assert.equal(proposal.title, 'chore: release main');
+  assert.match(proposal.body, /<summary>ai-gateway: 0\.1\.0-alpha\.1<\/summary>[\s\S]*Gateway behavior/);
+  const changes = new Map(proposal.changes.map(change => [change.path, change]));
+  assert.deepEqual([...changes.keys()].sort(), [
+    '.release-please-manifest.json', 'CHANGELOG.md', 'ai-gateway/CHANGELOG.md', 'ai-gateway/go.mod',
+    'middleware/logger/CHANGELOG.md', 'middleware/logger/go.mod', 'providers/openai/CHANGELOG.md', 'providers/openai/go.mod',
   ]);
+  assert.equal(JSON.parse(changes.get('.release-please-manifest.json').after)['ai-gateway'], '0.1.0-alpha.1');
+  const gateway = changes.get('ai-gateway/go.mod');
+  assert.equal(gateway.after, gateway.before.replace('require github.com/grafana/ai-sdk v0.1.0-alpha.1',
+    'require github.com/grafana/ai-sdk v0.1.0-alpha.2'));
 });
 
 test('unknown component fails instead of returning a misleading empty preview', async () => {
@@ -70,9 +81,9 @@ test('preview reports source revision and generated contents', async () => {
   assert.equal(result.sha, 'base');
   assert.equal(result.proposals.length, 1);
   assert.deepEqual(result.proposals[0].changes.map(change => change.path), [
-    'CHANGELOG.md', '.release-please-manifest.json', 'middleware/logger/go.mod', 'providers/openai/go.mod',
+    'CHANGELOG.md', '.release-please-manifest.json', 'ai-gateway/go.mod', 'middleware/logger/go.mod', 'providers/openai/go.mod',
   ]);
-  assert.match(result.proposals[0].changes[3].after, /github.com\/grafana\/ai-sdk v0\.1\.0-alpha\.2\n/);
+  assert.match(result.proposals[0].changes[4].after, /github.com\/grafana\/ai-sdk v0\.1\.0-alpha\.2\n/);
 });
 
 test('read-only transport blocks writes, GraphQL mutations, and other hosts', async () => {
@@ -95,17 +106,43 @@ test('read-only transport blocks writes, GraphQL mutations, and other hosts', as
   assert.ok(sent.every(request => request.options.redirect === 'error'));
 });
 
-test('supported commit override recovers intent from an unparsable dependency body', () => {
+test('pinned parser recovers from a malformed dependency body without losing release metadata', () => {
   const commit = {
     sha: 'd'.repeat(40), files: ['package.json'],
-    message: 'fix(deps): update dependencies\n\n[link](https://example.com/\n',
+    message: 'fix(deps): update dependencies\n\n[link](https://example.com/\n\n' +
+      'BREAKING CHANGE: required API changed\nRelease-As: 1.2.3\nRefs: #42',
   };
-  assert.deepEqual(parseConventionalCommits([commit], silent), []);
+  const diagnostics = [];
+  const logger = { ...silent, debug: message => diagnostics.push(message) };
+  const [parsed] = parseConventionalCommits([commit], logger).filter(entry => entry.type === 'fix');
+  assert.deepEqual(diagnostics, []);
+  assert.ok(parsed);
+  assert.equal(parsed.scope, 'deps');
+  assert.equal(parsed.breaking, true);
+  assert.deepEqual(parsed.notes, [
+    { title: 'BREAKING CHANGE', text: 'required API changed' },
+    { title: 'RELEASE AS', text: '1.2.3' },
+  ]);
+  assert.deepEqual(parsed.references, [{ prefix: '#', action: 'Refs', issue: '42' }]);
+});
+
+test('supported commit override recovers intent after a parser diagnostic', () => {
+  const commit = {
+    sha: 'd'.repeat(40), files: ['package.json'],
+    message: 'fix(deps: update dependencies\n\nDependency changelog',
+  };
+  const diagnostics = [];
+  const logger = { ...silent, debug: message => diagnostics.push(message) };
+  assert.deepEqual(parseConventionalCommits([commit], logger), []);
+  assert.ok(diagnostics.some(message => message.startsWith(`commit could not be parsed: ${commit.sha} `)));
+  diagnostics.length = 0;
   commit.pullRequest = {
     body: 'Original description\n\nBEGIN_COMMIT_OVERRIDE\nfix(deps): update dependencies\nEND_COMMIT_OVERRIDE',
   };
-  const parsed = parseConventionalCommits([commit], silent);
+  const parsed = parseConventionalCommits([commit], logger);
   assert.equal(parsed.length, 1);
   assert.equal(parsed[0].type, 'fix');
   assert.equal(parsed[0].scope, 'deps');
+  assert.equal(parsed[0].bareMessage, 'update dependencies');
+  assert.deepEqual(diagnostics, []);
 });

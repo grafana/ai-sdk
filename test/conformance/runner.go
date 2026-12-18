@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +25,8 @@ import (
 	"github.com/grafana/ai-sdk/output"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/schema"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
@@ -38,15 +42,11 @@ const (
 )
 
 type Config struct {
-	Operation Operation       `yaml:"operation,omitempty"`
-	Model     string          `yaml:"model"`
-	System    string          `yaml:"system,omitempty"`
-	Prompt    string          `yaml:"prompt,omitempty"`
-	Messages  []MessageConfig `yaml:"messages,omitempty"`
-	// AllowSystemInMessages is read by the generation tools, where upstream
-	// rejects system messages in messages unless it is set. Go replay accepts
-	// them without the opt-in, so the field is declared only to keep the
-	// accepted keys aligned with the tools.
+	Operation             Operation                     `yaml:"operation,omitempty"`
+	Model                 string                        `yaml:"model"`
+	System                string                        `yaml:"system,omitempty"`
+	Prompt                string                        `yaml:"prompt,omitempty"`
+	Messages              []MessageConfig               `yaml:"messages,omitempty"`
 	AllowSystemInMessages bool                          `yaml:"allowSystemInMessages,omitempty"`
 	UIMessages            []UIMessageConfig             `yaml:"uiMessages,omitempty"`
 	StopWhenStepCount     int                           `yaml:"stopWhenStepCount,omitempty"`
@@ -59,11 +59,13 @@ type Config struct {
 	Tools                 map[string]ToolConfig         `yaml:"tools,omitempty"`
 	ProviderTools         map[string]ProviderToolConfig `yaml:"providerTools,omitempty"`
 	ResponseFormat        *ResponseFormatConfig         `yaml:"responseFormat,omitempty"`
-	AssertOutputValue     bool                          `yaml:"assertOutputValue,omitempty"`
 	Approval              *ApprovalConfig               `yaml:"approval,omitempty"`
 	Approvals             []ApprovalConfig              `yaml:"approvals,omitempty"`
 	ExpectStreamError     bool                          `yaml:"expectStreamError,omitempty"`
 	MaxRetries            *int                          `yaml:"maxRetries,omitempty"`
+
+	AssertOutputValue           bool `yaml:"assertOutputValue,omitempty"`
+	ExpectOutputValidationError bool `yaml:"expectOutputValidationError,omitempty"`
 }
 
 type UIMessageConfig struct {
@@ -230,6 +232,9 @@ func LoadConfig(path string) (*Config, error) {
 	if cfg.Operation != OperationStream && cfg.Operation != OperationGenerate {
 		return nil, fmt.Errorf("unknown operation %q", cfg.Operation)
 	}
+	if cfg.AssertOutputValue && cfg.ExpectOutputValidationError {
+		return nil, fmt.Errorf("assertOutputValue and expectOutputValidationError are mutually exclusive")
+	}
 	if cfg.Operation == OperationGenerate {
 		var unsupported []string
 		if len(cfg.UIMessages) > 0 {
@@ -261,6 +266,9 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		if cfg.AssertOutputValue {
 			unsupported = append(unsupported, "assertOutputValue")
+		}
+		if cfg.ExpectOutputValidationError {
+			unsupported = append(unsupported, "expectOutputValidationError")
 		}
 		if cfg.ExpectStreamError {
 			unsupported = append(unsupported, "expectStreamError")
@@ -416,6 +424,7 @@ func (cfg *Config) BuildToolSet() (aisdk.ToolSet, error) {
 func (cfg *Config) buildStreamOptions(messages []provider.Message, tools aisdk.ToolSet, providerOpts []provider.ProviderOption, stopConditions []aisdk.StopCondition, out aisdk.Output, responseFormat *provider.ResponseFormat) []aisdk.StreamOption {
 	streamOpts := []aisdk.StreamOption{
 		aisdk.WithModelMessages(messages...),
+		aisdk.WithAllowSystemInMessages(cfg.AllowSystemInMessages),
 		aisdk.WithTools(tools),
 		aisdk.WithStopWhen(stopConditions...),
 		aisdk.WithProviderOptions(providerOpts...),
@@ -766,15 +775,73 @@ func (ptc *ProviderToolConfig) buildTool() (aisdk.Tool, error) {
 
 // --- Replay Server ---
 
+const replayUnaryInput = "input.response.json"
+
 type ReplayServer struct {
 	Server           *httptest.Server
 	providerName     string
 	counter          atomic.Int32
-	fixtures         [][]byte
+	fixtures         []func(http.ResponseWriter)
 	generateResponse []byte
 	framing          Framing
 	requestsMu       sync.Mutex
 	requests         []RequestSnapshot
+}
+
+func replayInputFiles(dir string, operation Operation) ([]string, error) {
+	suffix := ".chunks.txt"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		isRawSSE := strings.HasPrefix(name, "input") && strings.HasSuffix(name, ".sse")
+		isStreamInput := isRawSSE || (strings.HasPrefix(name, "input") && strings.HasSuffix(name, ".chunks.txt"))
+		if name != replayUnaryInput && !isStreamInput {
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			return nil, fmt.Errorf("replay input %s is not a regular file", filepath.Join(dir, name))
+		}
+		if isRawSSE {
+			suffix = ".sse"
+		}
+		names = append(names, name)
+	}
+	hasUnary := slices.Contains(names, replayUnaryInput)
+	if operation == OperationGenerate || (operation == "" && hasUnary) {
+		if !hasUnary {
+			return nil, fmt.Errorf("unary replay input is required: missing %s (found %v)", replayUnaryInput, names)
+		}
+		if len(names) != 1 {
+			return nil, fmt.Errorf("unary replay requires only %s; found %v", replayUnaryInput, names)
+		}
+		return names, nil
+	}
+	if hasUnary {
+		return nil, fmt.Errorf("stream replay cannot include %s", replayUnaryInput)
+	}
+	single := "input" + suffix
+	if slices.Contains(names, single) {
+		if len(names) != 1 {
+			return nil, fmt.Errorf("%s cannot be combined with other replay inputs: %v", single, names)
+		}
+		return names, nil
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("no streaming replay inputs found in %s", dir)
+	}
+	ordered := make([]string, len(names))
+	for i := range ordered {
+		name := fmt.Sprintf("input-%d%s", i+1, suffix)
+		if !slices.Contains(names, name) {
+			return nil, fmt.Errorf("numbered replay inputs must be contiguous: missing %s (found %v)", name, names)
+		}
+		ordered[i] = name
+	}
+	return ordered, nil
 }
 
 // NewReplayServer creates a replay server using the default SSE framing used by
@@ -783,36 +850,51 @@ func NewReplayServer(fixtureDir string, providerName string) (*ReplayServer, err
 	return NewReplayServerWithFraming(fixtureDir, providerName, SSEFraming{})
 }
 
+// NewTLSReplayServer creates an SSE replay server with test-only TLS.
+func NewTLSReplayServer(fixtureDir, providerName string) (*ReplayServer, error) {
+	return newReplayServer(fixtureDir, providerName, SSEFraming{}, httptest.NewTLSServer)
+}
+
 // NewReplayServerWithFraming creates a replay server with a pluggable wire
 // framing strategy. Use this for Bedrock fixtures (BedrockFraming) so the
 // response body matches the AWS Smithy event-stream binary format the Go
 // Bedrock provider expects.
 func NewReplayServerWithFraming(fixtureDir string, providerName string, framing Framing) (*ReplayServer, error) {
-	rs := &ReplayServer{providerName: providerName, framing: framing}
+	return newReplayServer(fixtureDir, providerName, framing, httptest.NewServer)
+}
 
-	generatePath := filepath.Join(fixtureDir, "input.response.json")
-	if data, err := os.ReadFile(generatePath); err == nil {
-		rs.generateResponse = data
-	} else {
-		singlePath := filepath.Join(fixtureDir, "input.chunks.txt")
-		if data, err := os.ReadFile(singlePath); err == nil {
-			rs.fixtures = append(rs.fixtures, data)
-		} else {
-			for i := 1; ; i++ {
-				path := filepath.Join(fixtureDir, fmt.Sprintf("input-%d.chunks.txt", i))
-				data, err := os.ReadFile(path)
-				if err != nil {
-					if i == 1 {
-						return nil, fmt.Errorf("no fixture files found in %s", fixtureDir)
-					}
-					break
-				}
-				rs.fixtures = append(rs.fixtures, data)
-			}
-		}
+func newReplayServer(fixtureDir, providerName string, framing Framing, start func(http.Handler) *httptest.Server) (*ReplayServer, error) {
+	names, err := replayInputFiles(fixtureDir, "")
+	if err != nil {
+		return nil, err
 	}
-
-	rs.Server = httptest.NewServer(http.HandlerFunc(rs.handler))
+	if framing == nil {
+		framing = SSEFraming{}
+	}
+	if strings.HasSuffix(names[0], ".sse") {
+		if _, ok := framing.(SSEFraming); !ok {
+			return nil, fmt.Errorf("%s replay does not support raw SSE inputs", providerName)
+		}
+		framing = rawSSEFraming{}
+	}
+	rs := &ReplayServer{providerName: providerName, framing: framing}
+	for _, name := range names {
+		path := filepath.Join(fixtureDir, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("reading replay input: %w", err)
+		}
+		if name == replayUnaryInput {
+			rs.generateResponse = data
+			continue
+		}
+		writeFixture, err := framing.PrepareFixture(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s:%w", path, err)
+		}
+		rs.fixtures = append(rs.fixtures, writeFixture)
+	}
+	rs.Server = start(http.HandlerFunc(rs.handler))
 	return rs, nil
 }
 
@@ -845,19 +927,12 @@ func (rs *ReplayServer) handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("no more fixtures (request %d, have %d)", idx+1, len(rs.fixtures)), http.StatusInternalServerError)
 		return
 	}
-	fixture := rs.fixtures[idx]
-
-	framing := rs.framing
-	if framing == nil {
-		framing = SSEFraming{}
-	}
-
-	w.Header().Set("Content-Type", framing.ContentType())
+	w.Header().Set("Content-Type", rs.framing.ContentType())
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
-	framing.WriteFixture(w, fixture)
+	rs.fixtures[idx](w)
 }
 
 func (rs *ReplayServer) Close() {
@@ -883,10 +958,11 @@ func (rs *ReplayServer) addRequest(snapshot RequestSnapshot) {
 // --- Request Snapshots ---
 
 type RequestSnapshot struct {
-	Method  string            `json:"method"`
-	Path    string            `json:"path"`
-	Headers map[string]string `json:"headers"`
-	Body    any               `json:"body"`
+	provider string
+	Method   string            `json:"method"`
+	Path     string            `json:"path"`
+	Headers  map[string]string `json:"headers"`
+	Body     any               `json:"body"`
 }
 
 const redactedHeaderValue = "<redacted>"
@@ -942,103 +1018,39 @@ func newRequestSnapshot(providerName string, r *http.Request, body []byte) (Requ
 		path += "?" + r.URL.RawQuery
 	}
 	return RequestSnapshot{
-		Method:  strings.ToUpper(r.Method),
-		Path:    path,
-		Headers: normalizeRequestHeaders(providerName, r.Header),
-		Body:    decoded,
+		provider: providerName,
+		Method:   r.Method,
+		Path:     path,
+		Headers:  normalizeRequestHeaders(providerName, r.Header),
+		Body:     decoded,
 	}, nil
 }
 
 func decodeJSONBody(body []byte) (any, error) {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
+	if len(bytes.Trim(body, " \t\r\n")) == 0 {
 		return nil, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
 	var decoded any
-	if err := dec.Decode(&decoded); err != nil {
+	if err := decodeRequestJSON(body, &decoded); err != nil {
 		return nil, fmt.Errorf("decoding request JSON body: %w", err)
 	}
-	return normalizeJSONValue("", decoded), nil
+	return decoded, nil
 }
 
-func normalizeJSONValue(key string, value any) any {
-	switch v := value.(type) {
-	case []any:
-		result := make([]any, len(v))
-		for i, item := range v {
-			result[i] = normalizeJSONValue("", item)
-		}
-		if key == "tools" {
-			sort.SliceStable(result, func(i, j int) bool {
-				return toolSortKey(result[i]) < toolSortKey(result[j])
-			})
-		}
-		return result
-	case map[string]any:
-		result := make(map[string]any, len(v))
-		for k, item := range v {
-			result[k] = normalizeJSONValue(k, item)
-		}
-		if result["type"] == "tool_result" {
-			if content, ok := result["content"]; ok {
-				result["content"] = normalizeToolResultContent(content)
-			}
-		}
-		// OpenAI function_call_output carries the tool result as a JSON string;
-		// parse it so object field ordering is compared insensitively, matching
-		// the upstream serialization which preserves tool-result key order.
-		if result["type"] == "function_call_output" {
-			if out, ok := result["output"].(string); ok {
-				result["output"] = parseJSONIfPossible(out)
-			}
-		}
-		if result["type"] == "web_search_result" && result["page_age"] == nil {
-			delete(result, "page_age")
-		}
-		return result
+func decodeRequestJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	switch err := dec.Decode(new(any)); err {
+	case io.EOF:
+		return nil
+	case nil:
+		return fmt.Errorf("expected exactly one JSON value")
 	default:
-		return value
+		return err
 	}
-}
-
-func normalizeToolResultContent(content any) any {
-	if text, ok := content.(string); ok {
-		return parseJSONIfPossible(text)
-	}
-	blocks, ok := content.([]any)
-	if !ok || len(blocks) != 1 {
-		return content
-	}
-	block, ok := blocks[0].(map[string]any)
-	if !ok || block["type"] != "text" {
-		return content
-	}
-	text, ok := block["text"].(string)
-	if !ok {
-		return content
-	}
-	return parseJSONIfPossible(text)
-}
-
-func parseJSONIfPossible(text string) any {
-	decoded, err := decodeJSONBody([]byte(text))
-	if err != nil {
-		return text
-	}
-	return decoded
-}
-
-func toolSortKey(value any) string {
-	tool, ok := value.(map[string]any)
-	if !ok {
-		return ""
-	}
-	if spec, ok := tool["toolSpec"].(map[string]any); ok {
-		return fmt.Sprintf("%v\x00%v", spec["name"], "toolSpec")
-	}
-	return fmt.Sprintf("%v\x00%v", tool["name"], tool["type"])
 }
 
 func normalizeRequestHeaders(providerName string, headers http.Header) map[string]string {
@@ -1080,9 +1092,9 @@ func normalizeBetaHeader(value string) string {
 // --- Test Case Discovery ---
 
 type TestCase struct {
-	Name     string
-	Dir      string
-	Provider string
+	Name     string `json:"name"`
+	Dir      string `json:"dir"`
+	Provider string `json:"provider"`
 }
 
 func conformanceIDGenerator(prefix string) func() string {
@@ -1160,6 +1172,9 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 	cfg, err := LoadConfig(filepath.Join(tc.Dir, "config.yaml"))
 	require.NoError(t, err, "loading config")
 
+	inputFiles, err := replayInputFiles(tc.Dir, cfg.Operation)
+	require.NoError(t, err, "validating replay inputs")
+
 	ts, err := serverFactory(t, tc)
 	require.NoError(t, err, "creating replay server")
 	defer ts.Close()
@@ -1167,94 +1182,33 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 	model, err := factory(ts.BaseURL, cfg)
 	require.NoError(t, err, "creating provider")
 
-	tools, err := cfg.BuildToolSet()
-	require.NoError(t, err, "building tools")
-
-	providerOpts, err := cfg.BuildProviderOptions()
-	require.NoError(t, err, "building provider options")
-
-	responseFormat, err := cfg.BuildResponseFormat()
-	require.NoError(t, err, "building response format")
-
-	prompt := cfg.Prompt
-	if prompt == "" {
-		prompt = "test"
-	}
-
-	var messages []provider.Message
-	if len(cfg.UIMessages) > 0 {
-		uiMessages, err := cfg.BuildUIMessages()
-		require.NoError(t, err, "building UI messages")
-		messages, err = aisdk.ConvertToModelMessages(uiMessages, aisdk.WithTools(tools))
-		require.NoError(t, err, "converting UI messages")
-	} else {
-		messages, err = cfg.BuildMessages(prompt)
-		require.NoError(t, err, "building messages")
-	}
-
+	var expectedGenerate []byte
 	if cfg.Operation == OperationGenerate {
-		require.Equal(t, "bedrock", tc.Provider, "operation generate is currently supported only for Bedrock")
-		runGenerateTestCase(t, tc, cfg, ts, model, messages, providerOpts, responseFormat)
+		expectedGenerate = loadExpectedGenerate(t, tc)
+	}
+	result, err := ExecuteScenario(t.Context(), cfg, tc.Provider, model)
+	require.NoError(t, err, "executing scenario")
+	if cfg.Operation == OperationGenerate {
+		assertReplayRequests(t, tc, ts, inputFiles)
+		compareGenerateResult(t, tc, expectedGenerate, result)
 		return
 	}
-
-	out, err := cfg.BuildOutput()
-	require.NoError(t, err, "building output")
-	stopConditions := []aisdk.StopCondition{aisdk.StepCountIs(cfg.StopWhenStepCount)}
-	streamOpts := cfg.buildStreamOptions(messages, tools, providerOpts, stopConditions, out, responseFormat)
-	if cfg.MaxRetries != nil {
-		streamOpts = append(streamOpts, aisdk.WithMaxRetries(*cfg.MaxRetries))
-	}
-	var recorder *recordingModel
-	if providerPartsProviders[tc.Provider] {
-		recorder = newRecordingModel(model)
-		model = recorder
-	}
-	result := aisdk.StreamText(t.Context(), model, streamOpts...)
-
-	uiStream := result.ToUIMessageStream(cfg.BuildUIMessageStreamOptions()...)
-
-	var actual []map[string]any
-	for chunk := range uiStream {
-		data, err := json.Marshal(chunk)
-		require.NoError(t, err, "marshaling chunk")
-
-		var parsed map[string]any
-		require.NoError(t, json.Unmarshal(data, &parsed), "parsing marshaled chunk")
-		actual = append(actual, parsed)
-	}
+	actual := result.Chunks
 
 	expected, err := LoadExpected(filepath.Join(tc.Dir, "expected.jsonl"))
 	require.NoError(t, err, "loading expected output")
 
-	require.Positive(t, ts.RequestCount(), "replay server received no requests — check provider URL configuration")
+	assertReplayRequests(t, tc, ts, inputFiles)
 	if cfg.ExpectStreamError {
-		require.Error(t, result.Err(), "expected stream error")
+		require.NotEmpty(t, result.Error, "expected stream error")
 	} else {
-		require.NoError(t, result.Err(), "stream error")
+		require.Empty(t, result.Error, "stream error")
 	}
 	CompareChunks(t, expected, actual)
 
-	// Request-input assertions are opt-in per fixture: when a fixture ships an
-	// expected-requests.jsonl snapshot, the provider request is compared
-	// semantically. Fixtures without the file (e.g. provider suites that have
-	// not regenerated request snapshots yet) skip this assertion.
-	expectedRequestsPath := filepath.Join(tc.Dir, "expected-requests.jsonl")
-	if _, statErr := os.Stat(expectedRequestsPath); statErr == nil {
-		expectedRequests, err := LoadExpectedRequests(expectedRequestsPath)
-		require.NoError(t, err, "loading expected request inputs")
-		require.NotNil(t, ts.Requests, "test server does not expose captured request inputs")
-		CompareRequestSnapshots(t, expectedRequests, ts.Requests())
-	}
-
 	expectedUsagePath := filepath.Join(tc.Dir, "expected-usage.json")
 	if expectedUsage, readErr := os.ReadFile(expectedUsagePath); readErr == nil {
-		steps := result.Steps()
-		actualUsage := make([]provider.Usage, len(steps))
-		for i, step := range steps {
-			actualUsage[i] = step.Usage
-		}
-		actualJSON, err := json.Marshal(actualUsage)
+		actualJSON, err := json.Marshal(result.Usage)
 		require.NoError(t, err, "marshaling actual usage")
 		require.JSONEq(t, string(expectedUsage), string(actualJSON), "usage mismatch")
 	} else if !os.IsNotExist(readErr) {
@@ -1262,12 +1216,25 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 	}
 
 	expectedObjectPath := filepath.Join(tc.Dir, "expected-object.json")
-	if _, err := os.Stat(expectedObjectPath); err == nil {
-		compareOutputObject(t, expectedObjectPath, result.OutputValue(), actual, cfg.AssertOutputValue)
+	if cfg.ExpectOutputValidationError {
+		_, err := os.Stat(expectedObjectPath)
+		require.ErrorIs(t, err, os.ErrNotExist, "expected-object.json must be absent when output validation fails")
+		require.Nil(t, result.Object, "unexpected parsed structured output")
+		var validationError *jsonschema.ValidationError
+		require.ErrorAs(t, result.outputErr, &validationError, "expected output schema validation error")
+	} else {
+		expectedObj, present, err := loadExpectedOutputObject(expectedObjectPath, cfg.AssertOutputValue)
+		require.NoError(t, err)
+		if cfg.AssertOutputValue {
+			require.NoError(t, result.outputErr, "parsed structured output")
+		}
+		if present {
+			compareOutputObject(t, expectedObj, result.Object, actual, cfg.AssertOutputValue)
+		}
 	}
 
-	if recorder != nil {
-		assertProviderParts(t, tc, recorder)
+	if providerPartsProviders[tc.Provider] {
+		assertProviderParts(t, tc, result.ProviderParts)
 	}
 }
 
@@ -1279,58 +1246,40 @@ type generateResultSnapshot struct {
 	Warnings         []provider.Warning             `json:"warnings,omitempty"`
 }
 
-func runGenerateTestCase(
-	t *testing.T,
-	tc TestCase,
-	cfg *Config,
-	ts *TestServer,
-	model provider.LanguageModel,
-	messages []provider.Message,
-	providerOpts []provider.ProviderOption,
-	responseFormat *provider.ResponseFormat,
-) {
+func loadExpectedGenerate(t *testing.T, tc TestCase) []byte {
+	t.Helper()
+	expectedPath := filepath.Join(tc.Dir, "expected-generate.json")
+	expectedJSON, err := os.ReadFile(expectedPath)
+	require.NoError(t, err, "loading expected generate result %s; run `mise run generate-conformance`", expectedPath)
+	return expectedJSON
+}
+
+func compareGenerateResult(t *testing.T, tc TestCase, expectedJSON []byte, result ScenarioResult) {
+	t.Helper()
+	require.Empty(t, result.Error, "generate error")
+	actualJSON, err := json.Marshal(result.Generate)
+	require.NoError(t, err, "marshaling generate result")
+	require.JSONEq(t, string(expectedJSON), string(actualJSON), "generate result mismatch: %s", filepath.Join(tc.Dir, "expected-generate.json"))
+}
+
+func assertReplayRequests(t *testing.T, tc TestCase, ts *TestServer, inputFiles []string) {
 	t.Helper()
 
-	if cfg.System != "" {
-		messages = append(
-			[]provider.Message{provider.NewSystemMessage(cfg.System)},
-			messages...,
-		)
+	count := len(inputFiles)
+	attempts := ts.RequestCount()
+	if attempts < count {
+		require.FailNowf(t, "replay did not consume all inputs", "replay consumed %d of %d inputs; first unserved input: %s", attempts, count, inputFiles[attempts])
 	}
-	callOpts := provider.CallOptions{
-		Prompt:          messages,
-		ResponseFormat:  responseFormat,
-		Headers:         cfg.Headers,
-		ProviderOptions: provider.BuildProviderOptions(providerOpts...),
-	}
+	require.Equal(t, count, attempts, "replay must make exactly one HTTP attempt per input")
 
-	result, err := model.DoGenerate(t.Context(), callOpts)
-	require.NoError(t, err, "generate error")
-	require.Positive(t, ts.RequestCount(), "replay server received no requests — check provider URL configuration")
-
-	metadata := make(provider.ProviderMetadata)
-	if bedrockMetadata, ok := result.ProviderMetadata["bedrock"]; ok {
-		metadata["bedrock"] = bedrockMetadata
-	}
-	if len(metadata) == 0 {
-		metadata = nil
-	}
-	actual := generateResultSnapshot{
-		Content:          result.Content,
-		FinishReason:     result.FinishReason,
-		Usage:            result.Usage,
-		ProviderMetadata: metadata,
-		Warnings:         result.Warnings,
-	}
-	actualJSON, err := json.Marshal(actual)
-	require.NoError(t, err, "marshaling generate result")
-	expectedJSON, err := os.ReadFile(filepath.Join(tc.Dir, "expected-generate.json"))
-	require.NoError(t, err, "loading expected generate result")
-	require.JSONEq(t, string(expectedJSON), string(actualJSON), "generate result mismatch")
-
-	expectedRequests, err := LoadExpectedRequests(filepath.Join(tc.Dir, "expected-requests.jsonl"))
-	require.NoError(t, err, "loading expected request inputs")
-	CompareRequestSnapshots(t, expectedRequests, ts.Requests())
+	require.NotNil(t, ts.Requests, "test server does not expose captured request inputs")
+	actual := ts.Requests()
+	require.Len(t, actual, count, "replay must capture one Go request per input")
+	expectedPath := filepath.Join(tc.Dir, "expected-requests.jsonl")
+	expected, err := LoadExpectedRequests(expectedPath)
+	require.NoError(t, err, "loading expected request inputs %s", expectedPath)
+	require.Len(t, expected, count, "replay must have one expected request per input in %s", expectedPath)
+	CompareRequestSnapshots(t, expected, actual)
 }
 
 func defaultTestServerFactory(_ *testing.T, tc TestCase) (*TestServer, error) {
@@ -1363,14 +1312,26 @@ func BedrockTestServerFactory(_ *testing.T, tc TestCase) (*TestServer, error) {
 	}, nil
 }
 
-func compareOutputObject(t *testing.T, expectedPath string, actualObj any, chunks []map[string]any, assertOutputValue bool) {
+func loadExpectedOutputObject(path string, required bool) (any, bool, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) && !required {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("reading expected-object.json: %w", err)
+	}
+	var value any
+	if err := json.Unmarshal(data, &value); err != nil {
+		return nil, false, fmt.Errorf("parsing expected-object.json: %w", err)
+	}
+	if required && value == nil {
+		return nil, false, fmt.Errorf("assertOutputValue requires a non-null expected-object.json")
+	}
+	return value, true, nil
+}
+
+func compareOutputObject(t *testing.T, expectedObj, actualObj any, chunks []map[string]any, assertOutputValue bool) {
 	t.Helper()
-
-	expectedData, err := os.ReadFile(expectedPath)
-	require.NoError(t, err, "reading expected-object.json")
-
-	var expectedObj any
-	require.NoError(t, json.Unmarshal(expectedData, &expectedObj), "parsing expected-object.json")
 
 	if actualObj == nil && !assertOutputValue {
 		var textBuilder string
@@ -1427,17 +1388,10 @@ func LoadExpectedRequests(path string) ([]RequestSnapshot, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			continue
-		}
 		var request RequestSnapshot
-		dec := json.NewDecoder(strings.NewReader(line))
-		dec.UseNumber()
-		if err := dec.Decode(&request); err != nil {
+		if err := decodeRequestJSON(scanner.Bytes(), &request); err != nil {
 			return nil, fmt.Errorf("parsing expected request input: %w", err)
 		}
-		request.Body = normalizeJSONValue("", request.Body)
 		requests = append(requests, request)
 	}
 	if err := scanner.Err(); err != nil {
@@ -1499,15 +1453,46 @@ func normalizeConcurrentToolOutputs(chunks []map[string]any) []map[string]any {
 	return out
 }
 
+var noSuchToolAvailableTools = regexp.MustCompile(`^(AI_NoSuchToolError: Model tried to call unavailable tool '.*'\. Available tools: )(.*)\.$`)
+
+// normalizeNoSuchToolErrorText sorts the available-tool list of an unavailable
+// tool error, on a copy. Upstream lists tools in object insertion order; Go
+// ToolSet maps have none, so Go lists them by name. Only the list order is
+// normalized: the names, the rest of the text and every other field stay exact.
+func normalizeNoSuchToolErrorText(chunks []map[string]any) []map[string]any {
+	out := make([]map[string]any, len(chunks))
+	for i, c := range chunks {
+		out[i] = c
+		text, _ := c["errorText"].(string)
+		match := noSuchToolAvailableTools.FindStringSubmatch(text)
+		if match == nil {
+			continue
+		}
+		names := strings.Split(match[2], ", ")
+		sort.Strings(names)
+		normalized := make(map[string]any, len(c))
+		for k, v := range c {
+			normalized[k] = v
+		}
+		normalized["errorText"] = match[1] + strings.Join(names, ", ") + "."
+		out[i] = normalized
+	}
+	return out
+}
+
 // CompareChunks compares expected and actual UI message chunks position by
 // position, after sorting each run of adjacent locally executed tool outputs
-// in both slices (see normalizeConcurrentToolOutputs). Chunk indexes in failure
-// messages refer to the sorted order.
-func CompareChunks(t *testing.T, expected, actual []map[string]any) {
+// in both slices (see normalizeConcurrentToolOutputs) and the available-tool
+// list of unavailable tool errors (see normalizeNoSuchToolErrorText). Chunk
+// indexes in failure messages refer to the sorted order.
+func CompareChunks(t interface {
+	assert.TestingT
+	Helper()
+}, expected, actual []map[string]any) {
 	t.Helper()
 
-	expected = normalizeConcurrentToolOutputs(expected)
-	actual = normalizeConcurrentToolOutputs(actual)
+	expected = normalizeNoSuchToolErrorText(normalizeConcurrentToolOutputs(expected))
+	actual = normalizeNoSuchToolErrorText(normalizeConcurrentToolOutputs(actual))
 
 	minLen := len(expected)
 	if len(actual) < minLen {
@@ -1517,15 +1502,18 @@ func CompareChunks(t *testing.T, expected, actual []map[string]any) {
 	for i := 0; i < minLen; i++ {
 		expJSON, _ := json.MarshalIndent(expected[i], "", "  ")
 		actJSON, _ := json.MarshalIndent(actual[i], "", "  ")
-		require.Equalf(t, expected[i], actual[i],
+		assert.Equalf(t, expected[i], actual[i],
 			"chunk %d mismatch\nexpected:\n%s\nactual:\n%s", i, expJSON, actJSON)
 	}
 
-	require.Equalf(t, len(expected), len(actual),
+	assert.Equalf(t, len(expected), len(actual),
 		"chunk count mismatch: expected %d, got %d", len(expected), len(actual))
 }
 
-func CompareRequestSnapshots(t *testing.T, expected, actual []RequestSnapshot) {
+func CompareRequestSnapshots(t interface {
+	assert.TestingT
+	Helper()
+}, expected, actual []RequestSnapshot) {
 	t.Helper()
 
 	minLen := len(expected)
@@ -1534,16 +1522,17 @@ func CompareRequestSnapshots(t *testing.T, expected, actual []RequestSnapshot) {
 	}
 
 	for i := 0; i < minLen; i++ {
-		require.Equalf(t, expected[i].Method, actual[i].Method, "request %d method mismatch", i)
-		require.Equalf(t, expected[i].Path, actual[i].Path, "request %d path mismatch", i)
-		require.Equalf(t, expected[i].Headers, actual[i].Headers, "request %d headers mismatch", i)
+		assert.Equalf(t, expected[i].Method, actual[i].Method, "request %d method mismatch", i)
+		assert.Equalf(t, expected[i].Path, actual[i].Path, "request %d path mismatch", i)
+		assert.Equalf(t, expected[i].Headers, actual[i].Headers, "request %d headers mismatch", i)
 
-		expJSON, _ := json.MarshalIndent(expected[i].Body, "", "  ")
-		actJSON, _ := json.MarshalIndent(actual[i].Body, "", "  ")
-		require.Equalf(t, expected[i].Body, actual[i].Body,
-			"request %d body mismatch\nexpected:\n%s\nactual:\n%s", i, expJSON, actJSON)
+		if !requestBodiesEqual(expected[i], actual[i]) {
+			expJSON, _ := json.MarshalIndent(expected[i].Body, "", "  ")
+			actJSON, _ := json.MarshalIndent(actual[i].Body, "", "  ")
+			t.Errorf("request %d body mismatch\nexpected:\n%s\nactual:\n%s", i, expJSON, actJSON)
+		}
 	}
 
-	require.Equalf(t, len(expected), len(actual),
+	assert.Equalf(t, len(expected), len(actual),
 		"request count mismatch: expected %d, got %d", len(expected), len(actual))
 }

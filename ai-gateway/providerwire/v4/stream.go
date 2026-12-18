@@ -193,7 +193,7 @@ func validStreamEvent(value streamEvent) bool {
 }
 
 func (h *handler) serveStream(w http.ResponseWriter, call *execution.Call, options provider.CallOptions) {
-	stream, err := call.Stream()
+	stream, err := call.Stream(execution.WithInterruptedBlocks(), execution.WithSupersededText())
 	if err != nil {
 		view := call.View(err)
 		h.writeSafeError(w, safeErrorFromProvider(err), view.Metadata())
@@ -397,7 +397,10 @@ func (h *handler) processStreamPart(w http.ResponseWriter, state *streamState, p
 		}
 		value := safeErrorFromStreamProvider(part.APICallError)
 		metadata := state.execution.Metadata()
-		current := state.execution.Current(part.APICallError)
+		var current *execution.Failure
+		if !value.extensionOutcome() {
+			current = state.execution.Current(part.APICallError)
+		}
 		if !h.emitSafeStreamError(w, value, metadata, current) {
 			return streamPartWriterFailure
 		}

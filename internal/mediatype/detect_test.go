@@ -8,6 +8,12 @@ import (
 )
 
 func TestDetect(t *testing.T) {
+	t.Run("AVI remains available to the general detector", func(t *testing.T) {
+		data := []byte("RIFF\x00\x00\x00\x00AVI ")
+		assert.Equal(t, "video/x-msvideo", Detect(data, "", "video"))
+		assert.Empty(t, Detect(data, "", "image"))
+	})
+
 	t.Run("M4A", func(t *testing.T) {
 		data := []byte{0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20}
 		assert.Equal(t, "audio/mp4", Detect(data, "", "audio"))

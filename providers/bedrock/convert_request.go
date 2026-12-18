@@ -33,6 +33,14 @@ func buildRequest(modelID string, opts provider.CallOptions) (*converseInput, []
 }
 
 func buildRequestWithFamily(modelID string, family ModelFamily, opts provider.CallOptions) (*converseInput, []provider.Warning, requestMeta, error) {
+	return buildRequestWithPolicy(modelID, family, opts, false)
+}
+
+func (m *model) buildRequest(opts provider.CallOptions) (*converseInput, []provider.Warning, requestMeta, error) {
+	return buildRequestWithPolicy(m.modelID, m.modelFamily, opts, m.protectMappedRequest)
+}
+
+func buildRequestWithPolicy(modelID string, family ModelFamily, opts provider.CallOptions, protect bool) (*converseInput, []provider.Warning, requestMeta, error) {
 	if err := provider.ValidateTools(opts.Tools); err != nil {
 		return nil, nil, requestMeta{}, err
 	}
@@ -64,7 +72,15 @@ func buildRequestWithFamily(modelID string, family ModelFamily, opts provider.Ca
 	}
 	hasBudgetTokens := bo.ReasoningConfig != nil && (bo.ReasoningConfig.budgetTokensPresent || bo.ReasoningConfig.BudgetTokens != 0)
 	isAnthropic := isAnthropicModelForCall(modelID, family, hasBudgetTokens)
-	bo.ReasoningConfig = resolveReasoningConfig(modelID, isAnthropic, opts.Reasoning, bo.ReasoningConfig, &warnings)
+	explicitReasoning := bo.ReasoningConfig
+	bo.ReasoningConfig = resolveReasoningConfig(modelID, isAnthropic, opts.Reasoning, explicitReasoning, &warnings)
+	var outputConfig map[string]any
+	replaceThinking := false
+	if isAnthropic && bo.ReasoningConfig != nil && bo.ReasoningConfig.Type == "disabled" {
+		outputConfig = reasoningOutputConfig(bo.AdditionalModelRequestFields["output_config"])
+		warnings = append(warnings, normalizeAnthropicDisabledThinking(modelID, bo.ReasoningConfig, explicitReasoning, reasoningOutputEffort(outputConfig["effort"]))...)
+		replaceThinking = bo.ReasoningConfig.Type != ""
+	}
 
 	// Whether extended thinking is enabled (Anthropic only). Used both for the
 	// native-structured-output gate and inference-config adjustments below.
@@ -81,7 +97,7 @@ func buildRequestWithFamily(modelID string, family ModelFamily, opts provider.Ca
 				Feature: "responseFormat",
 				Details: "Bedrock requires a schema for JSON response format; ignoring",
 			})
-		} else if isAnthropic && (mode == StructuredOutputModeOutputFormat || (mode == StructuredOutputModeAuto && supportsNativeStructuredOutput(modelID) && (supportsStructuredOutputCapability(modelID) || isThinkingEnabled || family == ModelFamilyAnthropic))) {
+		} else if isAnthropic && (mode == StructuredOutputModeOutputFormat || (mode == StructuredOutputModeAuto && supportsNativeStructuredOutput(modelID) && (supportsStructuredOutputCapability(modelID) || isThinkingEnabled || family == ModelFamilyAnthropic) && supportsNativeStructuredOutputSchema(opts.ResponseFormat.Schema))) {
 			useNativeStructuredOutput = true
 		} else if isAnthropic && usesJSONInstructionForStructuredOutput(modelID, mode, len(opts.Tools) > 0) {
 			meta.usesJSONInstruction = true
@@ -99,7 +115,14 @@ func buildRequestWithFamily(modelID string, family ModelFamily, opts provider.Ca
 	tools := opts.Tools
 	toolChoice := opts.ToolChoice
 	if meta.usesJSONResponseTool {
-		tools = append(append([]provider.Tool(nil), tools...), provider.Tool{
+		tools = make([]provider.Tool, 0, len(opts.Tools)+1)
+		for _, tool := range opts.Tools {
+			if toolChoice == nil || (toolChoice.Type != provider.ToolChoiceNone &&
+				(toolChoice.Type != provider.ToolChoiceTool || tool.Name == toolChoice.ToolName)) {
+				tools = append(tools, tool)
+			}
+		}
+		tools = append(tools, provider.Tool{
 			Type: provider.ToolTypeFunction, Name: jsonResponseToolName,
 			Description: "Respond with a JSON object.", InputSchema: opts.ResponseFormat.Schema,
 		})
@@ -132,7 +155,8 @@ func buildRequestWithFamily(modelID string, family ModelFamily, opts provider.Ca
 	warnings = append(warnings, addWarn...)
 
 	// OpenAI / Nova effort routing (non-Anthropic, model-prefix gated).
-	applyNonAnthropicEffort(addRequestFields, modelID, isAnthropic, bo)
+	deriveNoneEffort := opts.Reasoning == provider.ReasoningNone && explicitReasoning != nil && explicitReasoning.MaxReasoningEffort == ""
+	replaceReasoningConfig := applyNonAnthropicEffort(addRequestFields, modelID, isAnthropic, deriveNoneEffort, bo.ReasoningConfig)
 	warnings = append(warnings, omitNovaHighReasoningMaxTokens(modelID, bo, &inf)...)
 
 	// Native structured output goes through additionalModelRequestFields.
@@ -151,6 +175,23 @@ func buildRequestWithFamily(modelID string, family ModelFamily, opts provider.Ca
 	// Merge in the caller's pass-through fields while preserving derived nested
 	// fields such as output_config.format/effort.
 	for k, v := range bo.AdditionalModelRequestFields {
+		switch k {
+		case "thinking":
+			if replaceThinking {
+				continue
+			}
+		case "output_config":
+			if replaceThinking && outputConfig != nil && (addRequestFields[k] != nil || mode == StructuredOutputModeJSONTool) {
+				v = outputConfig
+			}
+		case "reasoningConfig":
+			if replaceReasoningConfig {
+				continue
+			}
+		}
+		if protect && additionalRequestFieldOverrides(k, v, addRequestFields, pt.additionalTools, mode) {
+			return nil, warnings, meta, unsupportedConverseOverride
+		}
 		mergeAdditionalModelRequestField(addRequestFields, k, v)
 	}
 	if mode == StructuredOutputModeJSONTool {
@@ -204,9 +245,13 @@ func buildRequestWithFamily(modelID string, family ModelFamily, opts provider.Ca
 		ToolConfig:                        pt.toolConfig,
 		AdditionalModelRequestFields:      compactMap(addRequestFields),
 		AdditionalModelResponseFieldPaths: addRespPaths,
+		RequestMetadata:                   bo.RequestMetadata,
 		ServiceTier:                       st,
 	}
 
+	if protect && out.overridesMappedRequest() {
+		return nil, warnings, meta, unsupportedConverseOverride
+	}
 	return out, warnings, meta, nil
 }
 
@@ -227,6 +272,17 @@ func usesJSONInstructionForStructuredOutput(modelID string, mode StructuredOutpu
 		return true
 	}
 	return hasTools && !supportsStrictTools(modelID)
+}
+
+// supportsNativeStructuredOutputSchema reports whether native output_config
+// can represent the response schema; automatic mode falls back otherwise.
+// Undecodable schemas keep the native route so its decode error surfaces.
+func supportsNativeStructuredOutputSchema(raw json.RawMessage) bool {
+	schema, err := jsonschema.DecodeObject(raw)
+	if err != nil {
+		return true
+	}
+	return anthropicschema.SupportsNativeStructuredOutput(schema)
 }
 
 func hasActiveTools(pt preparedTools) bool {
@@ -419,11 +475,9 @@ func applyAnthropicPassThroughs(addFields map[string]any, inf **inferenceConfig,
 				m["display"] = rc.Display
 			}
 			addFields["thinking"] = m
-		} else if rc.Type == reasoningTypeBetweenTools {
-			// between_tools accepts no display or budget, and only low,
-			// medium, and high effort.
-			addFields["thinking"] = map[string]any{"type": reasoningTypeBetweenTools}
-			if rc.MaxReasoningEffort == "xhigh" || rc.MaxReasoningEffort == "max" {
+		} else if rc.Type == "disabled" || rc.Type == reasoningTypeBetweenTools {
+			addFields["thinking"] = map[string]any{"type": rc.Type}
+			if rc.Type == reasoningTypeBetweenTools && (rc.MaxReasoningEffort == "xhigh" || rc.MaxReasoningEffort == "max") {
 				warnings = append(warnings, provider.Warning{
 					Type:    provider.WarnUnsupported,
 					Feature: "providerOptions.amazonBedrock.reasoningConfig.maxReasoningEffort",
@@ -441,55 +495,134 @@ func applyAnthropicPassThroughs(addFields map[string]any, inf **inferenceConfig,
 	return warnings
 }
 
-func resolveReasoningConfig(modelID string, isAnthropic bool, reasoning provider.ReasoningEffort, explicit *ReasoningConfig, warnings *[]provider.Warning) *ReasoningConfig {
-	if reasoning == provider.ReasoningProviderDefault {
-		return explicit
+func reasoningOutputConfig(value any) map[string]any {
+	if value == nil {
+		return nil
+	}
+	if object, ok := value.(map[string]any); ok {
+		return object
+	}
+	wire, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &members); err != nil || members == nil {
+		return nil
+	}
+	object := make(map[string]any, len(members))
+	for key, member := range members {
+		object[key] = member
+	}
+	return object
+}
+
+func reasoningOutputEffort(value any) any {
+	switch value.(type) {
+	case nil, string:
+		return value
+	}
+	wire, err := json.Marshal(value)
+	if err != nil {
+		return value
+	}
+	var effort *string
+	if err := json.Unmarshal(wire, &effort); err != nil {
+		return value
+	}
+	if effort == nil {
+		return nil
+	}
+	return *effort
+}
+
+func normalizeAnthropicDisabledThinking(modelID string, resolved, explicit *ReasoningConfig, rawEffort any) []provider.Warning {
+	caps := getAnthropicReasoningCapabilities(modelID)
+	if caps.preserveLegacyReasoning || claudeRejectsThinkingFieldPattern.MatchString(modelID) {
+		resolved.Type = ""
+		return nil
 	}
 
-	var resolved *ReasoningConfig
-	if reasoning == provider.ReasoningNone {
-		if isAnthropic {
-			resolved = &ReasoningConfig{Type: anthropicNoneReasoningType(modelID)}
-		} else {
-			resolved = cloneReasoningConfig(explicit)
+	var warnings []provider.Warning
+	if caps.disabledThinkingFallback != "" {
+		explicitDisabled := explicit != nil && explicit.Type == "disabled"
+		resolved.Type = caps.disabledThinkingFallback
+		if resolved.Type == "adaptive" && !explicitDisabled {
+			if explicit != nil {
+				resolved.MaxReasoningEffort = explicit.MaxReasoningEffort
+			}
+			if resolved.MaxReasoningEffort == "" && rawEffort == nil {
+				resolved.MaxReasoningEffort = "low"
+			}
 		}
-	} else {
-		if !isAnthropic && !isOpenAIModel(modelID) && !isNova2ReasoningModel(modelID) && explicit == nil {
-			*warnings = append(*warnings, provider.Warning{
+		warning := provider.Warning{
+			Type:    provider.WarnCompatibility,
+			Feature: "reasoning",
+			Details: fmt.Sprintf("thinking cannot be disabled for %s. Using '%s' thinking instead.", modelID, resolved.Type),
+		}
+		if explicitDisabled {
+			warning.Type = provider.WarnUnsupported
+			warning.Feature = "providerOptions.amazonBedrock.reasoningConfig"
+		}
+		warnings = append(warnings, warning)
+	}
+
+	if resolved.Type == reasoningTypeBetweenTools || (resolved.Type == "disabled" && caps.rejectsThinkingDisabledAboveHighEffort) {
+		effort := resolved.MaxReasoningEffort
+		feature := "providerOptions.amazonBedrock.reasoningConfig.maxReasoningEffort"
+		if effort == "" {
+			effort, _ = rawEffort.(string)
+			feature = "providerOptions.amazonBedrock.additionalModelRequestFields.output_config.effort"
+		}
+		if effort == "xhigh" || effort == "max" {
+			resolved.MaxReasoningEffort = "high"
+			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
-				Feature: "reasoning",
-				Details: "Portable reasoning is not supported for this model and will be ignored. If the model supports a provider-specific reasoning configuration, use providerOptions.amazonBedrock.reasoningConfig.",
+				Feature: feature,
+				Details: fmt.Sprintf("effort '%s' is not supported by %s with '%s' thinking. The effort has been lowered to 'high'.", effort, modelID, resolved.Type),
 			})
-			return nil
-		}
-		resolved = mergeReasoningConfig(deriveReasoningConfig(modelID, isAnthropic, reasoning, warnings), explicit)
-		if !isAnthropic && isNova2ReasoningModel(modelID) && resolved != nil && resolved.Type == "" {
-			resolved.Type = "enabled"
 		}
 	}
-	if resolved != nil && resolved.Type == "disabled" {
+	return warnings
+}
+
+func resolveReasoningConfig(modelID string, isAnthropic bool, reasoning provider.ReasoningEffort, explicit *ReasoningConfig, warnings *[]provider.Warning) *ReasoningConfig {
+	if reasoning == provider.ReasoningProviderDefault {
+		return cloneReasoningConfig(explicit)
+	}
+	if explicit != nil && explicit.Type == "disabled" {
+		resolved := cloneReasoningConfig(explicit)
 		resolved.BudgetTokens = 0
 		resolved.budgetTokensPresent = false
 		resolved.MaxReasoningEffort = ""
+		return resolved
+	}
+
+	isNova := !isAnthropic && isNova2ReasoningModel(modelID)
+	if reasoning == provider.ReasoningNone {
+		if isAnthropic {
+			return &ReasoningConfig{Type: "disabled"}
+		}
+		if isNova {
+			return cloneReasoningConfig(explicit)
+		}
+	}
+	if !isAnthropic && !isOpenAIModel(modelID) && !isNova && explicit == nil {
+		*warnings = append(*warnings, provider.Warning{
+			Type:    provider.WarnUnsupported,
+			Feature: "reasoning",
+			Details: "Portable reasoning is not supported for this model and will be ignored. If the model supports a provider-specific reasoning configuration, use providerOptions.amazonBedrock.reasoningConfig.",
+		})
+		return nil
+	}
+	resolved := mergeReasoningConfig(deriveReasoningConfig(modelID, isAnthropic, reasoning, explicit, warnings), explicit)
+	if isNova && resolved != nil && resolved.Type == "" {
+		resolved.Type = "enabled"
 	}
 	return resolved
 }
 
-// reasoningTypeBetweenTools is the lowest thinking setting on models that
-// reject disabled thinking; see supportsBetweenToolsThinking.
 const reasoningTypeBetweenTools = "between_tools"
-
-// anthropicNoneReasoningType returns the thinking type for reasoning "none".
-// Upstream @ai-sdk/amazon-bedrock 5.0.99 uses "disabled", which omits the
-// thinking field and runs claude-sonnet-5-5 at its default adaptive effort.
-// This intentionally sends between_tools instead so "none" keeps up-front
-// thinking off, as the Anthropic provider does.
-func anthropicNoneReasoningType(modelID string) string {
-	if supportsBetweenToolsThinking(modelID) {
-		return reasoningTypeBetweenTools
-	}
-	return "disabled"
-}
 
 func cloneReasoningConfig(config *ReasoningConfig) *ReasoningConfig {
 	if config == nil {
@@ -523,19 +656,13 @@ func mergeReasoningConfig(derived, explicit *ReasoningConfig) *ReasoningConfig {
 	return merged
 }
 
-func deriveReasoningConfig(modelID string, isAnthropic bool, reasoning provider.ReasoningEffort, warnings *[]provider.Warning) *ReasoningConfig {
-	if reasoning == provider.ReasoningProviderDefault {
-		return nil
-	}
-	if reasoning == provider.ReasoningNone {
-		if isAnthropic {
-			return &ReasoningConfig{Type: anthropicNoneReasoningType(modelID)}
-		}
-		return nil
-	}
+func deriveReasoningConfig(modelID string, isAnthropic bool, reasoning provider.ReasoningEffort, explicit *ReasoningConfig, warnings *[]provider.Warning) *ReasoningConfig {
 	if isAnthropic {
 		if supportsAdaptiveThinking(modelID) {
-			effort, ok := reasoningEffort(reasoning, warnings)
+			if explicit != nil && explicit.MaxReasoningEffort != "" {
+				return &ReasoningConfig{Type: "adaptive"}
+			}
+			effort, ok := reasoningEffort(modelID, isAnthropic, reasoning, warnings)
 			if !ok {
 				*warnings = append(*warnings, provider.Warning{
 					Type:    provider.WarnUnsupported,
@@ -545,6 +672,9 @@ func deriveReasoningConfig(modelID string, isAnthropic bool, reasoning provider.
 				return nil
 			}
 			return &ReasoningConfig{Type: "adaptive", MaxReasoningEffort: effort}
+		}
+		if explicit != nil && (explicit.BudgetTokens != 0 || explicit.budgetTokensPresent) {
+			return &ReasoningConfig{Type: "enabled"}
 		}
 		budget, ok := reasoningBudget(modelID, reasoning)
 		if !ok {
@@ -557,12 +687,10 @@ func deriveReasoningConfig(modelID string, isAnthropic bool, reasoning provider.
 		}
 		return &ReasoningConfig{Type: "enabled", BudgetTokens: budget}
 	}
-	effortReasoning := reasoning
-	if isNova2ReasoningModel(modelID) && (reasoning == provider.ReasoningXHigh || reasoning == provider.ReasoningMax) {
-		effortReasoning = provider.ReasoningHigh
-		*warnings = append(*warnings, provider.Warning{Type: provider.WarnCompatibility, Feature: "reasoning", Details: fmt.Sprintf("reasoning %q is not directly supported by this model. mapped to effort %q.", reasoning, effortReasoning)})
+	if explicit != nil && explicit.MaxReasoningEffort != "" {
+		return nil
 	}
-	effort, ok := reasoningEffort(effortReasoning, warnings)
+	effort, ok := reasoningEffort(modelID, isAnthropic, reasoning, warnings)
 	if !ok {
 		*warnings = append(*warnings, provider.Warning{
 			Type:    provider.WarnUnsupported,
@@ -598,58 +726,69 @@ func reasoningBudget(modelID string, reasoning provider.ReasoningEffort) (int, b
 	return budget, true
 }
 
-func reasoningEffort(reasoning provider.ReasoningEffort, warnings *[]provider.Warning) (string, bool) {
-	var mapped string
+func reasoningEffort(modelID string, isAnthropic bool, reasoning provider.ReasoningEffort, warnings *[]provider.Warning) (string, bool) {
+	isGptOSS := !isAnthropic && isOpenAIGptOSSModel(modelID)
+	passThrough := !isAnthropic && isOpenAIModel(modelID) && !isGptOSS
+	mapped := reasoning
 	switch reasoning {
-	case provider.ReasoningMinimal:
-		mapped = "low"
-	case provider.ReasoningLow:
-		mapped = "low"
-	case provider.ReasoningMedium:
-		mapped = "medium"
-	case provider.ReasoningHigh:
-		mapped = "high"
-	case provider.ReasoningXHigh, provider.ReasoningMax:
-		mapped = "max"
+	case provider.ReasoningNone, provider.ReasoningMinimal:
+		if !passThrough {
+			mapped = provider.ReasoningLow
+		}
+	case provider.ReasoningLow, provider.ReasoningMedium, provider.ReasoningHigh:
+	case provider.ReasoningXHigh:
+		if !passThrough {
+			mapped = provider.ReasoningHigh
+			if isAnthropic {
+				caps := getAnthropicReasoningCapabilities(modelID)
+				switch {
+				case caps.preserveLegacyReasoning:
+					mapped = provider.ReasoningMax
+				case caps.supportsXHighEffort:
+					mapped = provider.ReasoningXHigh
+				}
+			}
+		}
+	case provider.ReasoningMax:
+		if isGptOSS || (!isAnthropic && isNova2ReasoningModel(modelID)) {
+			mapped = provider.ReasoningHigh
+		}
 	default:
 		return "", false
 	}
-	if mapped != string(reasoning) {
+	if mapped != reasoning {
 		*warnings = append(*warnings, provider.Warning{
 			Type:    provider.WarnCompatibility,
 			Feature: "reasoning",
 			Details: fmt.Sprintf("reasoning %q is not directly supported by this model. mapped to effort %q.", reasoning, mapped),
 		})
 	}
-	return mapped, true
+	return string(mapped), true
 }
 
-// applyNonAnthropicEffort routes effort hints to OpenAI/Nova-specific shapes.
-func applyNonAnthropicEffort(addFields map[string]any, modelID string, isAnthropic bool, bo BedrockOptions) {
-	if bo.ReasoningConfig == nil || bo.ReasoningConfig.MaxReasoningEffort == "" {
-		return
+func applyNonAnthropicEffort(addFields map[string]any, modelID string, isAnthropic, deriveNoneEffort bool, rc *ReasoningConfig) bool {
+	if isAnthropic || rc == nil || rc.MaxReasoningEffort == "" {
+		return false
 	}
-	if isAnthropic {
-		return
-	}
-	effort := bo.ReasoningConfig.MaxReasoningEffort
 	if isOpenAIModel(modelID) {
 		if isOpenAIGptOSSModel(modelID) {
-			addFields["reasoning_effort"] = effort
+			addFields["reasoning_effort"] = rc.MaxReasoningEffort
 		} else {
-			ensureMap(addFields, "reasoning")["effort"] = effort
+			ensureMap(addFields, "reasoning")["effort"] = rc.MaxReasoningEffort
 		}
-		return
+		return false
 	}
 	// Default to Nova-style reasoningConfig nesting for other model families.
-	reasoningConfig := map[string]any{"maxReasoningEffort": effort}
-	if bo.ReasoningConfig.Type != "" && bo.ReasoningConfig.Type != "adaptive" {
-		reasoningConfig["type"] = bo.ReasoningConfig.Type
+	replaceReasoningConfig := deriveNoneEffort && !isNova2ReasoningModel(modelID)
+	reasoningConfig := map[string]any{"maxReasoningEffort": rc.MaxReasoningEffort}
+	if rc.Type != "" && rc.Type != "adaptive" {
+		reasoningConfig["type"] = rc.Type
 	}
-	if bo.ReasoningConfig.Type == "enabled" && bo.ReasoningConfig.BudgetTokens > 0 {
-		reasoningConfig["budgetTokens"] = bo.ReasoningConfig.BudgetTokens
+	if rc.Type == "enabled" && (rc.BudgetTokens > 0 || (replaceReasoningConfig && (rc.budgetTokensPresent || rc.BudgetTokens != 0))) {
+		reasoningConfig["budgetTokens"] = rc.BudgetTokens
 	}
 	addFields["reasoningConfig"] = reasoningConfig
+	return replaceReasoningConfig
 }
 
 // omitNovaHighReasoningMaxTokens drops maxTokens for Nova 2 Lite with enabled
