@@ -688,6 +688,8 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			return
 		}
 
+		providerPrompt, promptWarnings := normalizeLegacyPromptContent(providerPrompt)
+
 		callOpts := provider.CallOptions{
 			Prompt:           providerPrompt,
 			Tools:            provTools,
@@ -737,7 +739,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if toolSearch == nil && cfg.toolRoutes == nil {
 			providerResultTools = cfg.tools
 		}
-		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, opCancel)
+		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, promptWarnings, opCancel)
 		if stepTimer != nil {
 			stepTimer.Stop()
 		}
@@ -901,12 +903,14 @@ func (r *StreamTextResult) processStep(
 	providerResultTools ToolSet,
 	stepContext any,
 	currentMsgs []provider.Message,
+	promptWarnings []provider.Warning,
 	opCancel context.CancelFunc,
 ) (stepDraft, stepStreamOutcome, error) {
 	step := stepDraft{StepResult: StepResult{
 		StepNumber: stepNum,
 		StepType:   StepTypeInitial,
 		Model:      stepModel,
+		Warnings:   slices.Clone(promptWarnings),
 	}}
 	if stepNum > 0 {
 		step.StepType = StepTypeToolResult
@@ -1005,7 +1009,11 @@ loop:
 		}
 
 		if part.Type == provider.PartStreamStart {
-			step.Warnings = part.Warnings
+			if len(promptWarnings) == 0 {
+				step.Warnings = slices.Clone(part.Warnings)
+			} else {
+				step.Warnings = append(slices.Clone(promptWarnings), part.Warnings...)
+			}
 			continue
 		}
 		if isSemanticOutputStreamPart(part) {
