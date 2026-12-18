@@ -74,7 +74,7 @@ func TestModel_TransportContext(t *testing.T) {
 			})}
 			m := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithHTTPClient(client), option.WithMaxRetries(0), option.WithHeader("X-Configured", "configured"), option.WithHeader("X-Shared", "configured"), option.WithHeader("anthropic-beta", "CONFIG-beta, shared-beta"), option.WithJSONSet("capture_marker", "body-option")))
 			maxTokens := 64
-			opts := provider.CallOptions{MaxOutputTokens: &maxTokens, Prompt: []provider.Message{provider.UserText("hi")}, Headers: map[string]string{"X-Call": "call", "X-Shared": "call", "Anthropic-Beta": "CALL-beta,SHARED-beta"}, ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Betas: []string{"feature-beta"}})}
+			opts := provider.CallOptions{MaxOutputTokens: &maxTokens, Prompt: []provider.Message{provider.UserText("hi")}, Headers: map[string]string{"X-Call": "call", "X-Shared": "call", "Anthropic-Beta": "CALL-beta,SHARED-beta"}, ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{AnthropicBeta: []string{"feature-beta"}})}
 			var request *provider.RequestMetadata
 			var responseHeaders map[string]string
 			if streaming {
@@ -180,7 +180,7 @@ func TestModel_EmptyBetaTokens(t *testing.T) {
 				maxTokens := 64
 				opts := provider.CallOptions{Headers: callHeaders, MaxOutputTokens: &maxTokens}
 				if feature {
-					opts.ProviderOptions = provider.BuildProviderOptions(AnthropicOptions{Betas: []string{"feature-beta"}})
+					opts.ProviderOptions = provider.BuildProviderOptions(AnthropicOptions{AnthropicBeta: []string{"feature-beta"}})
 				}
 				if streaming {
 					result, err := m.DoStream(t.Context(), opts)
@@ -221,7 +221,7 @@ func TestSDK_RawStreamingRequestEquivalence(t *testing.T) {
 				}
 				return response, nil
 			})}))
-			params, _, _, br, err := buildParams("claude-sonnet-4-6", provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}, ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Betas: []string{"feature-beta"}})}, true)
+			params, _, _, br, err := buildParams("claude-sonnet-4-6", provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}, ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{AnthropicBeta: []string{"feature-beta"}})}, true)
 			require.NoError(t, err)
 			stream := client.Beta.Messages.NewStreaming(t.Context(), params, br.requestOptions...)
 			first := stream.Next()
