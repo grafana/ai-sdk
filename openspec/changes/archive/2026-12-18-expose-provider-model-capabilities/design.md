@@ -2,7 +2,7 @@
 
 ## Context
 
-The [registered baseline](../../../test/conformance/upstream.yaml) is `ai@7.1.5`, `@ai-sdk/anthropic@4.0.120`, `@ai-sdk/openai@4.0.134`, and `@ai-sdk/provider-utils@5.0.92` at `vercel/ai` `2c6308e7`, with `@ai-sdk/provider@4.0.40` at `2052b77a`. The source manifests at those commits match the pins. The issue's historical evidence predates the current reference.
+The [registered baseline](../../../../test/conformance/upstream.yaml) is `ai@7.1.5`, `@ai-sdk/anthropic@4.0.120`, `@ai-sdk/openai@4.0.134`, and `@ai-sdk/provider-utils@5.0.92` at `vercel/ai` `2c6308e7`, with `@ai-sdk/provider@4.0.40` at `2052b77a`. The source manifests at those commits match the pins. The issue's historical evidence predates the current reference.
 
 | Pinned source | Behavior to preserve |
 | --- | --- |
