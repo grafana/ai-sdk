@@ -183,9 +183,10 @@ even when a stop sequence ended the turn.
 
 ## Model list
 
-`GET v1/models` on a catalog URL returns the IDs that catalog serves, aliases
-included, in the format of Anthropic's
-[List Models API](https://platform.claude.com/docs/en/api/models/list). It lists
+With an `anthropic-version` header, `GET v1/models` on a catalog URL returns the
+IDs the catalog serves, including aliases, in Anthropic's
+[List Models API](https://platform.claude.com/docs/en/api/models/list) format.
+Official Anthropic SDKs and Claude Code send this header. It lists
 the IDs the catalog's `config` route lists, plus one entry for each alias, with
 the same budgets: configured models always, and qualified IDs from providers that
 serve unlisted models when their inventory is available. It shares `config`'s
@@ -238,13 +239,13 @@ list differs from it in these ways:
 | `lifecycle` filter | Ignored, so a `retired` filter still returns the `active` entries |
 | Cursors are model IDs | Also model IDs, compared in ID order, so a cursor that left the list still positions the page. Anthropic's handling of an unknown cursor is unverified |
 | Out-of-range `limit` | Rejected with `400`. Anthropic's handling is unverified |
-| `anthropic-version` and `anthropic-workspace-id` headers | Accepted and ignored, as are other query parameters |
+| `anthropic-version` and `anthropic-workspace-id` headers | The presence of `anthropic-version` selects Anthropic format; its value and `anthropic-workspace-id` are ignored |
 | No `description` | `description` is added when the catalog model has one; Claude Code shows it |
 | Aliases are not separate models | Each alias is an entry of its own |
 | Errors can carry a `request_id` | Fixed error documents without one |
 
-Chat Completions clients have no equivalent: this route returns the Anthropic
-format only. An OpenAI-format `/v1/models` is not served.
+Without `anthropic-version`, the same route returns the
+[OpenAI model list](openai-chat-completions.md#list-models).
 
 ## What is refused
 

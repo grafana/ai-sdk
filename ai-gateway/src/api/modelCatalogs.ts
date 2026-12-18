@@ -30,6 +30,45 @@ export async function listModelCatalogs(): Promise<ModelCatalog[]> {
   return list.items ?? [];
 }
 
+export interface ServedCatalogModel {
+  id: string;
+  name: string;
+}
+
+interface ServedCatalogModelPage {
+  data: Array<{ id: string; display_name: string }>;
+  has_more: boolean;
+  last_id: string | null;
+}
+
+export async function listServedCatalogModels(name: string, signal: AbortSignal): Promise<ServedCatalogModel[]> {
+  const url = `${modelCatalogURL(name)}/v1/models`;
+  const backend = getBackendSrv();
+  const models: ServedCatalogModel[] = [];
+  const seenCursors = new Set<string>();
+  let afterID: string | undefined;
+  for (;;) {
+    const params = afterID === undefined ? { limit: 1000 } : { limit: 1000, after_id: afterID };
+    const page = await backend.get<ServedCatalogModelPage>(url, params, undefined, {
+      ...REQUEST_OPTIONS,
+      headers: { 'anthropic-version': '2023-06-01' },
+      abortSignal: signal,
+    });
+    signal.throwIfAborted();
+    for (const { id, display_name } of page.data) {
+      models.push({ id, name: display_name });
+    }
+    if (!page.has_more) {
+      return models;
+    }
+    if (!page.last_id || seenCursors.has(page.last_id)) {
+      throw new Error('Catalog model listing did not advance');
+    }
+    seenCursors.add(page.last_id);
+    afterID = page.last_id;
+  }
+}
+
 /** getModelCatalog returns one catalog. Its secure values carry names only. */
 export function getModelCatalog(name: string): Promise<ModelCatalog> {
   return getBackendSrv().get<ModelCatalog>(modelCatalogURL(name), undefined, undefined, REQUEST_OPTIONS);

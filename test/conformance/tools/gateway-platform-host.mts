@@ -7,7 +7,7 @@ interface Ready {
 }
 
 export async function startPlatformHost({
-  binaries, gateway, catalog, token, key, signal,
+  binaries, gateway, catalog, token, key, signal, tls,
 }: {
   binaries: string;
   gateway: string;
@@ -15,6 +15,7 @@ export async function startPlatformHost({
   token: string;
   key: string;
   signal: AbortSignal;
+  tls?: { certificate: string; keyFile: string };
 }) {
   signal.throwIfAborted();
   const processEnv = {
@@ -25,6 +26,7 @@ export async function startPlatformHost({
     GF_PLUGIN_MODEL_CATALOG: catalog,
     GATEWAY_CONFORMANCE_BACKEND_KEY: key,
     GORACE: "halt_on_error=1",
+    ...(tls ? { GATEWAY_TEST_CA_FILE: tls.certificate, GODEBUG: "x509usefallbackroots=1" } : {}),
   };
   const child = spawn(join(binaries, "plugin-host"), [
     "--plugin", join(binaries, "gateway"),
@@ -32,6 +34,7 @@ export async function startPlatformHost({
     "--service-account-token", token,
     "--route-deadline", "10s",
     "--manifest", join(gateway, "src/app-sdk-manifest.json"),
+    ...(tls ? ["--tls-cert", tls.certificate, "--tls-key", tls.keyFile] : []),
   ], { detached: true, cwd: gateway, env: processEnv, stdio: ["ignore", "pipe", "pipe"] });
   let logs = "";
   let spawnError: Error | undefined;
@@ -78,7 +81,7 @@ export async function startPlatformHost({
           try {
             const value = JSON.parse(buffer.split("\n", 1)[0]) as Ready;
             const url = new URL(value.url);
-            if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.origin !== value.url ||
+            if (url.protocol !== (tls ? "https:" : "http:") || url.hostname !== "127.0.0.1" || !url.port || url.origin !== value.url ||
                 !/^\/apis\/aigateway\.ext\.grafana\.app\/v1alpha1\/namespaces\/[a-z0-9-]+$/.test(value.routePrefix)) {
               throw new Error("platform host returned an unexpected readiness endpoint");
             }

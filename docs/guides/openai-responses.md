@@ -75,7 +75,9 @@ never silently dropped.
   A tool call whose arguments are not a JSON object fails the response.
 - **Streaming:** SSE events in OpenAI order, ending in `response.completed`,
   `response.incomplete` (length or content filter) or `response.failed`.
-  A failure before the stream starts is an ordinary HTTP error.
+  A failure before the stream starts is an ordinary HTTP error. After it
+  starts, a provider error ends the response without using any later finish
+  reason or usage.
 
 Provider error text never appears in a response body or event.
 

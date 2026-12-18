@@ -6,9 +6,10 @@ import { fetchScenario } from "./helpers.js";
 describe("stream startup", () => {
   it.each([
     ["stream-start-only", { type: "error", errorText: "An error occurred." }],
+    ["stream-system-message-rejected", { type: "error", errorText: "An error occurred." }, { type: "finish" }],
     ["prepare-step-abort", { type: "abort", reason: "startup canceled" }],
     ["do-stream-abort", { type: "abort", reason: "startup canceled" }],
-  ] as const)("parses %s without an empty step", async (name, terminal) => {
+  ] as const)("parses %s without an empty step", async (name, terminal, finish) => {
     const response = await fetchScenario(name);
     expect(response.status).toBe(200);
     const chunks: UIMessageChunk[] = [];
@@ -16,7 +17,7 @@ describe("stream startup", () => {
       if (!parsed.success) throw parsed.error;
       chunks.push(parsed.value);
     }
-    expect(chunks).toEqual([{ type: "start" }, terminal]);
+    expect(chunks).toEqual(finish ? [{ type: "start" }, terminal, finish] : [{ type: "start" }, terminal]);
 
     const errors: unknown[] = [];
     const messages = [];

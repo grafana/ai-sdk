@@ -3,6 +3,7 @@ package messages
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -160,6 +161,45 @@ func TestHandler_OfficialSDK(t *testing.T) {
 		assert.Equal(t, 404, api.StatusCode)
 		assert.NotContains(t, err.Error(), "private-provider")
 	})
+}
+
+func TestHandler_SystemMessages(t *testing.T) {
+	want := []provider.Message{
+		provider.NewSystemMessage("First."),
+		provider.NewSystemMessage("Second."),
+		provider.UserText("Hello"),
+		provider.NewSystemMessage("Third."),
+	}
+	model := &fakeModel{
+		generate: func(_ context.Context, o provider.CallOptions) (*provider.GenerateResult, error) {
+			assert.Equal(t, want, o.Prompt)
+			return textResult(), nil
+		},
+		stream: func(_ context.Context, o provider.CallOptions) (*provider.StreamResult, error) {
+			assert.Equal(t, want, o.Prompt)
+			return streamOf(finish(provider.FinishReasonStop)), nil
+		},
+	}
+	h := testHandler(t, model)
+	for _, tc := range []struct {
+		name   string
+		stream bool
+	}{
+		{name: "unary"},
+		{name: "streaming", stream: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"model":"alias","max_tokens":16,"system":[{"type":"text","text":"First."},{"type":"text","text":"Second."}],"messages":[{"role":"user","content":"Hello"},{"role":"system","content":"Third."}],"stream":%t}`, tc.stream)
+			req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			if tc.stream {
+				assert.Contains(t, w.Body.String(), "event: message_stop")
+			}
+		})
+	}
 }
 
 func TestHandler_RequestBoundary(t *testing.T) {

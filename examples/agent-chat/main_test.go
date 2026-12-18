@@ -112,6 +112,7 @@ func TestChatHandler(t *testing.T) {
 		}{
 			{name: "empty history", body: `{"messages":[]}`, want: "invalid messages\n"},
 			{name: "unknown role", body: `{"messages":[{"id":"message-1","role":"unknown","parts":[]}]}`, want: "invalid messages\n"},
+			{name: "client system message", body: `{"messages":[{"id":"system-1","role":"system","parts":[{"type":"text","text":"Be brief."}]}]}`, want: "invalid messages\n"},
 			{
 				name: "missing required tool input",
 				body: `{"messages":[{"id":"assistant-1","role":"assistant","parts":[{"type":"tool-get_weather","toolCallId":"weather-1","state":"input-available"}]}]}`,

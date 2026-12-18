@@ -110,6 +110,28 @@ func TestNormalizeProviderCalls(t *testing.T) {
 	})
 }
 
+func TestProviderPartsStatuslessError(t *testing.T) {
+	part := provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{
+		Stream: &provider.StreamErrorDetails{
+			Origin: provider.StreamErrorProvider, Message: "busy", Type: new("rate_limit"),
+			Code: json.RawMessage(`"429"`), StatusCode: 429, IsRetryable: true, Data: json.RawMessage(`"do not project"`),
+		},
+	})}
+	actual, err := normalizeProviderCalls("openai-compatible", [][]provider.StreamPart{{part}})
+	require.NoError(t, err)
+	fields := map[string]any{"message": "busy", "type": "rate_limit", "code": "429"}
+	expected := []providerPartsCall{{{"type": "error", "error": fields}}}
+	assert.Empty(t, providerPartsMismatch(expected, actual))
+	fields["code"] = float64(429)
+	assert.Contains(t, providerPartsMismatch(expected, actual), "call 0 part 0")
+	fields["code"] = "429"
+	fields["isRetryable"] = false
+	assert.Contains(t, providerPartsMismatch(expected, actual), "call 0 part 0")
+	fields["isRetryable"] = true
+	fields["statusCode"] = float64(429)
+	assert.Empty(t, providerPartsMismatch(expected, actual))
+}
+
 func TestProviderPartsMismatch(t *testing.T) {
 	part := func(kind string) map[string]any { return map[string]any{"type": kind} }
 	call := func(kinds ...string) providerPartsCall {

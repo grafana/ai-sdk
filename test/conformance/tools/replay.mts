@@ -1,4 +1,5 @@
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage, type RequestListener } from "node:http";
+import { createServer as createSecureServer, type ServerOptions } from "node:https";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig, normalizeRequestSnapshot, type RequestSnapshot, type TestCase } from "./common.mts";
@@ -78,13 +79,13 @@ export function loadReplayFixture(tc: TestCase): ReplayFixture {
   return { responses, unary };
 }
 
-export async function startReplayServer(provider: string, host = "127.0.0.1", checkRequest?: (request: IncomingMessage, body: Buffer) => void) {
+export async function startReplayServer(provider: string, host = "127.0.0.1", checkRequest?: (request: IncomingMessage, body: Buffer) => void, tls?: Pick<ServerOptions, "cert" | "key">) {
   const adapter = replayAdapter(provider);
   let active: { fixture: ReplayFixture; index: number; session: ReplaySession; pending?: IncomingMessage } | undefined;
   let previous = "no row";
   let closing: Promise<void> | undefined;
   const stray: string[] = [];
-  const server = createServer((req, res) => {
+  const handle: RequestListener = (req, res) => {
     const current = active;
     if (!current) {
       stray.push(`${provider} replay received ${req.method} ${req.url} outside its row (after ${previous})`);
@@ -135,7 +136,8 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
       });
       res.end(response);
     });
-  });
+  };
+  const server = tls ? createSecureServer(tls, handle) : createServer(handle);
   server.requestTimeout = 10_000;
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -153,7 +155,7 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
     }
   };
   return {
-    url: `http://${host}:${address.port}`, stray,
+    url: `${tls ? "https" : "http"}://${host}:${address.port}`, stray,
     activate(row: string, fixture: ReplayFixture): ReplaySession {
       if (closing) throw new Error(`${provider} replay is closed`);
       if (active) throw new Error(`${provider} replay is already serving ${previous}`);

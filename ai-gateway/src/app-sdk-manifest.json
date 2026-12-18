@@ -515,9 +515,17 @@
                                     "operationId": "listModelCatalogAnthropicModels",
                                     "parameters": [
                                         {
+                                            "name": "anthropic-version",
+                                            "in": "header",
+                                            "description": "Selects Anthropic List Models when present; otherwise returns OpenAI List Models",
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
                                             "name": "limit",
                                             "in": "query",
-                                            "description": "Number of models per page, from 1 to 1000. Defaults to 20",
+                                            "description": "Anthropic only: models per page, from 1 to 1000. Defaults to 20",
                                             "schema": {
                                                 "type": "integer"
                                             }
@@ -525,7 +533,7 @@
                                         {
                                             "name": "after_id",
                                             "in": "query",
-                                            "description": "Return the page after this model ID",
+                                            "description": "Anthropic only: return the page after this model ID",
                                             "schema": {
                                                 "type": "string"
                                             }
@@ -533,7 +541,7 @@
                                         {
                                             "name": "before_id",
                                             "in": "query",
-                                            "description": "Return the page before this model ID",
+                                            "description": "Anthropic only: return the page before this model ID",
                                             "schema": {
                                                 "type": "string"
                                             }
@@ -557,7 +565,7 @@
                                     ],
                                     "responses": {
                                         "default": {
-                                            "description": "Anthropic List Models response for the catalog"
+                                            "description": "Anthropic or OpenAI List Models response for the catalog"
                                         }
                                     },
                                     "x-grafana-declared-authz-resource": "modelcatalogs",
@@ -1337,7 +1345,15 @@
                                 "operationId": "listModelCatalogAnthropicModels",
                                 "parameters": [
                                     {
-                                        "description": "Number of models per page, from 1 to 1000. Defaults to 20",
+                                        "description": "Selects Anthropic List Models when present; otherwise returns OpenAI List Models",
+                                        "in": "header",
+                                        "name": "anthropic-version",
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "description": "Anthropic only: models per page, from 1 to 1000. Defaults to 20",
                                         "in": "query",
                                         "name": "limit",
                                         "schema": {
@@ -1345,7 +1361,7 @@
                                         }
                                     },
                                     {
-                                        "description": "Return the page after this model ID",
+                                        "description": "Anthropic only: return the page after this model ID",
                                         "in": "query",
                                         "name": "after_id",
                                         "schema": {
@@ -1353,7 +1369,7 @@
                                         }
                                     },
                                     {
-                                        "description": "Return the page before this model ID",
+                                        "description": "Anthropic only: return the page before this model ID",
                                         "in": "query",
                                         "name": "before_id",
                                         "schema": {
@@ -1379,7 +1395,7 @@
                                 ],
                                 "responses": {
                                     "default": {
-                                        "description": "Anthropic List Models response for the catalog"
+                                        "description": "Anthropic or OpenAI List Models response for the catalog"
                                     }
                                 },
                                 "x-grafana-declared-authz-resource": "modelcatalogs",

@@ -89,9 +89,16 @@ if errors.As(err, &apiErr) {
 }
 ```
 
-The SDK may wrap repeated failures in `RetryError`, so preserve error chains with
-`%w`. Let retry and fallback policy use the provider classification and retry
-only eligible errors.
+For an established stream, a non-nil `apiErr.Stream` carries stream-specific
+origin and normalized provider details, when available. Its inferred status
+may differ from `apiErr.StatusCode`: no HTTP response status changed when the
+provider sent an in-band error. Treat its raw data as sensitive and do not
+serialize it into a public error response.
+
+The SDK may wrap repeated setup failures in `RetryError`, so preserve error
+chains with `%w`. Stream retryability does not permit replay of an established
+stream. For error events followed by recovery, see
+[retry and timeout](../guides/retry-and-timeout.md#distinguish-stream-events-from-failed-calls).
 
 ## Treat cancellation separately
 

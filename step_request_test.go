@@ -254,7 +254,7 @@ func TestStepRequest_SnapshotsBeforeProviderNormalizationAndMiddleware(t *testin
 	}})
 	result := StreamText(t.Context(), wrapped,
 		WithModelMessages(provider.UserText("original")), WithInstructions("instructions"),
-		WithInclude(Include{RequestMessages: true}),
+		WithAllowSystemInMessages(true), WithInclude(Include{RequestMessages: true}),
 		WithPrepareStep(func(state PrepareStepState) (*PrepareStepResult, error) {
 			return &PrepareStepResult{Messages: append([]provider.Message{state.Messages[0]}, prepared...)}, nil
 		}),

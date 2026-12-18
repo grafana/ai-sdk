@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -473,6 +473,35 @@ describe("candidate-source workflow gates", () => {
     assert.match(upload?.if ?? "", /!cancelled\(\) && steps\.recorded-inbound\.outputs\.evidence != ''/);
   });
 
+  it("requires the separate Responses replay and evidence publication on ordinary candidates", () => {
+    const job = steps("direct-conformance-test");
+    const replay = job.find(step => step.id === "recorded-responses");
+    const deps = job.find(step => step.id === "direct-test-deps");
+    const direct = job.find(step => step.id === "conformance");
+    const summary = job.find(step => step.name === "Conformance test summary");
+    assert.ok(replay && deps && direct && summary);
+    assert.equal(deps.run, "mise deps install --only test");
+    assert.equal(deps.if, direct.if);
+    assert.match(direct.run!, /tee "\$RUNNER_TEMP\/conformance-output\.txt"/);
+    assert.match(summary.run!, /log="\$RUNNER_TEMP\/conformance-output\.txt"/);
+    assert.equal(replay.if, "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}");
+    assert.ok(job.indexOf(deps) < job.indexOf(direct) && job.indexOf(direct) < job.indexOf(summary) && job.indexOf(summary) < job.indexOf(replay));
+    assert.equal(replay["continue-on-error"], undefined);
+    assert.ok((replay["timeout-minutes"] ?? 0) > 0);
+    assert.equal(replay.run, 'evidence="$RUNNER_TEMP/recorded-responses-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"\nmkdir "$evidence"\nexec node --import tsx gateway-responses-ci.mts "$evidence/evidence.json"\n');
+    const upload = job[job.indexOf(replay) + 1];
+    assert.ok(upload?.uses?.startsWith("actions/upload-artifact@"));
+    assert.equal(upload.if, replay.if);
+    assert.equal(upload["continue-on-error"], undefined);
+    assert.deepEqual(upload.with, {
+      name: "gateway-recorded-responses-${{ github.sha }}-${{ github.run_attempt }}",
+      path: "${{ runner.temp }}/recorded-responses-${{ github.run_id }}-${{ github.run_attempt }}/evidence.json",
+      "if-no-files-found": "error",
+      "retention-days": 14,
+    });
+    assert.equal(Object.values(jobs).flatMap(job => job.steps ?? []).filter(step => step.run?.includes("gateway-responses-ci.mts")).length, 1);
+  });
+
   it("propagates check and replay failures and rejects missing or multiple reports", () => {
     const script = steps("gateway-conformance-test").find(step => step.id === "recorded-inbound")!.run!;
     const stubs = `pnpm() {
@@ -550,15 +579,44 @@ mise() {
     assert.match(task, /AI_SDK_CHAT_CONTRACT_BIN_DIR=\$\(mktemp -d\)/);
     assert.match(task, /build-command-contract.sh[\s\S]*go test -v -race -count=1 \.\/test\/openai-chat-completions-adapter/);
     assert.match(task, /pnpm --filter @ai-sdk\/openai-chat-completions-adapter-contract test\b/);
-    const build = readFileSync(resolve(root, "ai-gateway/scripts/build-command-contract.sh"), "utf8");
-    assert.match(build, /export GOWORK=off/);
-    assert.deepEqual(build.match(/^go build .*$/gm), [
-      'go build -race -mod=readonly -o "$output/gateway" ./pkg',
-      'go build -race -mod=readonly -o "$output/plugin-host" ./test/platformhost/cmd/plugin-host',
-    ]);
     for (const file of ["command_test.go", "catalog_test.go"]) {
       const goContract = readFileSync(resolve(root, "ai-gateway/test/openai-chat-completions-adapter", file), "utf8");
       assert.match(goContract, /^\/\/go:build !ci_separate_chat_completions_contract/);
+    }
+  });
+
+  it("builds command contracts with test-only trust only when explicitly selected", async (t) => {
+    const gateway = resolve(root, "ai-gateway");
+    const builder = join(gateway, "scripts/build-command-contract.sh");
+    for (const { name, flags, tag, status, env } of [
+      { name: "default", flags: [], tag: [], status: 0, env: {} },
+      { name: "loopback TLS", flags: ["--replay-tls"], tag: ["-tags=gatewaytest"], status: 0, env: { GOWORK: "auto" } },
+      { name: "unknown flag", flags: ["--unexpected"], tag: [], status: 2, env: {} },
+    ]) {
+      await t.test(name, () => {
+        const dir = mkdtempSync(join(tmpdir(), "gateway-command-build-"));
+        try {
+          const output = join(dir, "invocation output");
+          const trace = join(dir, "go-argv");
+          mkdirSync(output);
+          writeFileSync(join(dir, "go"), '#!/bin/sh\nprintf \'%s\\0\' "GOWORK=$GOWORK" "GOFLAGS=$GOFLAGS" "$PWD" "$@" \'\' >> "$GO_ARGV_TRACE"\n', { mode: 0o700 });
+          const result = spawnSync("bash", [builder, output, ...flags], {
+            cwd: root, encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, GO_ARGV_TRACE: trace, ...env },
+          });
+          assert.ifError(result.error);
+          assert.equal(result.status, status, result.stderr);
+          if (status !== 0) {
+            assert.equal(existsSync(trace), false, "invalid options must not invoke Go");
+            return;
+          }
+          assert.deepEqual(readFileSync(trace, "utf8").split("\0"), [
+            "GOWORK=off", "GOFLAGS=", gateway, "build", "-race", "-mod=readonly", ...tag, "-o", join(output, "gateway"), "./pkg", "",
+            "GOWORK=off", "GOFLAGS=", gateway, "build", "-race", "-mod=readonly", "-o", join(output, "plugin-host"), "./test/platformhost/cmd/plugin-host", "", "",
+          ]);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
     }
   });
 });
