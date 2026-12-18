@@ -6,7 +6,7 @@ export const maxLogBytes = 64 * 1024;
 
 export type Run = typeof command;
 
-export function command(file: string, args: string[], options: { cwd?: string; input?: unknown; timeout?: number; signal?: AbortSignal; includeStderr?: boolean; onSpawn?: () => void } = {}): Promise<string> {
+export function command(file: string, args: string[], options: { cwd?: string; input?: unknown; timeout?: number; signal?: AbortSignal; includeStderr?: boolean; onSpawn?: () => void; onStdout?: (data: Buffer) => void } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const env = commandEnvironment();
     const child = spawn(file, args, { cwd: options.cwd, detached: process.platform !== "win32", env, stdio: ["pipe", "pipe", "pipe"] });
@@ -37,7 +37,10 @@ export function command(file: string, args: string[], options: { cwd?: string; i
     child.stdout.on("data", (data: Buffer) => {
       stdoutBytes += data.length;
       if (stdoutBytes > maxCommandOutput) kill(new Error("command stdout exceeded limit"));
-      else stdout.push(data);
+      else {
+        stdout.push(data);
+        if (!terminating) options.onStdout?.(data);
+      }
     });
     child.stderr.on("data", (data: Buffer) => {
       stderrBytes += data.length;

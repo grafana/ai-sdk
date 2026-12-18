@@ -13,14 +13,16 @@ import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
 import { addRowErrors, invokeClient, measurePhase, runMatrix, type Execution, type RowTimings } from "./gateway-matrix.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
-import { replayAdapter, replayRequestErrors, startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
+import { replayAdapter, replayRequestErrors, replayStreamingErrors, startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
+import { firstEventLine } from "./gateway-driver-event.mts";
 import { verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
 import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { checkMessagesCredential, checkMountedMessagesExchanges, checkMountedMessagesRequests, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation,
   messagesAPI, messagesAlias, messagesDrivers, type MessagesExpectation } from "./gateway-messages-fixtures.mts";
 
 type Driver = typeof chatDrivers[number] | typeof messagesDrivers[number];
-type Stage = "setup" | "client-invocation" | "native-request" | "sdk-outcome" | "cleanup";
+type Stage = "setup" | "client-invocation" | "streaming" | "native-request" | "sdk-outcome" | "cleanup";
+const firstEventTimeoutMs = 5_000;
 export interface InboundRow extends Identity {
   lane: "inbound";
   driver: Driver;
@@ -30,10 +32,26 @@ export interface InboundRow extends Identity {
 
 export async function captureInboundDriver(
   row: Pick<Execution<string>, "invoked">,
-  file: string, args: string[], options?: Parameters<typeof invokeClient>[3], capturedTurns?: unknown[],
+  file: string, args: string[], { firstEvent, ...options }: Omit<NonNullable<Parameters<typeof invokeClient>[3]>, "onStdout"> & { firstEvent?: () => void } = {},
+  capturedTurns?: unknown[],
 ) {
-  const raw = await invokeClient(row, file, args, options);
-  const capture: unknown = JSON.parse(raw);
+  let pending = firstEvent ? Buffer.from(firstEventLine) : undefined;
+  let observed = false;
+  const raw = await invokeClient(row, file, args, { ...options, onStdout(data) {
+    if (!pending) return;
+    const n = Math.min(pending.length, data.length);
+    if (!pending.subarray(0, n).equals(data.subarray(0, n))) {
+      pending = undefined;
+      return;
+    }
+    pending = pending.subarray(n);
+    if (!pending.length) {
+      pending = undefined;
+      observed = true;
+      firstEvent?.();
+    }
+  } });
+  const capture: unknown = JSON.parse(observed ? raw.slice(firstEventLine.length) : raw);
   capturedTurns?.push(capture);
   return capture;
 }
@@ -191,6 +209,7 @@ export async function runInbound(
     let session: ReplaySession | undefined;
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
     let capture: unknown;
+    let attemptFailure: { stage: Stage; error: string } | undefined;
     const capturedTurns: unknown[] = [];
     let prepared: ReturnType<typeof prepare> | undefined;
     let messageWireDifferences: ReturnType<typeof checkMountedMessagesRequests> | undefined;
@@ -216,7 +235,7 @@ export async function runInbound(
           throw error;
         }
       });
-      session = replay.activate(id, recording.fixture);
+      session = replay.activate(id, recording.fixture, firstEventTimeoutMs);
       timings.fixtureStartupMs = performance.now() - started;
       const catalog = stringify({
         providers: {
@@ -237,9 +256,13 @@ export async function runInbound(
       const mounted = { ...recording.request, model: alias };
       const clientStarted = performance.now();
       try {
+        let exchange = 0;
         const invoke = async (request: Record<string, unknown>) => {
-          const input: DriverInput = { baseURL, token, request };
-          const options = { input, signal, timeout: 20_000, cwd: tools, timings };
+          const ordinal = ++exchange;
+          const reportFirstEvent = request.stream === true;
+          const input: DriverInput = { baseURL, token, request, reportFirstEvent };
+          const firstEvent = reportFirstEvent ? () => session?.reportClientEvent?.(ordinal) : undefined;
+          const options = { input, signal, timeout: 20_000, cwd: tools, timings, firstEvent };
           const script = api === "messages" ? "gateway-messages-node.mts" : "gateway-chat-node.mts";
           const output = driver.endsWith("-go")
             ? await captureInboundDriver(execution, driverFile, api === "messages" ? ["messages"] : [], options, capturedTurns)
@@ -253,9 +276,11 @@ export async function runInbound(
         timings.clientMs = performance.now() - clientStarted;
       }
     } catch (error) {
-      addRowErrors(execution, execution.stage, [String(error)]);
+      attemptFailure = { stage: execution.stage, error: String(error) };
     }
     const cleanupErrors = await closeInboundResources(execution, timings, host, replay);
+    addRowErrors(execution, "streaming", replayStreamingErrors(session));
+    if (attemptFailure) addRowErrors(execution, attemptFailure.stage, [attemptFailure.error]);
     if (prepared) {
       const { expected, recording } = prepared;
       const observed = capture ?? (capturedTurns.length ? Array.isArray(expected.capture) ? capturedTurns : capturedTurns[0] : undefined);
@@ -275,7 +300,7 @@ export async function runInbound(
       result: rowResult(finished, finished), timings, capture,
       reference: prepared?.expected.reference, inputs: prepared?.expected.inputs, referenceNativeRequest: prepared?.expected.nativeRequest,
       ...(prepared?.api === "messages" ? { acquiredNativeRequest: prepared.recording.nativeRequest, messageWireDifferences } : {}),
-      requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [],
+      requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [], streaming: session?.streaming,
       credentialMatched: credentialCheckResults.length > 0 &&
         credentialCheckResults.length === session?.requestCount && credentialCheckResults.every(Boolean),
       credentialCheckResults, ...(capture === undefined && capturedTurns.length ? { partialCaptures: capturedTurns } : {}),

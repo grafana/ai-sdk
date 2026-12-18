@@ -387,6 +387,20 @@ checkout/build and separate SDK and native HTTP evidence. Direct and ProviderWir
 comparisons are unchanged, and the standalone Chat suite remains required under
 `race`.
 
+For every streaming Chat and Messages exchange, including tool continuations,
+replay writes SSE events in order and holds the upstream open after its first
+data event. The official SDK must consume an event within five seconds to release
+the rest. Headers alone do not count. A wholly buffered response fails at the
+`streaming` stage, even if its final result could match. Unary responses are not
+held. The existing native request, SDK outcome and request-count checks still run.
+These replay profiles require an opening data event that the client can observe.
+
+Shared replay accepts per-response HTTP status and headers in `ReplayFixture.http`,
+ordered with the bodies. It honors content type, `Retry-After`, request IDs and
+rate-limit headers, and ignores other recorded headers. A pre-stream HTTP error
+is not held. Current recordings default to HTTP 200; status and header behavior
+is covered by synthetic unit tests, not live error recordings.
+
 Add an ordinary case by declaring `config.yaml` in a new directory under
 `testdata/inbound/openai-compatible/recorded/`. Declare a public prompt or text
 history, optional strict JSON schema, and a bounded output budget. The tool
@@ -422,10 +436,10 @@ The corpus covers text history in both modes, strict streamed JSON, an
 observed `length` finish, fragmented nested arguments, parallel tool calls with
 reordered results, and dependent tool turns. Existing `.chunks.txt` captures
 are unchanged and replay events, not original SSE framing. New `.sse` captures
-retain the native SSE entity. Neither proves timing, causal disconnect,
-deadline ownership, transport faults, authorization before native I/O,
-catalog credential isolation, or cross-dialect translation. The legacy Chat
-gate remains required.
+retain the native SSE entity. Mounted replay proves incremental delivery, not
+provider latency, causal disconnect, deadline ownership, transport faults,
+authorization before native I/O, catalog credential isolation, or cross-dialect
+translation. The legacy Chat gate remains required.
 
 ### Official Anthropic Messages acquisition
 

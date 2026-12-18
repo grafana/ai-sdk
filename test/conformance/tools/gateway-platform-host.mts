@@ -24,7 +24,7 @@ export async function startPlatformHost({
     GF_PLUGIN_ACCESS_MODE: "self-hosted",
     GF_PLUGIN_MODEL_CATALOG: catalog,
     GATEWAY_CONFORMANCE_BACKEND_KEY: key,
-    GORACE: "halt_on_error=1",
+    GORACE: "halt_on_error=1 atexit_sleep_ms=0",
   };
   const child = spawn(join(binaries, "plugin-host"), [
     "--plugin", join(binaries, "gateway"),

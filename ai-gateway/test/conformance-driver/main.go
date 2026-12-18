@@ -13,9 +13,10 @@ import (
 )
 
 type input struct {
-	BaseURL string          `json:"baseURL"`
-	Token   string          `json:"token"`
-	Request json.RawMessage `json:"request"`
+	BaseURL          string          `json:"baseURL"`
+	Token            string          `json:"token"`
+	Request          json.RawMessage `json:"request"`
+	ReportFirstEvent bool            `json:"reportFirstEvent"`
 }
 
 type chatRequestMode struct {
@@ -107,11 +108,15 @@ func unaryChat(ctx context.Context, client openai.Client, params openai.ChatComp
 	return result
 }
 
-func streamChat(ctx context.Context, client openai.Client, params openai.ChatCompletionNewParams, options ...option.RequestOption) capture {
+func streamChat(ctx context.Context, client openai.Client, params openai.ChatCompletionNewParams, firstEvent func(), options ...option.RequestOption) capture {
 	stream := client.Chat.Completions.NewStreaming(ctx, params, options...)
 	result := emptyCapture()
 	var acc openai.ChatCompletionAccumulator
 	for stream.Next() {
+		if firstEvent != nil {
+			firstEvent()
+			firstEvent = nil
+		}
 		chunk := stream.Current()
 		if result.ID == "" {
 			result.ID, result.Model, result.Created = chunk.ID, chunk.Model, chunk.Created
@@ -163,7 +168,7 @@ func run() error {
 	output := json.NewEncoder(os.Stdout)
 	switch stream := string(mode.Stream); stream {
 	case "true":
-		return output.Encode(streamChat(ctx, client, params, mode.streamOptions()...))
+		return output.Encode(streamChat(ctx, client, params, firstEventReporter(in.ReportFirstEvent), mode.streamOptions()...))
 	case "", "false":
 		return output.Encode(unaryChat(ctx, client, params, stream == "false"))
 	default:
@@ -171,14 +176,25 @@ func run() error {
 	}
 }
 
+func firstEventReporter(enabled bool) func() {
+	if !enabled {
+		return nil
+	}
+	return func() { _, _ = fmt.Fprintln(os.Stdout, "sdk-first-stream-event") }
+}
+
 func runMessages() error {
-	var in messages.Input
+	var in struct {
+		messages.Input
+		ReportFirstEvent bool `json:"reportFirstEvent"`
+	}
 	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
 		return fmt.Errorf("decode Messages driver input: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := messages.Run(ctx, in)
+	in.OnFirstEvent = firstEventReporter(in.ReportFirstEvent)
+	out, err := messages.Run(ctx, in.Input)
 	if err != nil {
 		return err
 	}

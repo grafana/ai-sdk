@@ -43,8 +43,8 @@ func TestChatRequestMode_StreamAssistantContent(t *testing.T) {
 			var mode chatRequestMode
 			require.NoError(t, json.Unmarshal(body, &mode))
 			client := openai.NewClient(option.WithBaseURL(host.URL+"/v1/"), option.WithAPIKey("synthetic"), option.WithMaxRetries(0))
-			streamChat(t.Context(), client, params)
-			streamChat(t.Context(), client, params, mode.streamOptions()...)
+			streamChat(t.Context(), client, params, nil)
+			streamChat(t.Context(), client, params, nil, mode.streamOptions()...)
 			for _, expected := range []string{tc.defaultWire, tc.driverWire} {
 				select {
 				case result := <-observed:

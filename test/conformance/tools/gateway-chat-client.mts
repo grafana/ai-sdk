@@ -16,6 +16,7 @@ export interface DriverInput {
   baseURL: string;
   token: string;
   request: Record<string, unknown>;
+  reportFirstEvent?: boolean;
 }
 
 export type ChatFailure =
@@ -173,7 +174,7 @@ function chatFailure(error: unknown, signal: AbortSignal, deadline: AbortSignal)
   return { kind: "protocol" };
 }
 
-export async function captureChat({ baseURL, token, request }: DriverInput, signal: AbortSignal): Promise<ChatCapture> {
+export async function captureChat({ baseURL, token, request }: DriverInput, signal: AbortSignal, firstEvent?: () => void): Promise<ChatCapture> {
   const loopbackError = "Chat SDK requires a loopback recording or replay endpoint";
   assert.ok(typeof baseURL === "string" && URL.canParse(baseURL) && !/[?#]/.test(baseURL), loopbackError);
   const endpoint = new URL(baseURL);
@@ -221,6 +222,8 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
       { signal: invocation },
     );
     for await (const chunk of stream) {
+      firstEvent?.();
+      firstEvent = undefined;
       if (result.usage.length) throw new Error("Chat data followed terminal usage");
       if (!result.id) Object.assign(result, { id: chunk.id, model: chunk.model, created: chunk.created });
       if (chunk.id !== result.id || chunk.model !== result.model || chunk.created !== result.created) throw new Error("Chat response identity changed within a stream");
