@@ -527,6 +527,14 @@ knownGaps:
       output conversion, Go skips the converter and retains only previously
       projected steps. The registered reference can still convert and report
       that step during the abort and reject aggregate step collection.
+  - id: transform-confirmed-stream-failure
+    surface: core-streamtext
+    status: intentional-deviation
+    description: Go retains the original completed tool-choice or confirmed
+      provider failure in Err even when transforms suppress its notification or
+      stop before recording the step. The registered reference keeps an error
+      finish for a filtered tool-choice violation, but has no equivalent Err
+      accessor or fatal and native-finish provider dispositions.
   - id: transform-stop-before-model-step
     surface: core-streamtext
     status: intentional-deviation

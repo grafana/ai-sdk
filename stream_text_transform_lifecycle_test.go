@@ -96,13 +96,20 @@ func TestStreamText_TransformEarlyTermination(t *testing.T) {
 	setupFailure := errors.New("setup failed")
 	for _, tc := range []struct {
 		name         string
-		option       StreamOption
+		validation   []StreamOption
 		invalid      string
 		failure      error
 		stop, cancel bool
 	}{
-		{name: "invalid concurrency", option: WithToolCallConcurrency(0), invalid: "toolCallConcurrency must be >= 1"},
-		{name: "invalid output limit", option: WithMaxOutputTokens(0), invalid: "maxOutputTokens must be >= 1"},
+		{name: "invalid concurrency", validation: []StreamOption{WithToolCallConcurrency(0)}, invalid: "toolCallConcurrency must be >= 1"},
+		{name: "invalid output limit", validation: []StreamOption{WithMaxOutputTokens(0)}, invalid: "maxOutputTokens must be >= 1"},
+		{name: "invalid tool route", validation: []StreamOption{WithTools(ToolSet{"lookup": {}}), WithToolRoutes(ToolRoutes{"missing": {Direct: true}})}, invalid: `unknown tool "missing"`},
+		{name: "conflicting tool executors", validation: []StreamOption{WithTools(ToolSet{"lookup": {
+			Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) { return nil, nil },
+			ExecuteStream: func(context.Context, json.RawMessage, ToolExecutionOptions, func(json.RawMessage) error) error {
+				return nil
+			},
+		}})}, invalid: "has both Execute and ExecuteStream"},
 		{name: "filtered empty stream"},
 		{name: "filtered setup failure", failure: setupFailure},
 		{name: "stop on setup failure flushes", failure: setupFailure, stop: true},
@@ -146,10 +153,7 @@ func TestStreamText_TransformEarlyTermination(t *testing.T) {
 					}
 				}),
 			}
-			if tc.option != nil {
-				opts = append(opts, tc.option)
-			}
-			result := StreamText(ctx, model, opts...)
+			result := StreamText(ctx, model, append(opts, tc.validation...)...)
 			parts := collectLifecycleParts(result)
 			switch {
 			case tc.invalid != "":

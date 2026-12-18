@@ -4,7 +4,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { fetchScenario } from "./helpers.js";
 
-async function assemble(body: ReadableStream<Uint8Array>) {
+async function assemble(body: ReadableStream<Uint8Array>, onError?: (error: unknown) => void) {
   const chunks: UIMessageChunk[] = [];
   for await (const parsed of parseJsonEventStream({ stream: body, schema: uiMessageChunkSchema })) {
     if (!parsed.success) throw parsed.error;
@@ -18,7 +18,8 @@ async function assemble(body: ReadableStream<Uint8Array>) {
         controller.close();
       },
     }),
-    terminateOnError: true,
+    terminateOnError: onError === undefined,
+    onError,
   })) message = next;
   return { chunks, parts: message?.parts };
 }
@@ -74,11 +75,14 @@ describe("post-orchestration stream transforms", () => {
     expect(parts ?? []).toEqual([]);
   });
 
-  it("assembles the prior tool step when a continuation setup error is filtered", async () => {
+  it("assembles the prior tool step and buffered error when the continuation failure is filtered", async () => {
     const response = await fetchScenario("stream-transform-continuation-filtered");
     expect(response.status).toBe(200);
-    const { chunks, parts } = await assemble(response.body!);
-    expect(chunks.map(c => c.type)).toEqual(["start", "start-step", "tool-input-available", "tool-output-available", "finish-step"]);
+    const errors: unknown[] = [];
+    const { chunks, parts } = await assemble(response.body!, error => errors.push(error));
+    expect(chunks.map(c => c.type)).toEqual(["start", "start-step", "tool-input-available", "tool-output-available", "finish-step", "error"]);
+    expect(chunks.at(-1)).toEqual({ type: "error", errorText: "An error occurred." });
+    expect(errors).toHaveLength(1);
     expect(parts).toEqual([
       { type: "step-start" },
       expect.objectContaining({ type: "tool-lookup", toolCallId: "local-1", state: "output-available", output: { status: "done" } }),

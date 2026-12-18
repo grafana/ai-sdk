@@ -47,39 +47,43 @@ func WithStreamTransforms(transforms ...StreamTextTransform) StreamOption {
 }
 
 type streamTransforms struct {
-	ctx          context.Context
-	hookCtx      context.Context
-	cancelHooks  context.CancelFunc
-	cancelSource context.CancelFunc
-	sourceGate   sync.Once
-	result       *StreamTextResult
-	output       Output
-	stages       []StreamTextTransformer
-	publish      func(TextStreamPart)
-	projection   *transformedStep
-	finishPart   *StreamFinish
-	sourceUsage  provider.Usage
-	stopped      bool
-	flushed      bool
-	recordErrors bool
-	err          error
+	ctx           context.Context
+	hookCtx       context.Context
+	cancelHooks   context.CancelFunc
+	cancelSource  context.CancelFunc
+	sourceGate    sync.Once
+	result        *StreamTextResult
+	output        Output
+	stages        []StreamTextTransformer
+	publish       func(TextStreamPart)
+	projection    *transformedStep
+	finishPart    *StreamFinish
+	sourceUsage   provider.Usage
+	stopped       bool
+	flushed       bool
+	terminalError error
+	err           error
 }
 
 func newStreamTransforms(ctx context.Context, cancelSource context.CancelFunc, r *StreamTextResult, cfg *streamConfig) *streamTransforms {
 	hookCtx, cancelHooks := context.WithCancel(ctx)
 	p := &streamTransforms{ctx: ctx, hookCtx: hookCtx, cancelHooks: cancelHooks, cancelSource: cancelSource, result: r, output: cfg.output}
 	p.publish = func(part TextStreamPart) {
+		event, isError := part.(StreamError)
+		terminal := isError && p.terminalError != nil && errors.Is(event.Error, p.terminalError)
+		if terminal && event.Error == p.terminalError {
+			event.Error = errors.Unwrap(p.terminalError)
+			part = event
+		}
 		r.publish(part)
 		if cfg.onChunk != nil {
 			cfg.onChunk(OnChunkState{Chunk: part})
 		}
-		if part, ok := part.(StreamError); ok {
-			if p.recordErrors {
-				r.recordStreamError(part.Error)
-			}
-			if cfg.onError != nil {
-				cfg.onError(part.Error)
-			}
+		if terminal {
+			r.recordStreamError(event.Error)
+		}
+		if isError && cfg.onError != nil {
+			cfg.onError(event.Error)
 		}
 	}
 	tools := make(ToolSet, len(cfg.tools))
@@ -105,8 +109,8 @@ func (p *streamTransforms) emit(part TextStreamPart) {
 }
 
 func (p *streamTransforms) emitTerminalError(err error) {
-	p.recordErrors = true
-	p.emit(StreamError{Error: err})
+	p.terminalError = fmt.Errorf("%w", err)
+	p.emit(StreamError{Error: p.terminalError})
 }
 
 func (p *streamTransforms) apply(index int, part TextStreamPart) {

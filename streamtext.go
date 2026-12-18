@@ -509,23 +509,21 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	}
 
 	if cfg.toolCallConcurrency != nil && *cfg.toolCallConcurrency < 1 {
-		err := fmt.Errorf("aisdk: toolCallConcurrency must be >= 1, got %d", *cfg.toolCallConcurrency)
-		r.recordStreamError(err)
-		r.emitError(err, cfg.onError)
+		r.emitConfigurationError(fmt.Errorf("aisdk: toolCallConcurrency must be >= 1, got %d", *cfg.toolCallConcurrency), cfg.onError)
 		return
 	}
 	if err := validateToolRoutes(cfg.tools, cfg.toolRoutes); err != nil {
-		r.emitError(err, cfg.onError)
+		r.emitConfigurationError(err, cfg.onError)
 		return
 	}
 	if err := validateToolExecutors(cfg.tools); err != nil {
-		r.emitError(err, cfg.onError)
+		r.emitConfigurationError(err, cfg.onError)
 		return
 	}
 
 	toolSearch, err := newToolSearchState(cfg.tools, cfg.toolRoutes)
 	if err != nil {
-		r.emitError(err, cfg.onError)
+		r.emitConfigurationError(err, cfg.onError)
 		return
 	}
 
@@ -691,10 +689,11 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 
 		if maxOutputTokens != nil && *maxOutputTokens < 1 {
 			err := errors.New("aisdk: maxOutputTokens must be >= 1")
-			if !maxOutputTokensFromStep {
-				r.recordStreamError(err)
+			if maxOutputTokensFromStep {
+				r.emitError(err, cfg.onError)
+			} else {
+				r.emitConfigurationError(err, cfg.onError)
 			}
-			r.emitError(err, cfg.onError)
 			return
 		}
 
@@ -797,12 +796,14 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		recorded, completed := step.StepResult, outcome.completed
 		if transforms != nil && err == nil {
 			recorded, completed, err = transforms.endStep(step, outcome, providerResultTools)
-			if err != nil && transforms.ctx.Err() == nil {
-				if transforms.err == nil && outcome.failure != nil {
+			if transforms.ctx.Err() == nil {
+				if outcome.confirmedFailure || (err != nil && transforms.err == nil && outcome.failure != nil) {
 					r.recordStreamError(outcome.failure)
 				}
-				transforms.fail(err)
-				return
+				if err != nil {
+					transforms.fail(err)
+					return
+				}
 			}
 		}
 		transformStopped := transforms != nil && transforms.stopped && transforms.ctx.Err() == nil
@@ -871,7 +872,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 
 		interrupted := step.FinishReason.Unified == provider.FinishReasonInterrupted
-		if transformStopped || interrupted || outcome.failure != nil || outcome.toolChoiceViolated || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
+		if transformStopped || interrupted || outcome.failure != nil || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
 			r.finishRun(ctx, cfg, recorded, &step.FinishReason)
 			return
 		}
@@ -999,11 +1000,11 @@ func remapStreamPartID(part provider.StreamPart, active map[string]string, used 
 }
 
 type stepStreamOutcome struct {
-	completed          bool
-	terminated         bool
-	hasOutput          bool
-	toolChoiceViolated bool
-	failure            error
+	completed        bool
+	terminated       bool
+	hasOutput        bool
+	confirmedFailure bool
+	failure          error
 }
 
 type stepDraft struct {
@@ -1577,25 +1578,23 @@ loop:
 		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonOther}
 	}
 	failure := cmp.Or(fatalError, nativeFailure, pendingError)
-	var choiceViolation error
+	confirmedFailure := fatalError != nil || nativeFailure != nil
 	if completed && failure == nil && ctx.Err() == nil {
 		switch {
 		case sawWithheldToolCall:
-			choiceViolation = errors.New("aisdk: model response contained a tool call even though tool choice was none")
+			failure = errors.New("aisdk: model response contained a tool call even though tool choice was none")
 		case !withholdToolParts && step.FinishReason.Unified != provider.FinishReasonInterrupted:
-			choiceViolation = validateToolChoice(*cfg.toolChoice, step.ToolCalls)
+			failure = validateToolChoice(*cfg.toolChoice, step.ToolCalls)
 		}
-		if choiceViolation != nil {
+		if failure != nil {
+			confirmedFailure = true
 			step.FinishReason.Unified = provider.FinishReasonError
-			r.emitStreamError(choiceViolation, nil)
-			r.callOnChunk(cfg, StreamError{Error: choiceViolation})
-			if r.transforms == nil && cfg.onError != nil {
-				cfg.onError(choiceViolation)
-			}
+			r.recordStreamError(failure)
+			r.reportStreamError(cfg, failure)
 		}
 	}
 	if completed || partialCompleted || (terminated && ctx.Err() == nil) {
-		if choiceViolation == nil && failure == nil && ctx.Err() == nil {
+		if failure == nil && ctx.Err() == nil {
 			if err := r.executeTools(ctx, &step, cfg, stepContext, currentMsgs); err != nil {
 				return step, stepStreamOutcome{hasOutput: hasOutput}, err
 			}
@@ -1617,7 +1616,7 @@ loop:
 
 	return step, stepStreamOutcome{
 		completed: completed, terminated: terminated, hasOutput: hasOutput,
-		toolChoiceViolated: choiceViolation != nil, failure: failure,
+		confirmedFailure: confirmedFailure, failure: failure,
 	}, nil
 }
 
@@ -2412,6 +2411,11 @@ func canonicalPartialJSON(data json.RawMessage) (string, error) {
 	}
 	canonical, err := json.Marshal(value)
 	return string(canonical), err
+}
+
+func (r *StreamTextResult) emitConfigurationError(err error, onError func(error)) {
+	r.recordStreamError(err)
+	r.emitError(err, onError)
 }
 
 func (r *StreamTextResult) emitError(err error, onError func(error)) {

@@ -70,33 +70,55 @@ func handleStreamTransformStop(sendFinish bool) http.HandlerFunc {
 
 type streamTransformSetupModel struct {
 	localPreliminaryModel
-	firstStep bool
+	firstStep  bool
+	diagnostic *provider.APICallError
 }
 
-func (m *streamTransformSetupModel) DoStream(ctx context.Context, options provider.CallOptions) (*provider.StreamResult, error) {
-	if m.firstStep {
-		m.firstStep = false
-		return m.localPreliminaryModel.DoStream(ctx, options)
+func (m *streamTransformSetupModel) DoStream(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+	if !m.firstStep {
+		return nil, errors.New("test model setup failed")
 	}
-	return nil, errors.New("test model setup failed")
+	m.firstStep = false
+	stream := make(chan provider.StreamPart, 3)
+	stream <- provider.StreamPart{Type: provider.PartError, APICallError: m.diagnostic}
+	stream <- provider.StreamPart{Type: provider.PartToolCall, ToolCallID: "local-1", ToolName: "lookup", Input: `{}`}
+	stream <- provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonToolCalls}}
+	close(stream)
+	return &provider.StreamResult{Stream: stream}, nil
 }
 
 func handleStreamTransformSetupFailure(completeFirstStep bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancelCause(r.Context())
 		defer cancel(nil)
+		diagnostic := provider.NewAPICallError(provider.APICallErrorOptions{Message: "recovered first-step error"})
 		transform := func(aisdk.StreamTextTransformOptions) aisdk.StreamTextTransformer {
-			return aisdk.StreamTextTransformer{Transform: func(ctx context.Context, part aisdk.TextStreamPart, emit func(aisdk.TextStreamPart)) error {
-				if _, ok := part.(aisdk.StreamError); !ok {
-					emit(part)
-				} else if !completeFirstStep {
-					cancel(errors.New("setup canceled by transform"))
-					return ctx.Err()
-				}
-				return nil
-			}}
+			var buffered aisdk.TextStreamPart
+			return aisdk.StreamTextTransformer{
+				Transform: func(ctx context.Context, part aisdk.TextStreamPart, emit func(aisdk.TextStreamPart)) error {
+					switch p := part.(type) {
+					case aisdk.StreamError:
+						if !completeFirstStep {
+							cancel(errors.New("setup canceled by transform"))
+							return ctx.Err()
+						}
+						if p.Error == diagnostic {
+							buffered = p
+						}
+					default:
+						emit(part)
+					}
+					return nil
+				},
+				Flush: func(_ context.Context, emit func(aisdk.TextStreamPart)) error {
+					if buffered != nil {
+						emit(buffered)
+					}
+					return nil
+				},
+			}
 		}
-		result := aisdk.StreamText(ctx, &streamTransformSetupModel{firstStep: completeFirstStep},
+		result := aisdk.StreamText(ctx, &streamTransformSetupModel{firstStep: completeFirstStep, diagnostic: diagnostic},
 			aisdk.WithModelMessages(provider.UserText("Look up data.")), aisdk.WithStreamTransforms(transform),
 			aisdk.WithMaxRetries(0), aisdk.WithStopWhen(aisdk.StepCountIs(2)),
 			aisdk.WithTools(aisdk.ToolSet{"lookup": {Execute: func(context.Context, json.RawMessage, aisdk.ToolExecutionOptions) (json.RawMessage, error) {

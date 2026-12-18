@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -101,6 +102,220 @@ func TestStreamText_TransformProviderErrorOutcome(t *testing.T) {
 			} else {
 				require.Len(t, result.Steps(), 1)
 				assert.Equal(t, "answer", result.Text())
+			}
+		})
+	}
+}
+
+func TestStreamText_TransformCannotHideRecoveredToolChoiceViolation(t *testing.T) {
+	observed := provider.NewAPICallError(provider.APICallErrorOptions{Message: "recovered provider error"})
+	redacted := errors.New("redacted error")
+	for _, tc := range []struct {
+		name   string
+		filter bool
+	}{
+		{name: "filtered", filter: true},
+		{name: "rewritten"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := streamErrorModel(
+				provider.StreamPart{Type: provider.PartError, APICallError: observed},
+				provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}},
+			)
+			var notifications []error
+			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")),
+				WithTools(ToolSet{"echo": {Description: "tool"}}), WithToolChoice(provider.ToolChoice{Type: provider.ToolChoiceRequired}),
+				OnError(func(err error) { notifications = append(notifications, err) }),
+				WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
+					return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
+						if _, ok := part.(StreamError); ok {
+							if tc.filter {
+								return nil
+							}
+							part = StreamError{Error: redacted}
+						}
+						emit(part)
+						return nil
+					}}
+				}),
+			)
+			collectLifecycleParts(result)
+			assert.ErrorContains(t, result.Err(), "tool choice required")
+			assert.Equal(t, provider.FinishReasonError, result.FinishReason().Unified)
+			assert.Equal(t, 1, model.callCount)
+			if tc.filter {
+				assert.Empty(t, notifications)
+			} else {
+				assert.Equal(t, []error{redacted, redacted}, notifications)
+			}
+		})
+	}
+}
+
+func TestStreamText_TransformBufferedErrorIsNotTheContinuationSetupFailure(t *testing.T) {
+	redacted := errors.New("redacted setup error")
+	for _, tc := range []struct {
+		name    string
+		atFlush bool
+		sameErr bool
+		keep    bool
+		wrap    bool
+		rewrite bool
+	}{
+		{name: "release recovered error during setup hook"},
+		{name: "release recovered error only at EOF", atFlush: true},
+		{name: "later setup reuses the same error object", atFlush: true, sameErr: true},
+		{name: "setup error survives unchanged", keep: true},
+		{name: "setup error survives through a wrapper", wrap: true},
+		{name: "unrelated replacement is notification only", rewrite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recovered := provider.NewAPICallError(provider.APICallErrorOptions{Message: "recovered first call error"})
+			var setupErr error = errors.New("continuation setup failed")
+			if tc.sameErr {
+				setupErr = recovered
+			}
+			model := &mockModel{}
+			model.streamFunc = func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+				if model.callCount > 1 {
+					return nil, setupErr
+				}
+				return &provider.StreamResult{Stream: projectionParts(
+					provider.StreamPart{Type: provider.PartError, APICallError: recovered},
+					provider.StreamPart{Type: provider.PartToolCall, ToolCallID: "echo-1", ToolName: "echo", Input: `{}`},
+					provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonToolCalls}},
+				)}, nil
+			}
+			tools := ToolSet{"echo": {Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
+				return json.RawMessage(`"done"`), nil
+			}}}
+			var finishes, flushes int
+			var displayed []error
+			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")),
+				WithMaxRetries(0), WithStopWhen(StepCountIs(2)), WithTools(tools),
+				OnError(func(err error) { displayed = append(displayed, err) }), OnFinish(func(OnFinishState) { finishes++ }),
+				WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
+					var buffered StreamError
+					return StreamTextTransformer{
+						Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
+							if e, ok := part.(StreamError); ok {
+								switch {
+								case model.callCount == 1:
+									buffered = e
+								case tc.keep:
+									emit(part)
+								case tc.wrap:
+									emit(StreamError{Error: fmt.Errorf("setup: %w", e.Error)})
+								case tc.rewrite:
+									emit(StreamError{Error: redacted})
+								case !tc.atFlush:
+									emit(buffered)
+								}
+								return nil
+							}
+							emit(part)
+							return nil
+						},
+						Flush: func(_ context.Context, emit func(TextStreamPart)) error {
+							flushes++
+							if tc.atFlush {
+								emit(buffered)
+							}
+							return nil
+						},
+					}
+				}),
+			)
+			parts := collectLifecycleParts(result)
+			assert.Equal(t, 2, model.callCount)
+			assert.Len(t, result.Steps(), 1)
+			require.Len(t, displayed, 1)
+			if tc.keep || tc.wrap {
+				assert.ErrorIs(t, displayed[0], setupErr)
+				assert.ErrorIs(t, result.Err(), setupErr)
+				if tc.keep {
+					assert.Same(t, setupErr, displayed[0])
+					assert.Same(t, setupErr, result.Err())
+				}
+				assert.Zero(t, finishes)
+				return
+			}
+			if tc.rewrite {
+				assert.Same(t, redacted, displayed[0])
+			} else {
+				assert.Same(t, recovered, displayed[0])
+			}
+			assert.NoError(t, result.Err())
+			assert.Equal(t, 1, finishes)
+			assert.Equal(t, 1, flushes)
+			assert.Equal(t, provider.FinishReasonOther, result.FinishReason().Unified)
+			for _, part := range parts {
+				assert.IsNotType(t, StreamFinish{}, part)
+			}
+		})
+	}
+}
+
+func TestStreamText_TransformStopPreservesConfirmedProviderFailure(t *testing.T) {
+	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "failed provider stream"})
+	for _, tc := range []struct {
+		name         string
+		earlierStep  bool
+		failurePart  provider.StreamPart
+		nativeFinish bool
+		wantErr      error
+	}{
+		{name: "fatal failure on first step", failurePart: provider.StreamPart{Type: provider.PartError, APICallError: failure, Disposition: provider.StreamFatalFailure}, wantErr: failure},
+		{name: "fatal failure on continuation", earlierStep: true, failurePart: provider.StreamPart{Type: provider.PartError, APICallError: failure, Disposition: provider.StreamFatalFailure}, wantErr: failure},
+		{name: "native failed finish on continuation", earlierStep: true, failurePart: provider.StreamPart{Type: provider.PartError, APICallError: failure}, nativeFinish: true, wantErr: failure},
+		{name: "pending recoverable error on continuation", earlierStep: true, failurePart: provider.StreamPart{Type: provider.PartError, APICallError: failure}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &mockModel{}
+			model.streamFunc = func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+				if tc.earlierStep && model.callCount == 1 {
+					return &provider.StreamResult{Stream: toolCallStreamParts("echo", `{}`)}, nil
+				}
+				parts := []provider.StreamPart{tc.failurePart}
+				if tc.nativeFinish {
+					parts = append(parts, provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonLength}, Disposition: provider.StreamNativeFailedFinish},
+						provider.StreamPart{Type: provider.PartPing})
+				}
+				return &provider.StreamResult{Stream: projectionParts(parts...)}, nil
+			}
+			tools := ToolSet{"echo": {Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
+				return json.RawMessage(`"done"`), nil
+			}}}
+			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")),
+				WithMaxRetries(0), WithStopWhen(StepCountIs(2)), WithTools(tools),
+				WithStreamTransforms(func(opts StreamTextTransformOptions) StreamTextTransformer {
+					return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
+						switch part.(type) {
+						case StreamError:
+							if !tc.nativeFinish {
+								opts.StopStream()
+							}
+						case StreamPing:
+							opts.StopStream()
+						default:
+							emit(part)
+						}
+						return nil
+					}}
+				}),
+			)
+			for _, part := range collectLifecycleParts(result) {
+				assert.IsNotType(t, StreamError{}, part)
+				assert.IsNotType(t, StreamFinish{}, part)
+			}
+			assert.ErrorIs(t, result.Err(), tc.wantErr)
+			if tc.earlierStep {
+				require.Len(t, result.Steps(), 1)
+				assert.Len(t, result.ToolResults(), 1)
+				assert.Equal(t, 2, model.callCount)
+			} else {
+				assert.Empty(t, result.Steps())
+				assert.Equal(t, 1, model.callCount)
 			}
 		})
 	}
