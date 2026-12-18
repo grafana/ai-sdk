@@ -58,24 +58,32 @@ const tlsFixtureOrigins = new Set<string>();
 
 before(() => {
   buildDirectory = mkdtempSync(join(tmpdir(), "grafana-ai-gateway-build-"));
-  binaryPath = join(buildDirectory, "grafana-ai-gateway");
-  nativeProxyBinaryPath = join(buildDirectory, "grafana-ai-gateway-native-proxy");
-  hostBinaryPath = join(buildDirectory, "plugin-host");
-  for (const [binary, tags, directory] of [[binaryPath, [], BACKEND_DIR], [nativeProxyBinaryPath, ["-tags=gatewaytest"], BACKEND_DIR], [hostBinaryPath, [], HOST_DIR]] as const) {
-    execFileSync("go", ["build", ...tags, "-o", binary, "."], {
-      cwd: directory,
-      stdio: "pipe",
-      env: {
-        ...nodeProcess.env,
-        GOFLAGS: `${nodeProcess.env.GOFLAGS ? `${nodeProcess.env.GOFLAGS} ` : ""}-mod=readonly`,
-      },
-    });
+  const bundle = nodeProcess.env.AI_GATEWAY_CI_BUILD_DIR;
+  const binaries = bundle ? join(bundle, "binaries", "command") : buildDirectory;
+  binaryPath = join(binaries, "grafana-ai-gateway");
+  nativeProxyBinaryPath = join(binaries, "grafana-ai-gateway-native-proxy");
+  hostBinaryPath = join(binaries, "plugin-host");
+  if (bundle) {
+    const receipt = JSON.parse(readFileSync(join(bundle, "binaries", "build.json"), "utf8"));
+    assert.equal(receipt.commandReady, true, "missing candidate command build receipt");
+    goClientBinaryPath = goStreamTextBinaryPath = join(binaries, "go-client-capture");
+  } else {
+    for (const [binary, tags, directory] of [[binaryPath, [], BACKEND_DIR], [nativeProxyBinaryPath, ["-tags=gatewaytest"], BACKEND_DIR], [hostBinaryPath, [], HOST_DIR]] as const) {
+      execFileSync("go", ["build", ...tags, "-o", binary, "."], {
+        cwd: directory,
+        stdio: "pipe",
+        env: {
+          ...nodeProcess.env,
+          GOFLAGS: `${nodeProcess.env.GOFLAGS ? `${nodeProcess.env.GOFLAGS} ` : ""}-mod=readonly`,
+        },
+      });
+    }
+    goClientBinaryPath = buildGoClientCapture(buildDirectory);
+    goStreamTextBinaryPath = buildGoStreamTextCapture(buildDirectory);
   }
   loopbackCertificate = join(buildDirectory, "loopback-cert.pem");
   loopbackKey = join(buildDirectory, "loopback-key.pem");
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Gateway loopback fixture", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", loopbackKey, "-out", loopbackCertificate], { stdio: "pipe" });
-  goClientBinaryPath = buildGoClientCapture(buildDirectory);
-  goStreamTextBinaryPath = buildGoStreamTextCapture(buildDirectory);
 });
 
 after(() => {
@@ -4295,8 +4303,9 @@ it("records two native ProviderWire exchanges per selected SDK and rejects corru
   assert.equal(rows.length, 2);
   const selected = rows.map((row, index) => ({ ...row, callerID: BigInt(index) }));
   const signal = AbortSignal.timeout(180_000);
-  const binary = join(buildDirectory, "conformance-gateway-client");
-  await command("go", ["build", "-mod=readonly", "-tags", "conformance", "-o", binary, "./cmd/gateway-client"], { cwd: root, signal, timeout: 120_000 });
+  const bundle = nodeProcess.env.AI_GATEWAY_CI_BUILD_DIR;
+  const binary = bundle ? join(bundle, "binaries", "gateway-client") : join(buildDirectory, "conformance-gateway-client");
+  if (!bundle) await command("go", ["build", "-mod=readonly", "-tags", "conformance", "-o", binary, "./cmd/gateway-client"], { cwd: root, signal, timeout: 120_000 });
   const fixture = loadReplayFixture(rows[0]);
   let reject = false;
   const replay = await startReplayServer("anthropic", "127.0.0.1", request => {

@@ -407,8 +407,76 @@ jobs:
           GOFLAGS: -tags=ci_separate_chat_completions_contract
         run: mise run test-ai-gateway
 
-  plugin-build:
-    name: Build and test AI Gateway plugin
+  gateway-build:
+    name: Build Gateway CI bundle
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      artifact-name: ${{ steps.bundle.outputs.artifact-name }}
+      sha256: ${{ steps.bundle.outputs.sha256 }}
+      replay-ready: ${{ steps.bundle.outputs.replay-ready }}
+      command-ready: ${{ steps.bundle.outputs.command-ready }}
+      shard-count: ${{ steps.plan.outputs.shard-count }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: "2026.5.4"
+          experimental: true
+
+      - uses: ./.github/actions/cache-go
+        id: go-cache
+        with:
+          build-flavor: plugin
+
+      - uses: ./.github/actions/restore-pnpm-store
+
+      - name: Install Gateway test dependencies
+        run: mise deps install --only test
+
+      - name: Build Gateway package and test helpers
+        id: bundle
+        run: bash scripts/build-gateway-ci-bundle.sh
+
+      - name: Upload the candidate build bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.bundle.outputs.artifact-name }}
+          path: ${{ runner.temp }}/gateway-ci-build.tar
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+
+      - name: Plan replay shards
+        id: plan
+        working-directory: test/conformance/tools
+        run: |
+          if plan=$(node --import tsx gateway-conformance-shards.mts plan) &&
+             count=$(jq -er '.count' <<<"$plan") &&
+             matrix=$(jq -ce '{include: [.shards | to_entries[] | {index: (.key + 1), shard: .value.shard}]}' <<<"$plan"); then
+            printf 'shard-count=%s\nmatrix=%s\n' "$count" "$matrix" >> "$GITHUB_OUTPUT"
+            echo "$plan"
+          else
+            echo 'No usable replay plan; the conformance gate will fail.' >&2
+          fi
+
+      - name: Save Go build seed
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && steps.go-cache.outputs.build-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.go-cache.outputs.build-path }}
+          key: ${{ steps.go-cache.outputs.build-key }}
+
+  plugin-frontend:
+    name: Test AI Gateway frontend
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -429,17 +497,48 @@ jobs:
           version: "2026.5.4"
           experimental: true
 
-      - name: Verify clean plugin source at the artifact revision
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (github.event_name == 'push') }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test -z "$(git status --porcelain --untracked-files=all)"
+      - uses: ./.github/actions/restore-pnpm-store
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
-      - uses: ./.github/actions/cache-go
-        id: go-cache
+      - name: Verify generated app manifest
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: |
+          mise deps install --only test
+          bash ai-gateway/scripts/verify-generated-manifest.sh
+          test -z "$(git status --porcelain --untracked-files=all -- ai-gateway)"
+
+      - name: Frontend checks
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise run test-ai-gateway-frontend
+
+  plugin-build:
+    name: Build and test AI Gateway plugin
+    needs: [changes, gateway-build, plugin-frontend]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Report documentation-only selection
+        if: ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
+        run: echo "Narrative documentation only; documentation lint remains required."
+      - name: Require the shared package and frontend checks
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        env:
+          BUILD_RESULT: ${{ needs.gateway-build.result }}
+          FRONTEND_RESULT: ${{ needs.plugin-frontend.result }}
+        run: test "$BUILD_RESULT" = success && test "$FRONTEND_RESULT" = success
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          build-flavor: plugin
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        with:
+          version: "2026.5.4"
+          experimental: true
 
       - name: Resolve pnpm store path
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
@@ -454,31 +553,23 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pnpm-
 
-      - name: Verify generated app manifest
+      - uses: ./.github/actions/download-gateway-build
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: |
-          mise deps install --only test
-          bash ai-gateway/scripts/verify-generated-manifest.sh
-          test -z "$(git status --porcelain --untracked-files=all -- ai-gateway)"
+        with:
+          artifact-name: ${{ needs.gateway-build.outputs.artifact-name }}
+          sha256: ${{ needs.gateway-build.outputs.sha256 }}
 
-      - name: Frontend checks
+      - name: Restore the candidate plugin package
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: mise run test-ai-gateway-frontend
+        run: cp -a "$AI_GATEWAY_CI_BUILD_DIR/plugin" ai-gateway/dist
 
-      - name: Build plugin package
+      - name: Install plugin test dependencies
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: mise run build-ai-gateway-plugin
+        run: mise deps install --only test
 
       - name: Validate plugin package
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run validate-ai-gateway-plugin
-
-      - name: Save Go build seed
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && steps.go-cache.outputs.build-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ steps.go-cache.outputs.build-path }}
-          key: ${{ steps.go-cache.outputs.build-key }}
 
       - name: Resolve Playwright version
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
@@ -621,6 +712,8 @@ jobs:
       - name: Conformance tests
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         id: conformance
+        env:
+          GOFLAGS: -count=1
         run: |
           set +e
           mise run test-conformance 2>&1 | tee "$RUNNER_TEMP/conformance-output.txt"
@@ -644,26 +737,6 @@ jobs:
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "${{ steps.conformance.outputs.exit_code }}"
-
-      - name: Verify and replay the required recorded Responses inventory
-        id: recorded-responses
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}
-        timeout-minutes: 15
-        working-directory: test/conformance/tools
-        shell: bash
-        run: |
-          evidence="$RUNNER_TEMP/recorded-responses-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir "$evidence"
-          exec node --import tsx gateway-responses-ci.mts "$evidence/evidence.json"
-
-      - name: Upload required recorded Responses evidence
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gateway-recorded-responses-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/recorded-responses-${{ github.run_id }}-${{ github.run_attempt }}/evidence.json
-          if-no-files-found: error
-          retention-days: 14
 
   gateway-conformance-test:
     name: Gateway conformance
@@ -704,42 +777,7 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: cd test && pnpm --filter @ai-sdk/conformance-tools test:gateway
 
-      - name: Vertex Gateway fixture replay
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: mise run test-conformance-gateway-vertex
-
-      - name: Full gateway conformance matrix
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (!cancelled()) }}
-        env:
-          AI_GATEWAY_VCS_REF: ${{ github.sha }}
-          GRAFANA_VERSION: nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3
-        run: mise run test-conformance-gateway
-
-      - name: Gateway conformance artifacts
-        id: gateway-artifacts
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (always()) }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gateway-conformance
-          path: test/conformance/gateway-results/
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Gateway conformance summary
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (always()) }}
-        env:
-          ARTIFACT_URL: ${{ steps.gateway-artifacts.outputs.artifact-url }}
-        run: |
-          if [ -f test/conformance/gateway-results/summary.md ]; then
-            cat test/conformance/gateway-results/summary.md >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'Gateway conformance did not produce a report; inspect setup logs.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -n "$ARTIFACT_URL" ]; then
-            printf '\n[Download full report and per-row evidence](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Verify and replay the full recorded inbound inventory
+      - name: Verify recorded inbound expectations
         id: recorded-inbound
         if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.gateway-test-deps.outcome == 'success' }}
         shell: bash
@@ -748,37 +786,173 @@ jobs:
           for profile in openai-chat anthropic-messages; do
             CONFORMANCE_PROFILE="$profile" CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk/conformance-tools generate
           done
-          evidence="$(mktemp -d "$RUNNER_TEMP/recorded-inbound-XXXXXX")"
-          printf 'evidence=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
-          mise run gateway-conformance -- --lane inbound --output "$evidence"
-          reports=("$evidence"/conformance-*/report.json)
-          if [[ "${#reports[@]}" != 1 || ! -s "${reports[0]}" ]]; then
-            echo 'Recorded inbound replay did not produce exactly one nonempty report.' >&2
-            exit 1
-          fi
 
-      - name: Upload recorded inbound reports
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.recorded-inbound.outputs.evidence != '' }}
+  gateway-vertex-test:
+    name: Vertex Gateway conformance
+    needs: gateway-build
+    if: ${{ needs.gateway-build.outputs.command-ready == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: "2026.5.4"
+          experimental: true
+
+      - uses: ./.github/actions/download-gateway-build
+        with:
+          artifact-name: ${{ needs.gateway-build.outputs.artifact-name }}
+          sha256: ${{ needs.gateway-build.outputs.sha256 }}
+
+      - uses: ./.github/actions/restore-pnpm-store
+
+      - name: Vertex Gateway fixture replay
+        run: mise run test-conformance-gateway-vertex
+
+  gateway-conformance-shard:
+    name: Gateway conformance shard ${{ matrix.shard }}
+    needs: gateway-build
+    if: ${{ needs.gateway-build.outputs.replay-ready == 'true' && needs.gateway-build.outputs.shard-count != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gateway-build.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: "2026.5.4"
+          experimental: true
+
+      - uses: ./.github/actions/download-gateway-build
+        with:
+          artifact-name: ${{ needs.gateway-build.outputs.artifact-name }}
+          sha256: ${{ needs.gateway-build.outputs.sha256 }}
+
+      - uses: ./.github/actions/restore-pnpm-store
+
+      - name: Install Gateway test dependencies
+        run: mise deps install --only test
+
+      - name: Replay assigned rows
+        env:
+          SHARD: ${{ matrix.shard }}
+          GRAFANA_VERSION: nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3
+        run: |
+          unset SCENARIO ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY OPENAI_COMPATIBLE_API_KEY
+          mise run gateway-conformance -- --shard "$SHARD" --plugin-dir "$AI_GATEWAY_CI_BUILD_DIR/plugin" --output "$RUNNER_TEMP/gateway-shard"
+
+      - name: Upload Gateway conformance shard evidence
+        if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gateway-inbound-platform-host
-          path: ${{ steps.recorded-inbound.outputs.evidence }}/
-          if-no-files-found: warn
+          name: gateway-conformance-shard-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.index }}
+          path: ${{ runner.temp }}/gateway-shard/
+          if-no-files-found: error
           retention-days: 14
 
   conformance-test:
     name: conformance-test
     if: ${{ always() }}
-    needs:
-      - direct-conformance-test
-      - gateway-conformance-test
+    needs: [changes, direct-conformance-test, gateway-conformance-test, gateway-build, gateway-vertex-test, gateway-conformance-shard]
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      contents: read
     steps:
-      - name: Require both conformance suites
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && needs.gateway-build.outputs.shard-count != '' }}
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && needs.gateway-build.outputs.shard-count != '' }}
+        with:
+          version: "2026.5.4"
+          experimental: true
+
+      - uses: ./.github/actions/restore-pnpm-store
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && needs.gateway-build.outputs.shard-count != '' }}
+
+      - name: Install Gateway test dependencies
+        id: merge-deps
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && needs.gateway-build.outputs.shard-count != '' }}
+        run: mise deps install --only test
+
+      - name: Download current-attempt shard evidence
+        if: ${{ steps.merge-deps.outcome == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: gateway-conformance-shard-${{ github.sha }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/gateway-shards
+
+      - name: Reconcile the required replay inventory
+        id: merge
+        if: ${{ !cancelled() && steps.merge-deps.outcome == 'success' }}
+        working-directory: test/conformance/tools
         env:
-          DIRECT_RESULT: ${{ needs.direct-conformance-test.result }}
-          GATEWAY_RESULT: ${{ needs.gateway-conformance-test.result }}
+          SHARD_COUNT: ${{ needs.gateway-build.outputs.shard-count }}
         run: |
-          echo "Direct conformance: $DIRECT_RESULT; Gateway conformance: $GATEWAY_RESULT"
-          test "$DIRECT_RESULT" = success && test "$GATEWAY_RESULT" = success
+          mkdir -p "$RUNNER_TEMP/gateway-shards"
+          node --import tsx gateway-conformance-shards.mts merge \
+            --shards "$SHARD_COUNT" --reports "$RUNNER_TEMP/gateway-shards" --output "$RUNNER_TEMP/gateway-conformance-merged.json"
+
+      - name: Upload merged conformance evidence
+        id: merged-evidence
+        if: ${{ always() && steps.merge.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-conformance-merged-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gateway-conformance-merged.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summarize Gateway replay evidence
+        if: ${{ always() && steps.merge.outcome != 'skipped' }}
+        env:
+          ARTIFACT_URL: ${{ steps.merged-evidence.outputs.artifact-url }}
+        run: |
+          echo '## Gateway conformance' >> "$GITHUB_STEP_SUMMARY"
+          report="$RUNNER_TEMP/gateway-conformance-merged.json"
+          if [[ -s "$report" ]]; then
+            jq -r '"\([.rows[] | select(.outcome == "passed")] | length) passed rows across \(.shards) shards; \(.errors | length) reconciliation errors."' "$report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -n "$ARTIFACT_URL" ]]; then
+            printf '\n[Download the reconciled report](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Require direct, Gateway, and reconciled replay results
+        if: ${{ always() }}
+        env:
+          DOCS_ONLY: ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
+          DIRECT_RESULT: ${{ needs.direct-conformance-test.result }}
+          HARNESS_RESULT: ${{ needs.gateway-conformance-test.result }}
+          BUILD_RESULT: ${{ needs.gateway-build.result }}
+          VERTEX_RESULT: ${{ needs.gateway-vertex-test.result }}
+          SHARD_RESULT: ${{ needs.gateway-conformance-shard.result }}
+          MERGE_RESULT: ${{ steps.merge.outcome }}
+        run: |
+          set -euo pipefail
+          test "$DIRECT_RESULT" = success
+          test "$HARNESS_RESULT" = success
+          if [[ "$DOCS_ONLY" == true ]]; then
+            test "$BUILD_RESULT" = skipped
+            test "$VERTEX_RESULT" = skipped
+            test "$SHARD_RESULT" = skipped
+            test "$MERGE_RESULT" = skipped
+          else
+            test "$BUILD_RESULT" = success
+            test "$VERTEX_RESULT" = success
+            test "$SHARD_RESULT" = success
+            test "$MERGE_RESULT" = success
+          fi
