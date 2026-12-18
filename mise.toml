@@ -107,7 +107,7 @@ pnpm --filter ./ai-gateway test:ci
 description = "Run the AI Gateway plugin Playwright tests against the built plugin in Grafana"
 run = """
 mise deps install --only test
-bash ai-gateway/scripts/e2e.sh
+bash ai-gateway/scripts/e2e.sh "$@"
 """
 
 [tasks.validate-ai-gateway-plugin]

@@ -142,7 +142,7 @@ test.describe('Middleware', () => {
   });
 });
 
-test.describe('Middleware with the shipped types', () => {
+test.describe('Middleware with the shipped types', { tag: '@middleware-lifecycle' }, () => {
   test.describe.configure({ mode: 'serial' });
 
   test.beforeAll(async ({ accounts }) => {
