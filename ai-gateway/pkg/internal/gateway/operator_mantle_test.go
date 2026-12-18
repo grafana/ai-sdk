@@ -216,16 +216,21 @@ models:
 	internal := accessToken(h.serviceToken(t, testInternalService))
 	assert.Zero(t, credentialCalls.Load())
 	for _, tc := range []struct {
-		name, route, id, body, host, model, want string
-		stream, fallback, stateless              bool
+		name, route, id, body, host, model, want    string
+		stream, fallback, continuedHistory, refused bool
 	}{
 		{name: "wire unary alias", route: "language-model", id: "alias", body: strings.TrimSuffix(unaryBody, "}") + `,"providerOptions":{"openai":{"instructions":"be concise"}}}`, host: testMantleEast1, model: mantleModel, want: `"canonicalModelId":"public"`},
+		{name: "wire explicit false", route: "language-model", id: "public", body: `{"prompt":[],"providerOptions":{"openai":{"store":false}}}`, host: testMantleEast1, model: mantleModel, want: `"canonicalModelId":"public"`},
+		{name: "wire explicit true on fallback chain", route: "language-model", id: "mixed", body: `{"prompt":[],"providerOptions":{"openai":{"store":true}}}`, stream: true, refused: true},
+		{name: "wire unary explicit true with malformed sibling", route: "language-model", id: "mixed", body: `{"prompt":[],"providerOptions":{"openai":{"store":true,"instructions":123}}}`, refused: true},
+		{name: "wire streaming explicit true with malformed sibling", route: "language-model", id: "mixed", body: `{"prompt":[],"providerOptions":{"openai":{"store":true,"instructions":123}}}`, stream: true, refused: true},
 		{name: "wire stream fallback", route: "language-model", id: "mixed", body: unaryBody, host: testMantleEast2, model: mantleGenericModel, want: `"provider":"anthropic","modelId":"unavailable-primary","providerInstance":"direct","outcome":"failed"`, stream: true, fallback: true},
 		{name: "wire only", route: "language-model", id: "mixed", body: `{"prompt":[],"providerOptions":{"gateway":{"only":["bedrock-mantle"]}}}`, host: testMantleEast2, model: mantleGenericModel, want: `"totalProviderAttemptCount":1`},
 		{name: "wire order", route: "language-model", id: "mixed", body: `{"prompt":[],"providerOptions":{"gateway":{"order":["bedrock-mantle"]}}}`, host: testMantleEast2, model: mantleGenericModel, want: `"totalProviderAttemptCount":1`},
-		{name: "chat unary", route: "v1/chat/completions", body: `{"model":"alias","messages":[{"role":"user","content":"hi"}]}`, host: testMantleEast1, model: mantleModel, want: `"object":"chat.completion"`, stateless: true},
-		{name: "chat stream fallback", route: "v1/chat/completions", body: `{"model":"mixed","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}`, host: testMantleEast2, model: mantleGenericModel, want: `"completion_tokens":7`, stream: true, fallback: true, stateless: true},
-		{name: "messages unary", route: "v1/messages", body: `{"model":"public","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, host: testMantleEast1, model: mantleModel, want: `"type":"message"`, stateless: true},
+		{name: "chat unary", route: "v1/chat/completions", body: `{"model":"alias","messages":[{"role":"user","content":"hi"}]}`, host: testMantleEast1, model: mantleModel, want: `"object":"chat.completion"`, continuedHistory: true},
+		{name: "chat stream fallback", route: "v1/chat/completions", body: `{"model":"mixed","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}`, host: testMantleEast2, model: mantleGenericModel, want: `"completion_tokens":7`, stream: true, fallback: true, continuedHistory: true},
+		{name: "messages unary", route: "v1/messages", body: `{"model":"public","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, host: testMantleEast1, model: mantleModel, want: `"type":"message"`, continuedHistory: true},
+		{name: "responses unary", route: "v1/responses", body: `{"model":"public","input":"hi","store":false}`, host: testMantleEast1, model: mantleModel, want: `"object":"response"`, continuedHistory: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := primary.requests.Load()
@@ -236,6 +241,13 @@ models:
 				req = chatRequest(t, h.url(tc.route), tc.body, internal)
 			}
 			status, body := do(t, req)
+			if tc.refused {
+				assert.Equal(t, http.StatusBadRequest, status, body)
+				assert.Contains(t, body, `"param":"store"`)
+				assert.Equal(t, before, primary.requests.Load())
+				require.Empty(t, calls)
+				return
+			}
 			require.Equal(t, http.StatusOK, status, body)
 			assert.Contains(t, body, tc.want)
 			assert.Contains(t, body, "Mantle answer")
@@ -267,11 +279,11 @@ models:
 				if tc.id == "alias" {
 					assert.Equal(t, "be concise", got.instructions)
 				}
-				if tc.stateless {
+				if tc.continuedHistory {
 					assert.JSONEq(t, `[{"role":"user","content":[{"type":"input_text","text":"hi"}]}]`, string(got.input))
-					require.NotNil(t, got.store)
-					assert.False(t, *got.store)
 				}
+				require.NotNil(t, got.store)
+				assert.False(t, *got.store)
 			default:
 				t.Fatal("missing Mantle call")
 			}

@@ -244,7 +244,7 @@ func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *
 		pending = nil
 		return true
 	}
-	fail := func(status int) { _ = write(errorBody(status)) }
+	fail := func(status int) { _ = write(errorBody(status, nil)) }
 	open := func() bool {
 		if opened {
 			return true

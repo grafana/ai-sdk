@@ -704,19 +704,18 @@ function responseFormatWarnings(warnings: readonly any[] | undefined): unknown[]
 describe("output-derived metadata continuation", () => {
   for (const family of ["anthropic", "openai", "compatible"] as const) {
     for (const fallback of [false, true]) {
-      for (const store of family === "openai" ? [false, true] : [false]) {
-        it(`${family} ${fallback ? "fallback" : "direct"} store=${store} preserves actual output in separate unary and streaming client paths`, async () => {
-          const anthropic = await FakeAnthropic.start();
-          const openai = await FakeOpenAI.start();
-          const compatible = await FakeCompatible.start();
-          const candidates = { anthropic, openai, compatible };
-          candidates[family].metadata = true;
-          const loser = family === "anthropic" ? "openai" : "anthropic";
-          if (fallback) {
-            if (loser === "anthropic") anthropic.failureStatus = 503;
-            else openai.failWithSecret = true;
-          }
-          const config = `providers:
+      it(`${family} ${fallback ? "fallback" : "direct"} preserves actual output in separate unary and streaming client paths`, async () => {
+        const anthropic = await FakeAnthropic.start();
+        const openai = await FakeOpenAI.start();
+        const compatible = await FakeCompatible.start();
+        const candidates = { anthropic, openai, compatible };
+        candidates[family].metadata = true;
+        const loser = family === "anthropic" ? "openai" : "anthropic";
+        if (fallback) {
+          if (loser === "anthropic") anthropic.failureStatus = 503;
+          else openai.failWithSecret = true;
+        }
+        const config = `providers:
   anthropic:
     type: anthropic
     apiKeyEnv: GATEWAY_TEST_ANTHROPIC_KEY
@@ -737,54 +736,51 @@ models:
       provider: ${fallback ? loser : family}
       model: backend-private
 ${fallback ? `    fallback:\n      - provider: ${family}\n        model: backend-private\n` : ""}`;
-          let gateway: GatewayProcess | undefined;
-          try {
-            gateway = await GatewayProcess.start(binaryPath, "", [], {}, "access-token", config);
-            const model = gateway.client()("metadata");
-            for (const path of ["ts-unary", "ts-stream", "go-unary", "go-stream"] as const) {
-              const before = Object.fromEntries(Object.entries(candidates).map(([key, fake]) => [key, fake.requests.length]));
-              let executions = 0;
-              if (path.startsWith("ts")) {
-                const options = { model, prompt: "metadata", maxOutputTokens: 64, providerOptions: { openai: { store } }, stopWhen: isStepCount(2), maxRetries: 0, tools: { weather: tool({ inputSchema: jsonSchema<{ city: string }>({ type: "object", properties: { city: { type: "string" } }, required: ["city"] }), execute: async ({ city }) => { assert.equal(city, "Rio"); executions++; return "sunny"; } }) } };
-                if (path === "ts-unary") await generateText(options);
-                else await streamText(options).consumeStream();
-              } else {
-                const go = await captureGoClient(goClientBinaryPath, { baseURL: gateway.baseURL, serviceAccountToken: TEST_TOKEN, modelID: "metadata", mode: path === "go-unary" ? "metadata-unary-replay" : "metadata-stream-replay", options: { prompt: [{ role: "user", content: [{ type: "text", text: "metadata" }] }], maxOutputTokens: 64, providerOptions: { openai: { store } }, tools: [{ type: "function", name: "weather", inputSchema: { type: "object", properties: { city: { type: "string" } } } }] } });
-                assert.equal(go.error, undefined);
-                executions = go.executions;
-              }
-              assert.equal(executions, 1, path);
-              for (const [key, fake] of Object.entries(candidates)) {
-                const requests = fake.requests.slice(before[key]);
-                assert.equal(requests.length, key === family || (fallback && key === loser) ? 2 : 0, `${path}: ${key}`);
-                for (const request of requests) assert.equal(request.body.stream ?? false, path.endsWith("stream"), `${path}: native selector`);
-              }
-              const replay = candidates[family].requests.at(-1)!.body;
-              if (family === "anthropic") {
-                const blocks = (replay.messages as any[]).filter(message => message.role === "assistant").flatMap(message => message.content);
-                assert.deepEqual(blocks.find(block => block.type === "tool_use").caller, { type: "direct" });
-                assert.equal(blocks.find(block => block.type === "thinking").signature, "returned-signature");
-                assert.equal(blocks.find(block => block.type === "redacted_thinking").data, "returned-redacted");
-              } else if (family === "openai") {
-                const input = replay.input as any[];
-                if (store) {
-                  assert.ok(input.some(item => item.type === "item_reference" && item.id === "msg-metadata"));
-                  assert.ok(input.some(item => item.type === "item_reference" && item.id === "rs-metadata"));
-                } else {
-                  assert.equal(input.find(item => item.role === "assistant").phase, "commentary");
-                  assert.equal(input.find(item => item.type === "reasoning").encrypted_content, "returned-encrypted");
-                }
-              } else {
-                const call = (replay.messages as any[]).find(message => message.tool_calls)?.tool_calls[0];
-                assert.equal(call?.extra_content?.google?.thought_signature, "returned-thought-signature");
+        let gateway: GatewayProcess | undefined;
+        try {
+          gateway = await GatewayProcess.start(binaryPath, "", [], {}, "access-token", config);
+          const model = gateway.client()("metadata");
+          for (const path of ["ts-unary", "ts-stream", "go-unary", "go-stream"] as const) {
+            const before = Object.fromEntries(Object.entries(candidates).map(([key, fake]) => [key, fake.requests.length]));
+            let executions = 0;
+            if (path.startsWith("ts")) {
+              const options = { model, prompt: "metadata", maxOutputTokens: 64, stopWhen: isStepCount(2), maxRetries: 0, tools: { weather: tool({ inputSchema: jsonSchema<{ city: string }>({ type: "object", properties: { city: { type: "string" } }, required: ["city"] }), execute: async ({ city }) => { assert.equal(city, "Rio"); executions++; return "sunny"; } }) } };
+              if (path === "ts-unary") await generateText(options);
+              else await streamText(options).consumeStream();
+            } else {
+              const go = await captureGoClient(goClientBinaryPath, { baseURL: gateway.baseURL, serviceAccountToken: TEST_TOKEN, modelID: "metadata", mode: path === "go-unary" ? "metadata-unary-replay" : "metadata-stream-replay", options: { prompt: [{ role: "user", content: [{ type: "text", text: "metadata" }] }], maxOutputTokens: 64, tools: [{ type: "function", name: "weather", inputSchema: { type: "object", properties: { city: { type: "string" } } } }] } });
+              assert.equal(go.error, undefined);
+              executions = go.executions;
+            }
+            assert.equal(executions, 1, path);
+            for (const [key, fake] of Object.entries(candidates)) {
+              const requests = fake.requests.slice(before[key]);
+              assert.equal(requests.length, key === family || (fallback && key === loser) ? 2 : 0, `${path}: ${key}`);
+              for (const { body } of requests) {
+                assert.equal(body.stream ?? false, path.endsWith("stream"), `${path}: native selector`);
+                if (key === "openai") assert.equal(body.store, false, `${path}: operator storage`);
               }
             }
-            for (const fake of Object.values(candidates)) assert.deepEqual(fake.violations, []);
-          } finally {
-            await settleCleanup(...(gateway ? [() => gateway!.stop()] : []), () => anthropic.stop(), () => openai.stop(), () => compatible.stop());
+            const replay = candidates[family].requests.at(-1)!.body;
+            if (family === "anthropic") {
+              const blocks = (replay.messages as any[]).filter(message => message.role === "assistant").flatMap(message => message.content);
+              assert.deepEqual(blocks.find(block => block.type === "tool_use").caller, { type: "direct" });
+              assert.equal(blocks.find(block => block.type === "thinking").signature, "returned-signature");
+              assert.equal(blocks.find(block => block.type === "redacted_thinking").data, "returned-redacted");
+            } else if (family === "openai") {
+              const input = replay.input as any[];
+              assert.equal(input.find(item => item.role === "assistant").phase, "commentary");
+              assert.equal(input.find(item => item.type === "reasoning").encrypted_content, "returned-encrypted");
+            } else {
+              const call = (replay.messages as any[]).find(message => message.tool_calls)?.tool_calls[0];
+              assert.equal(call?.extra_content?.google?.thought_signature, "returned-thought-signature");
+            }
           }
-        });
-      }
+          for (const fake of Object.values(candidates)) assert.deepEqual(fake.violations, []);
+        } finally {
+          await settleCleanup(...(gateway ? [() => gateway!.stop()] : []), () => anthropic.stop(), () => openai.stop(), () => compatible.stop());
+        }
+      });
     }
   }
 });
@@ -1559,20 +1555,31 @@ describe("native option forwarding through the authenticated command", () => {
     }
   }
 
-  it("preserves OpenAI-first and Azure-fallback item-reference semantics", async () => {
+  it("makes configured Responses stateless while preserving OpenAI-first and Azure-fallback options", async () => {
     const [fake, gateway] = await startOpenAIGateway();
     try {
+      const model = gateway.client()("openai");
+      const client = { baseURL: gateway.baseURL, serviceAccountToken: TEST_TOKEN, modelID: "openai" };
       for (const namespace of ["openai", "azure"] as const) {
         const options: LanguageModelV4CallOptions = {
-          providerOptions: namespace === "openai" ? { openai: { store: true }, azure: { store: false } } : { azure: { store: true } },
-          prompt: [{ role: "assistant", content: [{ type: "text", text: "history", providerOptions: { openai: { itemId: "msg_openai" }, azure: { itemId: "msg_azure" } } }] }],
+          providerOptions: namespace === "openai" ? { openai: { instructions: "openai" }, azure: { instructions: "ignored", store: true } } : { azure: { instructions: "azure" } },
+          prompt: [{ role: "assistant", content: [{ type: "text", text: "history", providerOptions: { [namespace]: { itemId: `msg_${namespace}` } } }] }],
         };
+        const optIn = { ...options, providerOptions: { [namespace]: { store: true } } };
         for (const mode of ["generate", "stream"] as const) {
-          const go = await captureGoClient(goClientBinaryPath, { baseURL: gateway.baseURL, serviceAccountToken: TEST_TOKEN, modelID: "openai", mode, options });
-          await assertNativeOptionClientResults(go, gateway.client()("openai"), options, mode);
+          const go = await captureGoClient(goClientBinaryPath, { ...client, mode, options });
+          await assertNativeOptionClientResults(go, model, options, mode);
           assert.deepEqual(fake.requests.at(-1)!.body, fake.requests.at(-2)!.body);
-          assert.deepEqual(fake.requests.at(-1)!.body.input, [{ type: "item_reference", id: `msg_${namespace}` }]);
-          assert.equal(fake.requests.at(-1)!.body.store, true);
+          const body = fake.requests.at(-1)!.body;
+          assert.equal(body.store, false);
+          assert.equal(body.instructions, namespace);
+          assert.deepEqual(body.input, [{ role: "assistant", content: "history" }]);
+
+          const before = fake.requests.length;
+          const rejected = await captureGoClient(goClientBinaryPath, { ...client, mode, options: optIn });
+          assert.equal(rejected.error?.statusCode, 400);
+          await assert.rejects(async () => mode === "generate" ? await model.doGenerate(optIn) : await model.doStream(optIn), (error: unknown) => GatewayInvalidRequestError.isInstance(error));
+          assert.equal(fake.requests.length, before);
         }
       }
       assert.deepEqual(fake.violations, []);
@@ -4204,21 +4211,16 @@ describe("custom content through the authenticated command", () => {
         const expected = [{ type: "custom", kind: "openai.compaction", providerMetadata: compactionMetadata }];
         for (const parts of [tsUnary.content, tsStream, goUnary.result.content, goStream.parts]) assert.deepEqual(customParts(parts), expected);
 
-        const replayed = new Map<string, unknown>();
-        for (const store of [true, false]) {
-          const options = replay("openai.compaction", compactionMetadata, "wp112-history", { openai: { store } });
-          await model.doGenerate(options);
-          const tsInput = lastBody(serving).input;
-          const go = await captureGoClient(goClientBinaryPath, { ...config, mode: "generate", options });
-          assert.equal(go.error, undefined);
-          assert.deepEqual(lastBody(serving).input, tsInput);
-          replayed.set(String(store), tsInput);
-          const stream = await captureGoClient(goClientBinaryPath, { ...config, mode: "stream", options });
-          assert.equal(stream.error, undefined);
-          assert.deepEqual(lastBody(serving).input, tsInput);
-        }
-        assert.deepEqual((replayed.get("true") as any[]).filter((item) => item.type === "item_reference"), [{ type: "item_reference", id: "cmp_1" }]);
-        assert.deepEqual((replayed.get("false") as any[]).filter((item) => item.type === "compaction"), [{ type: "compaction", id: "cmp_1", encrypted_content: "ENC" }]);
+        const options = replay("openai.compaction", compactionMetadata, "wp112-history");
+        await model.doGenerate(options);
+        const tsInput = lastBody(serving).input as any[];
+        const go = await captureGoClient(goClientBinaryPath, { ...config, mode: "generate", options });
+        assert.equal(go.error, undefined);
+        assert.deepEqual(lastBody(serving).input, tsInput);
+        const stream = await captureGoClient(goClientBinaryPath, { ...config, mode: "stream", options });
+        assert.equal(stream.error, undefined);
+        assert.deepEqual(lastBody(serving).input, tsInput);
+        assert.deepEqual(tsInput.filter((item) => item.type === "compaction"), [{ type: "compaction", id: "cmp_1", encrypted_content: "ENC" }]);
         assert.deepEqual(primary.violations, []);
         assert.deepEqual(secondary?.violations ?? [], []);
       } finally { await settleCleanup(() => gateway?.stop() ?? Promise.resolve(), () => primary.stop(), () => secondary?.stop() ?? Promise.resolve()); }
@@ -6020,8 +6022,8 @@ async function poll(check: () => Promise<boolean>, timeoutMs: number, descriptio
 }
 
 describe("provider approval continuation", () => {
-  for (const fallback of [false, true]) for (const store of [false, true]) {
-    it(`actual outputs continue approved denied mixed, fallback=${fallback}, store=${store}`, async () => {
+  for (const fallback of [false, true]) {
+    it(`actual outputs continue approved denied mixed without storage, fallback=${fallback}`, async () => {
       const openai = await FakeOpenAI.start(); openai.approvals = true;
       const anthropic = await FakeAnthropic.start(); anthropic.failureStatus = 503;
       const config = `providers:
@@ -6051,19 +6053,19 @@ ${fallback ? "    fallback:\n      - provider: openai\n        model: backend-pr
             let executions = 0;
             const localTool = tool({inputSchema:jsonSchema<Record<string,unknown>>({type:"object"}),needsApproval:true,execute:async()=>{executions++;return "local-result";}});
             const offset = openai.requests.length;
-            const options: LanguageModelV4CallOptions = { prompt: [{role:"user",content:[{type:"text",text:local?"approval-local":"approval"}]}], providerOptions:{openai:{store}}, maxOutputTokens:64 };
+            const options: LanguageModelV4CallOptions = { prompt: [{role:"user",content:[{type:"text",text:local?"approval-local":"approval"}]}], maxOutputTokens:64 };
             if (path.startsWith("go")) {
               const go = await captureGoClient(goClientBinaryPath,{baseURL:gateway.baseURL,serviceAccountToken:TEST_TOKEN,modelID:"approvals",mode:path.replace("go-","approval-"),decisions,options});
               assert.equal(go.error,undefined,JSON.stringify(go.error)); assert.equal(go.approvals.length,decisions.length);executions=go.executions;
             } else if (path.includes("high")) {
-              const initial = {model,tools:{local:localTool,"mcp.lookup":{...localTool,needsApproval:false}},prompt:local?"approval-local":"approval",providerOptions:{openai:{store}},maxRetries:0};
+              const initial = {model,tools:{local:localTool,"mcp.lookup":{...localTool,needsApproval:false}},prompt:local?"approval-local":"approval",maxRetries:0};
               const first = path.endsWith("generate") ? await generateText(initial) : streamText(initial);
               const messages = (await first.response).messages;
               const approvals = messages.flatMap<any>(message => Array.isArray(message.content) ? message.content : []).filter((part:any)=>part.type==="tool-approval-request") as any[];
               assert.equal(approvals.length,decisions.length);
               const calls = messages.flatMap<any>(message=>Array.isArray(message.content)?message.content:[]).filter((part:any)=>part.type==="tool-call");
               for (const approval of approvals) {const call=calls.find((part:any)=>part.toolCallId===approval.toolCallId);if(call?.providerExecuted)call.providerOptions={...call.providerOptions,openai:{...call.providerOptions?.openai,approvalRequestId:approval.approvalId}};}
-              const resumed = {model,tools:{local:localTool,"mcp.lookup":{...localTool,needsApproval:false}},messages:[...messages,{role:"tool" as const,content:approvals.map((part,index)=>({type:"tool-approval-response" as const,approvalId:part.approvalId,approved:decisions[index],providerExecuted:calls.find((call:any)=>call.toolCallId===part.toolCallId)?.providerExecuted}))}],providerOptions:{openai:{store}},maxRetries:0};
+              const resumed = {model,tools:{local:localTool,"mcp.lookup":{...localTool,needsApproval:false}},messages:[...messages,{role:"tool" as const,content:approvals.map((part,index)=>({type:"tool-approval-response" as const,approvalId:part.approvalId,approved:decisions[index],providerExecuted:calls.find((call:any)=>call.toolCallId===part.toolCallId)?.providerExecuted}))}],maxRetries:0};
               const second = path.endsWith("generate") ? await generateText(resumed) : streamText(resumed);
               const nextMessages=await second.responseMessages;
               const mcpResults=nextMessages.flatMap<any>(message=>Array.isArray(message.content)?message.content:[]).filter((part:any)=>part.type==="tool-result"&&part.toolName==="mcp.lookup");
@@ -6089,7 +6091,7 @@ ${fallback ? "    fallback:\n      - provider: openai\n        model: backend-pr
             const requests = openai.requests.slice(offset); assert.equal(requests.length,path.includes("high")?3:2,path);
             const input = requests[1].body.input as any[];
             assert.deepEqual(input.filter(item=>item.type==="mcp_approval_response"),decisions.slice(0,2).map((approve,index)=>({type:"mcp_approval_response",approval_request_id:`approval-${index}`,approve})),path);
-            for (let index=0;index<2;index++) assert.equal(input.some(item=>item.type==="item_reference"&&item.id===`approval-${index}`),store,path);
+            for (let index=0;index<2;index++) assert.equal(input.some(item=>item.type==="item_reference"&&item.id===`approval-${index}`),false,path);
             assert.equal(executions,local&&decisions[2]?1:0,path);
             const localResult=input.find(item=>item.type==="function_call_output");
             if(local){assert.ok(localResult,path);assert.equal(localResult.call_id,"local-call");assert.equal(localResult.output,decisions[2]?"local-result":"Tool call execution denied.",path);} else assert.equal(localResult,undefined,path);

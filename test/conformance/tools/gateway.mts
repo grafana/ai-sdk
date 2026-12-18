@@ -12,6 +12,7 @@ import { backendKey, buildModuleEvidence, command, route, routePrefix, StackErro
 import { replayImage, startReplayStack } from "./gateway-replay-stack.mts";
 import { pluginIdentity, selectGrafanaImage, selectImage, stagePlugin } from "./gateway-image.mts";
 import { loadReplayFixture, replayAdapter, replayRequestErrors, type ReplayFixture, type ReplaySession } from "./replay.mts";
+import { operatorResponsesBodies, operatorResponsesExpectation, usesOperatorResponsesExpectation } from "./gateway-operator-responses.mts";
 import { normalizeOpenAIApprovalToolCallIds, type ScenarioResult } from "./scenario.mts";
 import { bedrockReplayCredentials, redactReplaySecrets } from "./gateway-native-replay.mts";
 
@@ -297,13 +298,15 @@ export async function executeWireRow(row: Row, execution: Execution<Stage>, bina
   }
   return {
     timings, ...(capture && { capture }), ...(driverOutput !== undefined && { driverOutput }),
+    ...(usesOperatorResponsesExpectation(row.provider) && { requestExpectation: operatorResponsesExpectation }),
     ...(requests ? { requestCount: session?.requestCount ?? 0, requests } : { nativeEvidence: "unavailable", comparisonSkipped: "native evidence unavailable" }),
   };
 }
 
 export async function compareWireCapture(binary: string, { name, dir, provider }: TestCase, capture: ScenarioResult | undefined, requests: ReplaySession["requests"], signal: AbortSignal) {
   const result = capture ?? { chunks: [], usage: [], object: null };
-  const input = { operation: "compare", testCase: { name, dir, provider }, result, requests, gateway: true };
+  const policyBodies = usesOperatorResponsesExpectation(provider) ? await operatorResponsesBodies({ name, dir, provider }, signal) : undefined;
+  const input = { operation: "compare", testCase: { name, dir, provider }, result, requests, gateway: true, operatorResponsesBodies: policyBodies };
   return parseComparisonErrors(await command(binary, [], { input, signal }));
 }
 

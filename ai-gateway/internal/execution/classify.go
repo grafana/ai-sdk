@@ -63,7 +63,12 @@ const (
 	ReasonFallbackModel
 	// ReasonBedrockSessionToken reports an unsupported Bedrock BYOK credential field.
 	ReasonBedrockSessionToken
+	// ReasonResponseStorage reports a request to store state using operator credentials.
+	ReasonResponseStorage
 )
+
+// ErrResponseStorage reports an attempt to enable Responses storage using operator credentials.
+var ErrResponseStorage = errors.New("execution: store must be false")
 
 // ClassifySelection classifies an error returned by [Runtime.Call]: invalid
 // tool history, a policy refusal, a host sentinel, a catalog error, or
@@ -83,6 +88,8 @@ func ClassifySelection(err error) (category Category, reason Reason) {
 	switch {
 	case errors.Is(err, ErrInvalidToolHistory):
 		return CategoryInvalidRequest, ReasonNone
+	case errors.Is(err, ErrResponseStorage):
+		return CategoryInvalidRequest, ReasonResponseStorage
 	case errors.Is(err, ErrAccountAccess):
 		return CategoryPermission, ReasonNone
 	case errors.Is(err, ErrBedrockSessionToken):
@@ -171,7 +178,7 @@ func classifySingle(err error) Category {
 	switch {
 	case errors.Is(err, ErrTranslation), errors.Is(err, ErrInvalidOutput):
 		return CategoryInternal
-	case errors.Is(err, catalog.ErrUnsupportedRequest):
+	case errors.Is(err, catalog.ErrUnsupportedRequest), errors.Is(err, ErrResponseStorage):
 		return CategoryInvalidRequest
 	case errors.Is(err, context.Canceled):
 		return CategoryCancellation

@@ -163,8 +163,9 @@ Go aisdk + providers/grafana    -> Grafana App Platform route -> plugin -> provi
 
 Both paths compare against the existing direct upstream goldens: UI chunks,
 backend requests, provider stream parts at the client model boundary, and
-applicable usage, object, and unary expectations. Tools and multi-step
-orchestration run in the calling SDK. Gateway runs never record inputs or update
+applicable usage, object, and unary expectations, with the Gateway-specific
+expectations described below. Tools and multi-step orchestration run in the
+calling SDK. Gateway runs never record inputs or update committed
 expectations. Provider-independent `ui/` mock-model cases remain in the direct
 suite, not the gateway matrix.
 
@@ -289,10 +290,18 @@ and streamed finish parts, with its routing summary under `gateway.routing`.
 When the overview is present, the gateway lane removes only those two keys
 before comparing against the direct goldens, as registered in `upstream.yaml`
 (`gateway-execution-overview-metadata`). All other content and metadata remain
-subject to the existing comparisons. The matrix is an executable compatibility backlog: a red row
-blocks merging until the underlying compatibility work lands or a reviewed
-contract decision defines an equivalence. Intentional metadata or privacy
-differences are not normalized away by the harness.
+subject to the existing comparisons.
+
+For operator-configured Responses rows, `gateway-operator-responses` replays the
+same inputs through the pinned direct OpenAI adapter with storage off. It
+projects `store: false`, stateless input history and the encrypted-reasoning
+include onto the expected request only. The captured request and other
+expected fields still use the exact comparison; standalone provider goldens
+are unchanged.
+
+The matrix is an executable compatibility backlog: a red row blocks merging
+until the underlying compatibility work lands or a reviewed contract decision
+defines an equivalence.
 
 CI runs direct and gateway conformance independently. The existing required
 `conformance-test` status aggregates both: it fails unless both jobs succeed,

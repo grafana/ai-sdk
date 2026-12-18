@@ -114,7 +114,7 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 				var model provider.LanguageModel
 				if providerConfig.Type == "bedrock-mantle" {
 					target.Type = execution.TargetOpenAI
-					model = nativemodel.NewBedrockMantle(providerConfig.Region, descriptor.Model, client, chain)
+					model = nativeoptions.StatelessResponses(nativemodel.NewBedrockMantle(providerConfig.Region, descriptor.Model, client, chain))
 				} else {
 					model = nativemodel.NewBedrock(providerConfig.Region, descriptor.Model, client, chain)
 				}
@@ -127,7 +127,7 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 			case "vertex":
 				candidate, identity, err = newVertexCandidate(providerConfig.Vertex, descriptor, vertex)
 			default:
-				candidate, identity, err = newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), client, construct)
+				candidate, identity, err = newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), client, construct, true)
 			}
 			if errors.Is(err, errNilCandidate) {
 				return nil, fmt.Errorf("gateway service: constructing model %q returned nil", id)
@@ -187,7 +187,7 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 			c.keys = append(c.keys, account.APIKey)
 		}
 		c.buildUnlisted = func(descriptor config.Primary) (provider.LanguageModel, error) {
-			candidate, _, err := newCandidate(c.accounts[descriptor.Provider], descriptor, nativeoptions.AnthropicPolicy{}, client, construct)
+			candidate, _, err := newCandidate(c.accounts[descriptor.Provider], descriptor, nativeoptions.AnthropicPolicy{}, client, construct, true)
 			return candidate, err
 		}
 	}
@@ -269,7 +269,7 @@ func newVertexCandidate(account *config.ResolvedVertex, descriptor config.Primar
 // newCandidate constructs the physical model of one configured candidate and
 // returns it with its configured identity. An anthropic candidate validates
 // its call options under policy.
-func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Primary, policy nativeoptions.AnthropicPolicy, client *http.Client, construct modelConstructor) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
+func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Primary, policy nativeoptions.AnthropicPolicy, client *http.Client, construct modelConstructor, operator bool) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
 	if providerConfig.APIKey == "" || descriptor.Publisher != nil {
 		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
 	}
@@ -305,6 +305,9 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 		target.Type, target.ProviderName = execution.TargetOpenAICompatible, providerName
 	case "openai":
 		candidate = nativemodel.NewOpenAI(nativemodel.Config{APIKey: providerConfig.APIKey, BaseURL: providerConfig.BaseURL}, descriptor.Model, client)
+		if operator {
+			candidate = nativeoptions.StatelessResponses(candidate)
+		}
 		target.Type = execution.TargetOpenAI
 	default:
 		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)

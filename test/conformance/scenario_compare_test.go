@@ -55,7 +55,7 @@ func TestCompareScenario_Artifacts(t *testing.T) {
 			result := ScenarioResult{Chunks: []map[string]any{{"type": "start"}}, Object: map[string]any{"value": true}, Usage: []provider.Usage{}, ProviderParts: []providerPartsCall{{{"type": "stream-start"}}}}
 			requests := []RequestSnapshot{{Method: "POST", Path: "/v1", Headers: map[string]string{}, Body: map[string]any{"count": float64(1)}}}
 			tc.mutate(&result, requests)
-			errors, err := CompareScenario(TestCase{Dir: dir}, result, requests, false)
+			errors, err := CompareScenario(TestCase{Dir: dir}, result, requests, false, nil)
 			require.NoError(t, err)
 			if tc.want == "" {
 				assert.Empty(t, errors)
@@ -76,7 +76,7 @@ func TestCompareScenario_RequiresRegisteredProviderPartsGolden(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(contents), 0o600))
 	}
 	tc := TestCase{Dir: dir, Provider: "bedrock"}
-	_, err := CompareScenario(tc, ScenarioResult{}, nil, true)
+	_, err := CompareScenario(tc, ScenarioResult{}, nil, true, nil)
 	require.ErrorContains(t, err, providerPartsFile)
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
@@ -117,7 +117,7 @@ func TestCompareScenario_GatewayFixedProviderError(t *testing.T) {
 				tc.change(part, fields)
 			}
 			result := ScenarioResult{ProviderParts: []providerPartsCall{{part}}}
-			mismatches, err := CompareScenario(TestCase{Dir: dir, Provider: "openai"}, result, nil, tc.gateway)
+			mismatches, err := CompareScenario(TestCase{Dir: dir, Provider: "openai"}, result, nil, tc.gateway, nil)
 			require.NoError(t, err)
 			if tc.matches {
 				assert.Empty(t, mismatches)
@@ -156,7 +156,7 @@ func TestCompareScenario_ExpectedSchemaRejection(t *testing.T) {
 			for file, contents := range files {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(contents), 0o600))
 			}
-			mismatches, err := CompareScenario(TestCase{Dir: dir}, ScenarioResult{Object: tc.object, OutputFailure: tc.failure}, nil, true)
+			mismatches, err := CompareScenario(TestCase{Dir: dir}, ScenarioResult{Object: tc.object, OutputFailure: tc.failure}, nil, true, nil)
 			require.NoError(t, err)
 			if tc.want == "" {
 				assert.Empty(t, mismatches)
@@ -175,15 +175,74 @@ func TestCompareScenario_UnaryAndEarlyFailure(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &generate))
 	requests, err := LoadExpectedRequests(filepath.Join(dir, "expected-requests.jsonl"))
 	require.NoError(t, err)
-	errors, err := CompareScenario(TestCase{Dir: dir}, ScenarioResult{Generate: generate}, requests, true)
+	errors, err := CompareScenario(TestCase{Dir: dir}, ScenarioResult{Generate: generate}, requests, true, nil)
 	require.NoError(t, err)
 	assert.Empty(t, errors)
-	errors, err = CompareScenario(TestCase{Dir: dir}, ScenarioResult{Error: "unsupported"}, nil, true)
+	errors, err = CompareScenario(TestCase{Dir: dir}, ScenarioResult{Error: "unsupported"}, nil, true, nil)
 	require.NoError(t, err)
 	combined := strings.Join(errors, "\n")
 	assert.Contains(t, combined, "expected-generate.json")
 	assert.Contains(t, combined, "unexpected execution error")
 	assert.Contains(t, combined, "request count mismatch")
+}
+
+func TestCompareScenario_OperatorResponsesExpectation(t *testing.T) {
+	dir := t.TempDir()
+	for file, contents := range map[string]string{
+		"config.yaml":             "model: test\noperation: generate\n",
+		"expected-generate.json":  "{}",
+		"expected-requests.jsonl": `{"method":"POST","path":"/v1/responses","headers":{},"body":{"model":"test","include":["file_search_call.results"],"input":[{"type":"item_reference","id":"item_1"}]}}` + "\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(contents), 0o600))
+	}
+	reference := []string{`{"model":"ignored","store":false,"include":["file_search_call.results","reasoning.encrypted_content"],"input":[{"role":"assistant","content":"history"}]}`}
+	for _, tc := range []struct {
+		name, body, provider string
+		gateway              bool
+		failure              string
+	}{
+		{"stateless OpenAI", `{"model":"test","store":false,"include":["reasoning.encrypted_content","file_search_call.results"],"input":[{"role":"assistant","content":"history"}]}`, "openai", true, ""},
+		{"stateless Mantle", `{"model":"test","store":false,"include":["reasoning.encrypted_content","file_search_call.results"],"input":[{"role":"assistant","content":"history"}]}`, "bedrock-mantle", true, ""},
+		{"wrong model", `{"model":"ignored","store":false,"include":["reasoning.encrypted_content","file_search_call.results"],"input":[{"role":"assistant","content":"history"}]}`, "openai", true, "body mismatch"},
+		{"missing store", `{"model":"test","include":["reasoning.encrypted_content","file_search_call.results"],"input":[{"role":"assistant","content":"history"}]}`, "openai", true, "body mismatch"},
+		{"missing original include", `{"model":"test","store":false,"include":["reasoning.encrypted_content"],"input":[{"role":"assistant","content":"history"}]}`, "openai", true, "body mismatch"},
+		{"stored reference", `{"model":"test","store":false,"include":["reasoning.encrypted_content","file_search_call.results"],"input":[{"type":"item_reference","id":"item_1"}]}`, "openai", true, "body mismatch"},
+		{"wrong lane", `{}`, "openai", false, "requires a Gateway Responses row"},
+		{"wrong backend", `{}`, "openai-compatible", true, "requires a Gateway Responses row"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testCase := TestCase{Dir: dir, Provider: tc.provider}
+			requests := []RequestSnapshot{{Method: "POST", Path: "/v1/responses", Headers: map[string]string{}, Body: json.RawMessage(tc.body)}}
+			errors, err := CompareScenario(testCase, ScenarioResult{Generate: map[string]any{}}, requests, tc.gateway, reference)
+			if tc.failure == "requires a Gateway Responses row" {
+				require.ErrorContains(t, err, tc.failure)
+				return
+			}
+			require.NoError(t, err)
+			if tc.failure == "" {
+				assert.Empty(t, errors)
+			} else {
+				require.Len(t, errors, 1)
+				assert.Contains(t, errors[0], tc.failure)
+			}
+		})
+	}
+}
+
+func TestApplyOperatorResponsesExpectation_InvalidReference(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"missing input", `{"store":false}`, "input array"},
+		{"non-array input", `{"store":false,"input":"history"}`, "input array"},
+		{"non-array include", `{"store":false,"input":[],"include":"reasoning.encrypted_content"}`, "include array"},
+		{"non-string include item", `{"store":false,"input":[],"include":[true]}`, "include array"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"input": []any{"history"}}
+			err := applyOperatorResponsesExpectation([]RequestSnapshot{{Body: body}}, []string{tc.body})
+			require.ErrorContains(t, err, tc.want)
+			assert.Equal(t, map[string]any{"input": []any{"history"}}, body)
+		})
+	}
 }
 
 func TestCompareScenario_GatewayExecutionMetadata(t *testing.T) {
@@ -241,7 +300,7 @@ func TestCompareScenario_GatewayExecutionMetadata(t *testing.T) {
 				}
 				before, err := json.Marshal(result)
 				require.NoError(t, err)
-				errors, err := CompareScenario(TestCase{Dir: dir}, result, nil, tc.gateway)
+				errors, err := CompareScenario(TestCase{Dir: dir}, result, nil, tc.gateway, nil)
 				require.NoError(t, err)
 				if tc.mismatch {
 					assert.Contains(t, strings.Join(errors, "\n"), diagnostic)

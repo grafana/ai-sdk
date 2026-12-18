@@ -11,6 +11,7 @@ import (
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/byok"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativeoptions"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/routing"
 	"github.com/grafana/ai-sdk/middleware"
@@ -56,6 +57,9 @@ func NewSelector(models ConfiguredModels, byokOptions *BYOKOptions, stackOptions
 		caller, _ := gatewayauth.CallerFromContext(ctx)
 		switch {
 		case caller.AccountAccess() == gatewayauth.ConfiguredAccounts:
+			if err := nativeoptions.CheckResponsesStorage(options.ProviderOptions); err != nil {
+				return execution.Selection{}, err
+			}
 			controls, err := routing.Decode(gateway, routing.ConfiguredAccess)
 			if err != nil {
 				return execution.Selection{}, err
