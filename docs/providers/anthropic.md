@@ -47,6 +47,10 @@ These captures can contain sensitive prompt or backend data; do not automaticall
 log or forward them. Raw streaming events are opt-in and remain separate from
 normalized content and frontend UI streams.
 
+Direct and Vertex streams use standard SSE framing. If you previously registered
+an Anthropic SDK `ssestream` decoder, change the endpoint to return standard SSE
+or adapt the body in your configured HTTP transport instead.
+
 ## Use Vertex AI
 
 `NewVertex` resolves Google Application Default Credentials and can fail during
