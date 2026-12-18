@@ -277,14 +277,21 @@ func TestStreamText_TransformStopPreservesConfirmedProviderFailure(t *testing.T)
 	for _, tc := range []struct {
 		name         string
 		earlierStep  bool
-		failurePart  provider.StreamPart
+		fatal        bool
+		finish       provider.UnifiedFinishReason
 		nativeFinish bool
+		priorFinish  bool
+		stopAtEOF    bool
 		wantErr      error
 	}{
-		{name: "fatal failure on first step", failurePart: provider.StreamPart{Type: provider.PartError, APICallError: failure, Disposition: provider.StreamFatalFailure}, wantErr: failure},
-		{name: "fatal failure on continuation", earlierStep: true, failurePart: provider.StreamPart{Type: provider.PartError, APICallError: failure, Disposition: provider.StreamFatalFailure}, wantErr: failure},
-		{name: "native failed finish on continuation", earlierStep: true, failurePart: provider.StreamPart{Type: provider.PartError, APICallError: failure}, nativeFinish: true, wantErr: failure},
-		{name: "pending recoverable error on continuation", earlierStep: true, failurePart: provider.StreamPart{Type: provider.PartError, APICallError: failure}},
+		{name: "fatal failure on first step", fatal: true, wantErr: failure},
+		{name: "fatal failure on continuation", earlierStep: true, fatal: true, wantErr: failure},
+		{name: "native failed finish on continuation", earlierStep: true, finish: provider.FinishReasonLength, nativeFinish: true, wantErr: failure},
+		{name: "pending error confirmed by an error finish", finish: provider.FinishReasonError, wantErr: failure},
+		{name: "pending error confirmed by interrupted continuation", earlierStep: true, finish: provider.FinishReasonInterrupted, wantErr: failure},
+		{name: "pending error confirmed by source EOF", stopAtEOF: true, wantErr: failure},
+		{name: "pending recoverable error on continuation", earlierStep: true},
+		{name: "new pending error after an earlier finish can still recover", earlierStep: true, priorFinish: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := &mockModel{}
@@ -292,10 +299,21 @@ func TestStreamText_TransformStopPreservesConfirmedProviderFailure(t *testing.T)
 				if tc.earlierStep && model.callCount == 1 {
 					return &provider.StreamResult{Stream: toolCallStreamParts("echo", `{}`)}, nil
 				}
-				parts := []provider.StreamPart{tc.failurePart}
-				if tc.nativeFinish {
-					parts = append(parts, provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonLength}, Disposition: provider.StreamNativeFailedFinish},
-						provider.StreamPart{Type: provider.PartPing})
+				var parts []provider.StreamPart
+				if tc.priorFinish {
+					parts = append(parts, provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}})
+				}
+				part := provider.StreamPart{Type: provider.PartError, APICallError: failure}
+				if tc.fatal {
+					part.Disposition = provider.StreamFatalFailure
+				}
+				parts = append(parts, part)
+				if tc.finish != "" {
+					finish := provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: tc.finish}}
+					if tc.nativeFinish {
+						finish.Disposition = provider.StreamNativeFailedFinish
+					}
+					parts = append(parts, finish, provider.StreamPart{Type: provider.PartPing})
 				}
 				return &provider.StreamResult{Stream: projectionParts(parts...)}, nil
 			}
@@ -308,11 +326,17 @@ func TestStreamText_TransformStopPreservesConfirmedProviderFailure(t *testing.T)
 					return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
 						switch part.(type) {
 						case StreamError:
-							if !tc.nativeFinish {
+							if tc.finish == "" && !tc.stopAtEOF {
 								opts.StopStream()
 							}
 						case StreamPing:
 							opts.StopStream()
+						case StreamFinishStep:
+							if tc.stopAtEOF {
+								opts.StopStream()
+							} else {
+								emit(part)
+							}
 						default:
 							emit(part)
 						}

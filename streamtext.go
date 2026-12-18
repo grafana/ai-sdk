@@ -1063,6 +1063,7 @@ func (r *StreamTextResult) processStep(
 	var completed bool
 	var hasOutput bool
 	var pendingError, nativeFailure, fatalError error
+	var pendingErrorAtFinish, sourceClosed bool
 	withholdToolParts := cfg.toolChoice.Type == provider.ToolChoiceNone
 	var sawWithheldToolCall bool
 	toolNameByID := make(map[string]string)
@@ -1109,10 +1110,11 @@ loop:
 		var ok bool
 		select {
 		case part, ok = <-streamResult.Stream:
-			if !ok {
+			if ctx.Err() != nil {
 				break loop
 			}
-			if ctx.Err() != nil {
+			if !ok {
+				sourceClosed = true
 				break loop
 			}
 		case <-ctx.Done():
@@ -1453,6 +1455,7 @@ loop:
 					}
 				}
 			}
+			pendingErrorAtFinish = pendingError != nil
 			step.ProviderMetadata = part.ProviderMetadata
 
 		case provider.PartPing:
@@ -1578,7 +1581,7 @@ loop:
 		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonOther}
 	}
 	failure := cmp.Or(fatalError, nativeFailure, pendingError)
-	confirmedFailure := fatalError != nil || nativeFailure != nil
+	confirmedFailure := fatalError != nil || nativeFailure != nil || pendingErrorAtFinish || (sourceClosed && pendingError != nil)
 	if completed && failure == nil && ctx.Err() == nil {
 		switch {
 		case sawWithheldToolCall:
