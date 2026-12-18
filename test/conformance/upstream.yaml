@@ -311,7 +311,9 @@ knownGaps:
     status: documented-deviation
     description: GenerateText and Agent.Generate collect StreamText, while
       upstream generateText calls doGenerate. Provider DoGenerate tests therefore
-      do not prove the high-level generation paths.
+      do not prove the high-level generation paths. Go also applies the system-role
+      validation to explicit PrepareStep message overrides in GenerateText;
+      upstream standardizes only the initial prompt in unary generation.
   - id: generated-file-dns-pinning
     surface: core-streamtext
     status: intentional-deviation
@@ -421,6 +423,15 @@ knownGaps:
       and -1 with an empty model when executing approved tools from input history
       before the first model call. The resume execution is not a recorded step
       in either implementation.
+  - id: prepare-step-instructions-separation
+    surface: core-streamtext
+    status: gap
+    description: Upstream PrepareStep keeps instructions separate from model
+      messages and can override both independently. Go exposes the assembled
+      provider prompt in PrepareStepState.Messages; non-nil result Messages
+      replaces the whole prompt, taking precedence over configured instructions
+      and PrepareStepResult.System. A replacement containing system messages
+      requires an explicit trust opt-in.
   - id: provider-stream-ping
     surface: provider-contract
     status: gap
@@ -512,6 +523,14 @@ knownGaps:
       unrepresentable consumed field types rather than duplicating upstream's
       untyped response passthrough. Unrelated variant fields are ignored, and
       optional null flags normalize to Go absence or zero.
+  - id: ui-empty-system-message-conversion
+    surface: core-ui
+    status: documented-deviation
+    description: Go UI conversion omits system messages with neither text nor
+      provider metadata. Upstream retains such empty system messages and rejects
+      them by default in conversation history. Go validates the converted history
+      and still rejects system-role model messages in conversation inputs unless
+      the caller opts in.
   - id: ui-optional-presence
     surface: core-ui
     status: documented-deviation
