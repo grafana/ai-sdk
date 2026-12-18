@@ -68,7 +68,7 @@ done
 curl -fsS "$grafana_url/api/health" >/dev/null || fail "Grafana did not become healthy"
 
 pnpm exec playwright install chromium
-pnpm e2e
+pnpm e2e "$@"
 grafana_logs=$("${compose[@]}" logs grafana)
 plugin_logs=$(grep 'logger=plugin.grafana-aigateway-app' <<<"$grafana_logs" || true)
 # The sentinel checks below inspect these lines, so they must not be empty:

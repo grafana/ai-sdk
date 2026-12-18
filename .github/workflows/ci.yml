@@ -584,9 +584,113 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run test-ai-gateway-frontend
 
+  plugin-e2e:
+    name: AI Gateway Playwright (${{ matrix.shard }})
+    needs: [changes, gateway-build]
+    if: ${{ !cancelled() && needs.gateway-build.result == 'success' && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, middleware]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: "2026.5.4"
+          experimental: true
+
+      - uses: ./.github/actions/restore-pnpm-store
+
+      - uses: ./.github/actions/download-gateway-build
+        id: package-build
+        with:
+          artifact-name: ${{ needs.gateway-build.outputs.artifact-name }}
+          sha256: ${{ needs.gateway-build.outputs.sha256 }}
+
+      - name: Restore the candidate plugin package
+        env:
+          PACKAGE_DIR: ${{ steps.package-build.outputs.directory }}
+        run: cp -a "$PACKAGE_DIR/plugin" ai-gateway/dist
+
+      - name: Install plugin test dependencies
+        run: mise deps install --only test
+
+      - name: Resolve Playwright version
+        id: playwright
+        run: |
+          version=$(pnpm --dir ai-gateway exec playwright --version)
+          version=${version#Version }
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
+
+      - name: Plugin end-to-end tests
+        timeout-minutes: 10
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [[ "$SHARD" == middleware ]]; then
+            mise run test-ai-gateway-e2e -- --grep '@middleware-lifecycle'
+          else
+            mise run test-ai-gateway-e2e -- --grep-invert '@middleware-lifecycle' --shard "$SHARD/3"
+          fi
+
+      - name: Keep the Playwright report of a failed shard
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: grafana-aigateway-app-playwright-report-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ai-gateway/playwright-report
+          if-no-files-found: ignore
+
+  plugin-host:
+    name: Test AI Gateway plugin host suites
+    needs: gateway-build-test
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          github.repository == 'grafana/ai-sdk' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: "2026.5.4"
+          experimental: true
+
+      - uses: ./.github/actions/restore-pnpm-store
+
+      - uses: ./.github/actions/download-gateway-build
+        id: test-build
+        if: ${{ needs.gateway-build-test.result == 'success' && needs.gateway-build-test.outputs.command-ready == 'true' && needs.gateway-build-test.outputs.client-ready == 'true' }}
+        with:
+          kind: test
+          artifact-name: ${{ needs.gateway-build-test.outputs.artifact-name }}
+          sha256: ${{ needs.gateway-build-test.outputs.sha256 }}
+
+      - name: Plugin test host suites
+        env:
+          AI_GATEWAY_CI_TEST_DIR: ${{ steps.test-build.outputs.directory }}
+        run: mise run test-ai-gateway-command
+
   plugin-build:
     name: Build and test AI Gateway plugin
-    needs: [changes, gateway-build, plugin-frontend]
+    needs: [changes, gateway-build, plugin-frontend, plugin-e2e, plugin-host]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
@@ -595,12 +699,12 @@ jobs:
       - name: Report documentation-only selection
         if: ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
         run: echo "Narrative documentation only; documentation lint remains required."
-      - name: Require the shared package and frontend checks
+
+      - name: Require the shared package
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         env:
           BUILD_RESULT: ${{ needs.gateway-build.result }}
-          FRONTEND_RESULT: ${{ needs.plugin-frontend.result }}
-        run: test "$BUILD_RESULT" = success && test "$FRONTEND_RESULT" = success
+        run: test "$BUILD_RESULT" = success
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
@@ -612,19 +716,6 @@ jobs:
         with:
           version: "2026.5.4"
           experimental: true
-
-      - name: Resolve pnpm store path
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        id: pnpm-store
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: ${{ runner.os }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-
 
       - uses: ./.github/actions/download-gateway-build
         id: package-build
@@ -639,48 +730,21 @@ jobs:
           PACKAGE_DIR: ${{ steps.package-build.outputs.directory }}
         run: cp -a "$PACKAGE_DIR/plugin" ai-gateway/dist
 
-      - name: Install plugin test dependencies
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: mise deps install --only test
-
       - name: Validate plugin package
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run validate-ai-gateway-plugin
 
-      - name: Resolve Playwright version
+      - name: Require plugin test results
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        id: playwright
+        env:
+          FRONTEND_RESULT: ${{ needs.plugin-frontend.result }}
+          PLAYWRIGHT_RESULT: ${{ needs.plugin-e2e.result }}
+          HOST_RESULT: ${{ needs.plugin-host.result }}
+          HOST_EXPECTED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && 'success' || 'skipped' }}
         run: |
-          version=$(pnpm --dir ai-gateway exec playwright --version)
-          version=${version#Version }
-          test -n "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
-
-      - name: Plugin end-to-end tests
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        timeout-minutes: 10
-        run: mise run test-ai-gateway-e2e
-
-      - name: Keep the Playwright report of a failed run
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (failure()) }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: grafana-aigateway-app-playwright-report-${{ github.sha }}
-          path: ai-gateway/playwright-report
-          if-no-files-found: ignore
-
-      - name: Plugin test host suites
-        if: >-
-          ${{ github.event_name == 'push' &&
-              github.ref == 'refs/heads/main' &&
-              github.repository == 'grafana/ai-sdk' }}
-        run: mise run test-ai-gateway-command
+          test "$FRONTEND_RESULT" = success &&
+            test "$PLAYWRIGHT_RESULT" = success &&
+            test "$HOST_RESULT" = "$HOST_EXPECTED"
 
       - name: Archive candidate plugin package
         if: >-
