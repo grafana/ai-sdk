@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -16,8 +16,8 @@ test("the Vertex replay command must fail without the required test witness", ()
 for (const timeout of [true, false]) test(timeout ? "a canceled replay build does not discard command builds"
   : "a failed ProviderWire build does not discard the independent Vertex build", () => {
   const scratch = mkdtempSync(join(tmpdir(), "gateway-ci-timeout-"));
+  const marker = join(scratch, "stuck-go");
   try {
-    const marker = join(scratch, "stuck-go");
     writeFileSync(join(scratch, "go"), `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -38,16 +38,19 @@ if (args[0] === 'list') {
     const output = join(scratch, "bundle");
     const build = `
 import { buildGatewayCI } from './gateway-ci-build.mts';
-import { watch } from 'node:fs';
+import { existsSync } from 'node:fs';
 const replay = new AbortController();
 const other = new AbortController();
-const watchReplay = watch(${JSON.stringify(scratch)}, (_event, name) => {
-  if (name === 'stuck-go') replay.abort();
-});
+const waitForSpawn = setInterval(() => {
+  if (existsSync(${JSON.stringify(marker)})) {
+    clearInterval(waitForSpawn);
+    replay.abort();
+  }
+}, 10);
 try {
   await buildGatewayCI(${JSON.stringify(output)}, other.signal, name => name === 'replay' ? replay.signal : other.signal);
 } finally {
-  watchReplay.close();
+  clearInterval(waitForSpawn);
 }
 `;
     const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", build], {
@@ -66,6 +69,16 @@ try {
       assert.throws(() => process.kill(stuck, 0), { code: "ESRCH" });
     }
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    try {
+      if (existsSync(marker)) {
+        const pid = Number(readFileSync(marker, "utf8"));
+        if (Number.isSafeInteger(pid) && pid > 0) {
+          try { process.kill(pid, "SIGKILL"); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+        }
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   }
 });

@@ -342,7 +342,9 @@ describe("candidate-source workflow gates", () => {
         "gateway-build-test": "bash scripts/build-gateway-ci-bundle.sh test",
       })[job];
       assert.match(step.uses!, /^actions\/cache\/save@[0-9a-f]{40}$/);
-      assert.equal(step.if, `\${{ ${main} && steps.go-cache.outputs.${kind}-hit != 'true' }}`);
+      const ready = job === "gateway-build-test"
+        ? " && steps.bundle.outputs.replay-ready == 'true' && steps.bundle.outputs.command-ready == 'true' && steps.bundle.outputs.client-ready == 'true'" : "";
+      assert.equal(normalize(step.if), `\${{ ${main} && steps.go-cache.outputs.${kind}-hit != 'true'${ready} }}`);
       assert.deepEqual(step.with, {
         key: `\${{ steps.go-cache.outputs.${kind}-key }}`,
         path: `\${{ steps.go-cache.outputs.${kind}-path }}`,
@@ -566,10 +568,17 @@ describe("candidate-source workflow gates", () => {
         const env = { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, GITHUB_SHA: revision, GITHUB_RUN_ATTEMPT: "2" };
         const run = (script: string, vars: Record<string, string>) =>
           spawnSync("bash", ["-eo", "pipefail", "-c", script], { env: { ...env, ...vars }, encoding: "utf8" });
-        assert.notEqual(run(identity.run!, { ARTIFACT_KIND: kind, ARTIFACT_NAME: artifact.slice(0, -1) + "1" }).status, 0);
+        for (const [requestedKind, name] of [[kind, artifact.slice(0, -1) + "1"], [kind, artifact.replace(revision, "b".repeat(40))],
+          [kind === "package" ? "test" : "package", artifact]]) {
+          assert.notEqual(run(identity.run!, { ARTIFACT_KIND: requestedKind, ARTIFACT_NAME: name }).status, 0);
+          assert.equal(existsSync(output), false);
+        }
         assert.equal(run(identity.run!, { ARTIFACT_KIND: kind, ARTIFACT_NAME: artifact }).status, 0);
-        assert.notEqual(run(unpack.run!, { ARCHIVE_STEM: stem, EXPECTED_SHA256: "0".repeat(64) }).status, 0);
-        assert.equal(existsSync(join(dir, stem)), false);
+        for (const digest of ["", "not-a-digest", "0".repeat(64)]) {
+          assert.notEqual(run(unpack.run!, { ARCHIVE_STEM: stem, EXPECTED_SHA256: digest }).status, 0);
+          assert.equal(existsSync(join(dir, stem)), false);
+          assert.equal(readFileSync(output, "utf8"), "stem=" + stem + "\n");
+        }
         const verified = run(unpack.run!, { ARCHIVE_STEM: stem, EXPECTED_SHA256: sha });
         assert.equal(verified.status, 0, verified.stderr);
         assert.equal(readFileSync(join(dir, stem, "witness"), "utf8"), "candidate content");
