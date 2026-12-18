@@ -117,7 +117,7 @@ func TestCompareScenario_GatewayFixedProviderError(t *testing.T) {
 				tc.change(part, fields)
 			}
 			result := ScenarioResult{ProviderParts: []providerPartsCall{{part}}}
-			mismatches, err := CompareScenario(TestCase{Dir: dir, Provider: "openai"}, result, nil, tc.gateway)
+			mismatches, err := CompareScenario(TestCase{Dir: dir, Provider: "openai"}, result, nil, tc.gateway, nil)
 			require.NoError(t, err)
 			if tc.matches {
 				assert.Empty(t, mismatches)
