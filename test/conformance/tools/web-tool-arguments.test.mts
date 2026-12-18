@@ -70,6 +70,16 @@ const vectors: Vector[] = [
     { id: `anthropic.web_fetch_${version}`, args: { maxContentTokens: "1.5" } },
     { id: `anthropic.web_fetch_${version}`, args: { citations: {} } },
   ]),
+  ...["web_search_20250305", "web_search_20260209", "web_search_20260318", "web_fetch_20250910", "web_fetch_20260209", "web_fetch_20260318"].flatMap<Vector>(tool => [
+    ...[["direct"], [], ["code_execution_20250825", "code_execution_20260120"]].map<Vector>(allowedCallers => ({
+      id: `anthropic.${tool}`, args: { allowedCallers },
+      wire: { name: tool.startsWith("web_search") ? "web_search" : "web_fetch", allowed_callers: allowedCallers },
+    })),
+    ...[["bad"], [1], "direct", null, [null]].map<Vector>(allowedCallers => ({
+      id: `anthropic.${tool}`, args: { allowedCallers },
+    })),
+  ]),
+
 ];
 
 for (const { id, args, wire } of vectors) {
