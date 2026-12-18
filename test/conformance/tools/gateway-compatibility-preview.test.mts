@@ -63,8 +63,15 @@ function scenario(t: TestContext) {
 }
 
 test("preview binds a full inbound attempt to the source and sibling evidence without exposing raw content", t => {
-  const { fixture, project, directory } = scenario(t);
+  const { fixture, project, directory, witness } = scenario(t);
+  const row = fixture.rows[0];
+  const baseline = project();
+  writeFileSync(join(directory, row.artifact), encoded({
+    ...JSON.parse(witness(row).toString()),
+    timings: { sdkChildMs: 3, replayTeardownMs: 1, hostTeardownMs: 20, comparisonMs: 0.1, clientMs: 4, totalMs: 26 },
+  }));
   const result = project();
+  assert.deepEqual(result, baseline);
   assert.equal(result.schemaVersion, 1);
   assert.equal(result.completePass, true);
   assert.equal(result.ci?.binding, "same-commit");
@@ -282,7 +289,14 @@ function wireScenario(t: TestContext) {
 test("Wire requires matching package build stamps and does not borrow an unbound Go pin", t => {
   const { directory, project, report } = wireScenario(t);
   const { plugin } = report.metadata;
-  assert.equal(project(report).completePass, true);
+  const baseline = project(report);
+  assert.equal(baseline.completePass, true);
+  const file = join(directory, report.rows[0].artifact);
+  writeFileSync(file, encoded({
+    ...JSON.parse(readFileSync(file, "utf8")),
+    timings: { replayActivateMs: 15, sdkChildMs: 3, replayDeactivateMs: 10, comparisonMs: 4, dockerLogsMs: 12 },
+  }));
+  assert.deepEqual(project(report), baseline);
   for (const backendModules of [undefined, build[0], `${build[0]}\n\tbuild\tvcs.modified=true`,
     `\tbuild\tvcs.revision=${tree}\n${build[1]}`]) {
     const result = project({ ...report, metadata: { ...report.metadata, plugin: { ...plugin, backendModules } } });

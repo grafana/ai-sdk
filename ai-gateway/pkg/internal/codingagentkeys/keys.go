@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -32,6 +33,7 @@ type Grafana interface {
 	FindAccount(context.Context, string) (Account, error)
 	CreateAccount(context.Context, string) (Account, error)
 	Roles(context.Context, int64) ([]string, error)
+	ListRoleUIDs(context.Context) (map[string]string, error)
 	AddRole(context.Context, int64, string) error
 	Tokens(context.Context, int64) ([]Token, error)
 	CreateToken(context.Context, int64, string) (string, error)
@@ -75,16 +77,16 @@ func New(issuer Issuer, group, pluginID string, logger *slog.Logger) *Service {
 
 func (s *Service) account(ctx context.Context, namespace, uid string, create bool) (Grafana, Account, error) {
 	if s.issuer == nil {
-		return nil, Account{}, ErrUnsupported
+		return nil, Account{}, atStep("resolve_issuer", ErrUnsupported)
 	}
 	api, err := s.issuer(ctx, namespace)
 	if err != nil {
-		return nil, Account{}, err
+		return nil, Account{}, atStep("resolve_issuer", err)
 	}
 	name := accountNamePrefix + uid
 	account, err := api.FindAccount(ctx, name)
 	if err != nil {
-		return nil, Account{}, err
+		return nil, Account{}, atStep("find_account", err)
 	}
 	if account.ID == 0 {
 		if !create {
@@ -92,31 +94,57 @@ func (s *Service) account(ctx context.Context, namespace, uid string, create boo
 		}
 		account, err = api.CreateAccount(ctx, name)
 		if err != nil {
-			return nil, Account{}, err
+			return nil, Account{}, atStep("create_account", err)
 		}
 	}
 	if account.ID < 1 || account.Name != name || account.Role != basicRoleNone || (create && account.Disabled) {
-		return nil, Account{}, ErrAccountUnusable
+		return nil, Account{}, atStep("validate_account", ErrAccountUnusable)
 	}
 	roles, err := api.Roles(ctx, account.ID)
 	if err != nil {
-		return nil, Account{}, err
+		return nil, Account{}, atStep("list_roles", err)
 	}
 	for _, role := range roles {
 		if !slices.Contains(s.roles[:], role) {
-			return nil, Account{}, ErrAccountUnusable
+			return nil, Account{}, atStep("validate_roles", ErrAccountUnusable)
 		}
 	}
 	if create {
-		for _, role := range s.roles {
-			if !slices.Contains(roles, role) {
-				if err := api.AddRole(ctx, account.ID, roleUID(role)); err != nil {
-					return nil, Account{}, err
-				}
-			}
+		if err := s.addMissingRoles(ctx, api, account.ID, roles); err != nil {
+			return nil, Account{}, err
 		}
 	}
 	return api, account, nil
+}
+
+func (s *Service) addMissingRoles(ctx context.Context, api Grafana, accountID int64, assigned []string) error {
+	var available map[string]string
+	var missingUIDs [len(s.roles)]string
+	for i, role := range s.roles {
+		if slices.Contains(assigned, role) {
+			continue
+		}
+		if available == nil {
+			var err error
+			available, err = api.ListRoleUIDs(ctx)
+			if err != nil {
+				return atStep("resolve_role_uids", err)
+			}
+		}
+		uid := available[role]
+		if uid == "" {
+			return atStep("resolve_role_uids", fmt.Errorf("%w: no UID for required role %q", errGrafanaResponse, role))
+		}
+		missingUIDs[i] = uid
+	}
+	for i, uid := range missingUIDs {
+		if uid != "" {
+			if err := api.AddRole(ctx, accountID, uid); err != nil {
+				return atStep([2]string{"add_model_invoker_role", "add_app_access_role"}[i], err)
+			}
+		}
+	}
+	return nil
 }
 
 // View returns the newest unexpired, unrevoked key, or nil if none exists.
@@ -127,7 +155,7 @@ func (s *Service) View(ctx context.Context, namespace, uid string) (*Key, error)
 	}
 	tokens, err := api.Tokens(ctx, account.ID)
 	if err != nil {
-		return nil, err
+		return nil, atStep("list_tokens", err)
 	}
 	var newest *Token
 	for _, token := range tokens {
@@ -153,7 +181,7 @@ func (s *Service) Create(ctx context.Context, namespace, uid string) (string, er
 	}
 	token, err := api.CreateToken(ctx, account.ID, "coding-agent-"+rand.Text())
 	if err != nil {
-		return "", err
+		return "", atStep("create_token", err)
 	}
 	s.logger.InfoContext(ctx, "coding agent key created", "actor", "user:"+uid, "namespace", namespace, "account", account.Name)
 	return token, nil
@@ -177,11 +205,11 @@ func (s *Service) Revoke(ctx context.Context, namespace, uid string) error {
 func deleteTokens(ctx context.Context, api Grafana, accountID int64) error {
 	tokens, err := api.Tokens(ctx, accountID)
 	if err != nil {
-		return err
+		return atStep("list_tokens", err)
 	}
 	for _, token := range tokens {
 		if err := api.DeleteToken(ctx, accountID, token.ID); err != nil {
-			return err
+			return atStep("delete_token", err)
 		}
 	}
 	return nil
