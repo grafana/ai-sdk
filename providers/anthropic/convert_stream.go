@@ -15,6 +15,7 @@ type blockState struct {
 	blockType          string
 	toolCallID         string
 	toolName           string
+	toolsetMember      string
 	accumulatedInput   string
 	providerExecuted   bool
 	callerType         string
@@ -173,18 +174,25 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				}
 				continue
 			}
+			if err := validateToolsetName(block.JSON.ToolsetName); err != nil {
+				return err
+			}
+			part := provider.GenerateContentPart{ToolName: block.Name, Input: block.Input}
+			if err := convertClientToolCall(a.mapping, block.AsToolUse(), &part); err != nil {
+				return err
+			}
 			inputStr := "{}"
-			if block.Input != nil {
-				b, err := json.Marshal(block.Input)
+			if len(part.Input) != 0 {
+				input, err := json.Marshal(part.Input)
 				if err != nil {
 					return fmt.Errorf("marshaling pre-populated tool input: %w", err)
 				}
-				inputStr = string(b)
+				inputStr = string(input)
 			}
 			ch <- provider.StreamPart{
 				Type:     provider.PartToolInputStart,
 				ID:       block.ID,
-				ToolName: block.Name,
+				ToolName: part.ToolName,
 			}
 			ch <- provider.StreamPart{
 				Type:  provider.PartToolInputDelta,
@@ -195,20 +203,12 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				Type: provider.PartToolInputEnd,
 				ID:   block.ID,
 			}
-			var meta provider.ProviderMetadata
-			if block.Caller.Type != "" {
-				var err error
-				meta, err = marshalCallerMetadata(block.Caller.Type, block.Caller.ToolID)
-				if err != nil {
-					return err
-				}
-			}
 			ch <- provider.StreamPart{
 				Type:             provider.PartToolCall,
 				ToolCallID:       block.ID,
-				ToolName:         block.Name,
+				ToolName:         part.ToolName,
 				Input:            inputStr,
-				ProviderMetadata: meta,
+				ProviderMetadata: part.ProviderMetadata,
 			}
 		}
 
@@ -265,17 +265,29 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				ch <- provider.StreamPart{Type: provider.PartTextDelta, ID: id, Delta: compaction.Content}
 			}
 		case "tool_use":
-			if a.usesJsonResponseTool && cb.Name == jsonResponseToolName {
+			if err := validateToolsetName(cb.JSON.ToolsetName); err != nil {
+				return err
+			}
+			if a.usesJsonResponseTool && cb.Name == jsonResponseToolName && !cb.JSON.ToolsetName.Valid() {
 				a.isJsonResponseFromTool = true
 				a.blocks[idx] = &blockState{blockType: "json_response"}
 				ch <- provider.StreamPart{Type: provider.PartTextStart, ID: blockID(idx)}
 			} else {
-				initialInput := serializePrePopulatedInput(cb.Input)
-				bs := &blockState{
-					blockType:        "tool_use",
-					toolCallID:       cb.ID,
-					toolName:         cb.Name,
-					accumulatedInput: initialInput,
+				bs := &blockState{blockType: "tool_use", toolCallID: cb.ID, toolName: cb.Name}
+				if cb.JSON.ToolsetName.Valid() {
+					name, err := a.mapping.resolveComputerToolsetMember(cb.ToolsetName, cb.Name)
+					if err != nil {
+						return err
+					}
+					bs.toolName, bs.toolsetMember = name, cb.Name
+					var input map[string]json.RawMessage
+					raw := cb.JSON.Input.Raw()
+					if raw != "" && (json.Unmarshal([]byte(raw), &input) != nil || input == nil || len(input) != 0) {
+						bs.accumulatedInput = raw
+					}
+				}
+				if bs.accumulatedInput == "" {
+					bs.accumulatedInput = serializePrePopulatedInput(cb.Input)
 				}
 				if cb.Caller.Type != "" {
 					bs.callerType = cb.Caller.Type
@@ -285,7 +297,7 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				ch <- provider.StreamPart{
 					Type:     provider.PartToolInputStart,
 					ID:       cb.ID,
-					ToolName: cb.Name,
+					ToolName: bs.toolName,
 				}
 			}
 		case "server_tool_use":
@@ -418,7 +430,7 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				} else {
 					bs.accumulatedInput += partialJSON
 				}
-				if partialJSON == "" {
+				if partialJSON == "" || bs.toolsetMember != "" {
 					return nil
 				}
 				ch <- provider.StreamPart{
@@ -459,6 +471,15 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 			} else if input == "" {
 				input = "{}"
 			}
+			var toolsetName string
+			if bs.toolsetMember != "" {
+				projected, err := computerToolsetInput(bs.toolsetMember, json.RawMessage(input))
+				if err != nil {
+					return err
+				}
+				input, toolsetName = string(projected), computerToolsetName
+				ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: bs.toolCallID, Delta: input}
+			}
 			ch <- provider.StreamPart{
 				Type: provider.PartToolInputEnd,
 				ID:   bs.toolCallID,
@@ -467,13 +488,9 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 			if bs.providerExecuted {
 				toolName = a.mapping.toCustomToolName(toolName)
 			}
-			var meta provider.ProviderMetadata
-			if bs.callerType != "" {
-				var err error
-				meta, err = marshalCallerMetadata(bs.callerType, bs.callerToolID)
-				if err != nil {
-					return err
-				}
+			meta, err := marshalToolCallMetadata(bs.callerType, bs.callerToolID, toolsetName)
+			if err != nil {
+				return err
 			}
 			callPart := provider.StreamPart{
 				Type:             provider.PartToolCall,

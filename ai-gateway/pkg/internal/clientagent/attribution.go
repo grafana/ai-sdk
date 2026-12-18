@@ -17,6 +17,8 @@ func BaseAgent(name string) Agent {
 		return OpenCode
 	case string(Pi):
 		return Pi
+	case string(Codex):
+		return Codex
 	default:
 		return ""
 	}

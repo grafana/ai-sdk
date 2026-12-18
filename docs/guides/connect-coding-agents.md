@@ -1,7 +1,7 @@
 # Connect a coding agent to Grafana AI Gateway
 
-**Preview:** The setup page supports Claude Code, OpenCode, and Pi. Codex is
-coming soon. Verify the connection from your agent; the page doesn't test it.
+**Preview:** The setup page supports Claude Code, OpenCode, Pi, and Codex.
+Verify the connection from your agent; the page doesn't test it.
 
 ## Choose a catalog and get a key
 
@@ -39,9 +39,10 @@ recording. The setup page keeps the same model route, models, and Gateway key.
    2. When login asks for your connection details, open **Agent Observability
       setup** from the Gateway page. Create the separate `sigil:write` token
       there and paste the connection block into your terminal, not into AI Gateway.
-3. Start the agent with `agento11y claude`, `agento11y opencode`, or
-   `agento11y pi` instead of the stock command below. Use the launcher for
-   OpenCode 2 so an existing background server doesn't keep old settings.
+3. Start the agent with `agento11y claude`, `agento11y opencode`, `agento11y pi`,
+   or `agento11y codex` instead of the stock command below. Use the launcher for
+   OpenCode 2 so an existing background server doesn't keep old settings. On
+   first setup in Codex, open `/hooks` and trust the agento11y hooks.
 
 For managed setup, see the [noninteractive agent installers](https://github.com/grafana/agento11y/tree/main/plugins/agento11y#noninteractive-agent-setup).
 
@@ -189,6 +190,49 @@ page's token export and add this provider to your `models.json`:
 
 If you already have the generated Pi configuration, add the served ID or a
 known alias to its `models` array instead.
+
+## Configure and start Codex
+
+Use [Codex 0.164.0](https://github.com/openai/codex/releases/tag/rust-v0.164.0)
+with a Gateway that supports Codex on the Responses API. See the
+[catalog Responses deployment limits](openai-responses.md#access).
+
+1. Set `GRAFANA_AI_GATEWAY_TOKEN` in the shell that starts Codex. Use the same
+   export as OpenCode and Pi. Never commit the export or put the token in TOML.
+2. Choose a **Default model**. The page lists models served by the catalog
+   and preselects the first one. In `~/.codex/config.toml`, set `model` and
+   `model_provider` at the top level, before the first table. Add or replace
+   just the `grafana-ai-gateway` provider, including its header table if present.
+3. Run `codex` (or `agento11y codex` in CLI recording mode). For a different
+   model, change `model` or run `codex -m <served-id>`. Codex's `/model` menu
+   doesn't discover models from this custom provider.
+
+Pick a served ID or alias that doesn't match Codex's bundled model names.
+A namespaced ID such as `anthropic/claude-haiku-4-5` can use Codex's default
+metadata and edit through its shell tool. If Codex recognizes the model name
+(even after a namespace prefix), it can send an unsupported `apply_patch`
+or Responses Lite request. Try a different served ID or ask the catalog owner
+for an alias. The Gateway doesn't run Codex's hosted web search tool.
+
+To undo setup, restore your previous top-level model settings, remove the
+provider, and remove the export if no other agent uses it.
+
+### Add a served model ID manually in Codex
+
+If the page lists no models, ask the catalog owner for a served model ID.
+Copy the catalog URL from **AI Gateway → Overview** and append `/v1`.
+Set the token export and use this inference-only example:
+
+```toml
+model = "anthropic/claude-haiku-4-5"
+model_provider = "grafana-ai-gateway"
+
+[model_providers.grafana-ai-gateway]
+name = "Grafana AI Gateway"
+base_url = "https://grafana.example/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default/modelcatalogs/team/v1"
+env_key = "GRAFANA_AI_GATEWAY_TOKEN"
+wire_api = "responses"
+```
 
 ## Check or revoke your key
 

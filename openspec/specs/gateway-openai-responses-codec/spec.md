@@ -127,6 +127,11 @@ A tool call whose arguments are not a JSON object SHALL fail the response, inclu
 - **WHEN** the runtime refuses a stream part that breaks an output lifecycle rule, such as a finish while text is open
 - **THEN** the stream SHALL end in `response.failed` with the code for the runtime's category, `internal_error`
 
+#### Scenario: Interrupted provider finish
+- **WHEN** the provider emits an otherwise valid `interrupted` finish, with or without open content blocks
+- **THEN** the codec SHALL retain emitted partial output and end in one `response.failed` with `upstream_error`, not `response.completed` or `response.incomplete`
+- **AND** an inspection denial SHALL still produce its permission failure, and a malformed interrupted finish SHALL still produce `internal_error`
+
 ### Requirement: Responses unary response
 A request without `stream: true` SHALL return one `response` object with `status`, the complete `output` items in provider order, `incomplete_details` for a length or content-filter finish, and `usage` when known, using the same item shapes as the stream's `response.output_item.done` events, so each provider text block is its own `message` item.
 
@@ -142,9 +147,17 @@ The package SHALL expose a handler for exactly `POST /v1/responses` with a JSON 
 - **THEN** it SHALL respond with the fixed `404`, `405` or `415` document
 
 ### Requirement: Official client comparison over recordings
+
 Each in-scope recorded OpenAI input SHALL be replayed to `openai-go` and to the `openai` Node SDK twice, once directly and once through the Go OpenAI provider and the codec. The two results SHALL match on output item types and order, message text, function call names and arguments, reasoning summaries and usage, excluding IDs and timestamps.
 
 #### Scenario: Recorded inputs in scope
-- **WHEN** the comparison runs
-- **THEN** it SHALL cover `simple-text`, `tool-call`, `parallel-tool-calls`, `multi-tool-chain`, `reasoning-text`, `reasoning-tool-use` and the `structured-*` recordings
+
+- **WHEN** the codec comparison runs
+- **THEN** it SHALL cover `simple-text`, `tool-call`, `parallel-tool-calls`, `multi-tool-chain`, `reasoning-text`, `reasoning-tool-use` and the `structured-array-output`, `structured-choice-output`, `structured-json-output`, `structured-json-output-length` and `structured-json-raw-output` recordings
 - **AND** it SHALL NOT add or change any recording
+
+#### Scenario: Additional mounted comparison
+
+- **WHEN** the authenticated namespace route is exercised by the recorded successful stream comparison defined by `conformance-testing`
+- **THEN** the selection SHALL cover distinct supported stream and format families, including the property-name schema projection
+- **AND** a completed recording with the same native schema and no output limit SHALL NOT be required as a separate mounted terminal or format case

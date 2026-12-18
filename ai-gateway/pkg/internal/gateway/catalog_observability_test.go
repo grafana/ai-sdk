@@ -24,6 +24,9 @@ func TestGateway_CatalogObservabilityOptOut(t *testing.T) {
 		if path == "language-model" {
 			return catalogLanguageRequest(t, h.catalogURL(path), "team", body, stream, user)
 		}
+		if path == "v1/responses" {
+			return chatRequest(t, h.catalogURL(path), fmt.Sprintf(`{"model":"team","input":"hi","store":false,"stream":%t,"max_output_tokens":16}`, stream), user)
+		}
 		limit := "max_tokens"
 		if path == "v1/chat/completions" {
 			limit = "max_completion_tokens"
@@ -74,7 +77,7 @@ func TestGateway_CatalogObservabilityOptOut(t *testing.T) {
 	status, _ := do(t, refused)
 	require.Equal(t, http.StatusForbidden, status)
 
-	for _, path := range []string{"language-model", "v1/messages", "v1/chat/completions"} {
+	for _, path := range []string{"language-model", "v1/messages", "v1/chat/completions", "v1/responses"} {
 		t.Run("default allows "+path, func(t *testing.T) {
 			for _, stream := range []bool{false, true} {
 				invoke(t, request(path, unaryBody, stream), stream, "cli")
@@ -86,7 +89,7 @@ func TestGateway_CatalogObservabilityOptOut(t *testing.T) {
 	h.anthropic.failModel.Store("claude-sonnet")
 	invoke(t, request("language-model", bodyCopy, true), true, "cli")
 	h.anthropic.failModel.Store("")
-	const optedOut = 7
+	const optedOut = 9
 	const optedOutAttempts = optedOut + 1
 	flushRecording(t, h, "1")
 	func() {

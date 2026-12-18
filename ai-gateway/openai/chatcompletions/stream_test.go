@@ -366,6 +366,44 @@ func TestNativeContract_StreamingSDK(t *testing.T) {
 	}
 }
 
+func TestStreamingInterruptedFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		closeText bool
+		terminal  provider.StreamPart
+		code      string
+	}{
+		{name: "open text", terminal: interruptedFinishPart(), code: "upstream_error"},
+		{name: "closed text", closeText: true, terminal: interruptedFinishPart(), code: "upstream_error"},
+		{name: "invalid finish", terminal: provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonInterrupted}}, code: "internal_error"},
+		{name: "status-less decode error", terminal: provider.StreamPart{Type: provider.PartError, APICallError: &provider.APICallError{IsRetryable: true}}, code: "internal_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := textParts()[:3]
+			if tc.closeText {
+				parts = textParts()[:4]
+			}
+			parts = append(parts, tc.terminal)
+			h := testHandler(t, &fakeModel{stream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+				return partsStream(parts...), nil
+			}})
+			req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(strings.TrimSuffix(basic, "}")+`,"stream":true}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Contains(t, w.Body.String(), `"content":"hello"`)
+			assert.Contains(t, w.Body.String(), `"code":"`+tc.code+`"`)
+			assert.Equal(t, 1, strings.Count(w.Body.String(), `"error":`))
+			assert.NotContains(t, w.Body.String(), "[DONE]")
+		})
+	}
+}
+
+func interruptedFinishPart() provider.StreamPart {
+	return provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonInterrupted}, Usage: &provider.Usage{}}
+}
+
 func TestStreamingWriterWithoutSocketDeadlines(t *testing.T) {
 	h := testHandler(t, &fakeModel{stream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
 		return partsStream(textParts()...), nil

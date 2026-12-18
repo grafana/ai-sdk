@@ -1,18 +1,26 @@
 package aisdk
 
 import (
+	"maps"
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
 )
 
-// TimeoutConfig configures timeout levels for StreamText and GenerateText.
-// All fields default to zero (disabled).
+// TimeoutConfig configures timeout levels for StreamText, GenerateText, and agents.
+// Timeouts are disabled by default.
 type TimeoutConfig struct {
 	Total      time.Duration
 	Step       time.Duration
 	FirstChunk time.Duration
 	Chunk      time.Duration
+
+	// Tool sets the default timeout for each local tool execution. A non-positive
+	// value leaves the default unset.
+	Tool time.Duration
+	// Tools overrides Tool by exact tool name. A non-positive entry sets a
+	// deadline that has already expired.
+	Tools map[string]time.Duration
 }
 
 // StreamOption configures a StreamText call.
@@ -40,17 +48,18 @@ type ToolOption interface {
 }
 
 type baseConfig struct {
-	messages           []UIMessage
-	modelMessages      []provider.Message
-	system             []SystemModelMessage
-	tools              ToolSet
-	toolRoutes         ToolRoutes
-	toolChoice         *provider.ToolChoice
-	activeTools        []string
-	activeToolsSet     bool
-	stopWhen           []StopCondition
-	toolApproval       toolApprovalConfig
-	toolApprovalSecret []byte
+	messages              []UIMessage
+	modelMessages         []provider.Message
+	system                []SystemModelMessage
+	allowSystemInMessages *bool
+	tools                 ToolSet
+	toolRoutes            ToolRoutes
+	toolChoice            *provider.ToolChoice
+	activeTools           []string
+	activeToolsSet        bool
+	stopWhen              []StopCondition
+	toolApproval          toolApprovalConfig
+	toolApprovalSecret    []byte
 
 	toolCallConcurrency *int
 
@@ -181,6 +190,13 @@ func WithModelMessages(msgs ...provider.Message) Option {
 	return sharedOption{fn: func(c *baseConfig) { c.modelMessages = msgs }}
 }
 
+// WithAllowSystemInMessages allows system-role messages in conversation history
+// and explicit PrepareStep message overrides. The default is false; dedicated
+// system and instruction options do not require this opt-in.
+func WithAllowSystemInMessages(allow bool) Option {
+	return sharedOption{fn: func(c *baseConfig) { c.allowSystemInMessages = &allow }}
+}
+
 // WithSystem sets a simple text system prompt.
 func WithSystem(text string) Option {
 	return sharedOption{fn: func(c *baseConfig) {
@@ -208,6 +224,7 @@ func WithMaxRetries(n int) Option {
 
 // WithTimeout sets the timeout configuration for the operation.
 func WithTimeout(cfg TimeoutConfig) Option {
+	cfg.Tools = maps.Clone(cfg.Tools)
 	return sharedOption{fn: func(c *baseConfig) {
 		c.timeout = cfg
 		c.timeoutSet = true
