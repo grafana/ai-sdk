@@ -152,26 +152,34 @@ func TestStreamText_TransformCannotHideRecoveredToolChoiceViolation(t *testing.T
 	}
 }
 
+type transformMessageMatchingError struct{ error }
+
+func (e transformMessageMatchingError) Is(target error) bool { return e.Error() == target.Error() }
+
 func TestStreamText_TransformBufferedErrorIsNotTheContinuationSetupFailure(t *testing.T) {
 	redacted := errors.New("redacted setup error")
 	for _, tc := range []struct {
-		name    string
-		atFlush bool
-		sameErr bool
-		keep    bool
-		wrap    bool
-		rewrite bool
+		name         string
+		atFlush      bool
+		sameErr      bool
+		matchMessage bool
+		keep         bool
+		wrap         bool
+		join         bool
+		rewrite      bool
 	}{
 		{name: "release recovered error during setup hook"},
 		{name: "release recovered error only at EOF", atFlush: true},
 		{name: "later setup reuses the same error object", atFlush: true, sameErr: true},
+		{name: "earlier error matches the setup message without its cause", atFlush: true, sameErr: true, matchMessage: true},
 		{name: "setup error survives unchanged", keep: true},
 		{name: "setup error survives through a wrapper", wrap: true},
+		{name: "setup error survives through joined causes", join: true},
 		{name: "unrelated replacement is notification only", rewrite: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recovered := provider.NewAPICallError(provider.APICallErrorOptions{Message: "recovered first call error"})
-			var setupErr error = errors.New("continuation setup failed")
+			setupErr := errors.New("continuation setup failed")
 			if tc.sameErr {
 				setupErr = recovered
 			}
@@ -202,10 +210,15 @@ func TestStreamText_TransformBufferedErrorIsNotTheContinuationSetupFailure(t *te
 								switch {
 								case model.callCount == 1:
 									buffered = e
+									if tc.matchMessage {
+										buffered.Error = transformMessageMatchingError{e.Error}
+									}
 								case tc.keep:
 									emit(part)
 								case tc.wrap:
 									emit(StreamError{Error: fmt.Errorf("setup: %w", e.Error)})
+								case tc.join:
+									emit(StreamError{Error: errors.Join(redacted, e.Error)})
 								case tc.rewrite:
 									emit(StreamError{Error: redacted})
 								case !tc.atFlush:
@@ -230,7 +243,7 @@ func TestStreamText_TransformBufferedErrorIsNotTheContinuationSetupFailure(t *te
 			assert.Equal(t, 2, model.callCount)
 			assert.Len(t, result.Steps(), 1)
 			require.Len(t, displayed, 1)
-			if tc.keep || tc.wrap {
+			if tc.keep || tc.wrap || tc.join {
 				assert.ErrorIs(t, displayed[0], setupErr)
 				assert.ErrorIs(t, result.Err(), setupErr)
 				if tc.keep {
@@ -240,9 +253,12 @@ func TestStreamText_TransformBufferedErrorIsNotTheContinuationSetupFailure(t *te
 				assert.Zero(t, finishes)
 				return
 			}
-			if tc.rewrite {
+			switch {
+			case tc.rewrite:
 				assert.Same(t, redacted, displayed[0])
-			} else {
+			case tc.matchMessage:
+				assert.EqualError(t, displayed[0], recovered.Error())
+			default:
 				assert.Same(t, recovered, displayed[0])
 			}
 			assert.NoError(t, result.Err())

@@ -70,7 +70,7 @@ func newStreamTransforms(ctx context.Context, cancelSource context.CancelFunc, r
 	p := &streamTransforms{ctx: ctx, hookCtx: hookCtx, cancelHooks: cancelHooks, cancelSource: cancelSource, result: r, output: cfg.output}
 	p.publish = func(part TextStreamPart) {
 		event, isError := part.(StreamError)
-		terminal := isError && p.terminalError != nil && errors.Is(event.Error, p.terminalError)
+		terminal := isError && p.terminalError != nil && hasTerminalErrorCause(event.Error, p.terminalError)
 		if terminal && event.Error == p.terminalError {
 			event.Error = errors.Unwrap(p.terminalError)
 			part = event
@@ -111,6 +111,24 @@ func (p *streamTransforms) emit(part TextStreamPart) {
 func (p *streamTransforms) emitTerminalError(err error) {
 	p.terminalError = fmt.Errorf("%w", err)
 	p.emit(StreamError{Error: p.terminalError})
+}
+
+func hasTerminalErrorCause(err, terminalError error) bool {
+	for err != nil {
+		if err == terminalError {
+			return true
+		}
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, cause := range joined.Unwrap() {
+				if hasTerminalErrorCause(cause, terminalError) {
+					return true
+				}
+			}
+			return false
+		}
+		err = errors.Unwrap(err)
+	}
+	return false
 }
 
 func (p *streamTransforms) apply(index int, part TextStreamPart) {
