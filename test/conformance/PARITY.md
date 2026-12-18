@@ -52,3 +52,11 @@ Other records have their own homes:
 | Gateway native Chat adapter | Go extension | mixed | `ai-gateway/openai/chatcompletions`, `ai-gateway/test/openai-chat-completions-adapter` (official clients; synthetic native backends, not UI conformance) |
 | Baseline and fixture inventory | Conformance harness | automated | `mise run validate-parity-baseline`, `mise run parity-coverage` |
 | Published module dependencies | Conformance harness | automated | `mise run verify-module-requirements`, post-publication verification in `scripts/release_consumer.py` |
+
+Anthropic synthetic prompt conversion also compares exact ignored-cache warning
+features/details for thinking, redacted thinking and fifth/sixth breakpoints
+across system messages and content. Focused provider tests cover mixed tools and
+messages; their breakpoint ordering remains an implementation gap: Go validates tools
+before messages, upstream validates messages before tools, so excess annotations
+can select different cached blocks. These fixtures are caller-authored
+inputs with pinned-upstream request/warning snapshots, not provider recordings.

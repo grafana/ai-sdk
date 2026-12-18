@@ -15,7 +15,7 @@ type cacheControlValidator struct {
 	warnings    []provider.Warning
 }
 
-func (v *cacheControlValidator) getCacheControl(opts provider.ProviderOptions, canCache bool) anthropic.BetaCacheControlEphemeralParam {
+func (v *cacheControlValidator) getCacheControl(opts provider.ProviderOptions, canCache bool, context string) anthropic.BetaCacheControlEphemeralParam {
 	cc := extractCacheControl(opts)
 	if cc == nil {
 		return anthropic.BetaCacheControlEphemeralParam{}
@@ -24,22 +24,22 @@ func (v *cacheControlValidator) getCacheControl(opts provider.ProviderOptions, c
 	if !canCache {
 		v.warnings = append(v.warnings, provider.Warning{
 			Type:    provider.WarnUnsupported,
-			Feature: "cacheControl",
-			Details: "cache_control is not supported on this block type and was ignored",
-		})
-		return anthropic.BetaCacheControlEphemeralParam{}
-	}
-
-	if v.breakpoints >= maxCacheBreakpoints {
-		v.warnings = append(v.warnings, provider.Warning{
-			Type:    provider.WarnUnsupported,
-			Feature: "cacheControl",
-			Details: fmt.Sprintf("maximum of %d cache breakpoints exceeded; additional cache_control annotations are ignored", maxCacheBreakpoints),
+			Feature: "cache_control on non-cacheable context",
+			Details: fmt.Sprintf("cache_control cannot be set on %s. It will be ignored.", context),
 		})
 		return anthropic.BetaCacheControlEphemeralParam{}
 	}
 
 	v.breakpoints++
+	if v.breakpoints > maxCacheBreakpoints {
+		v.warnings = append(v.warnings, provider.Warning{
+			Type:    provider.WarnUnsupported,
+			Feature: "cacheControl breakpoint limit",
+			Details: fmt.Sprintf("Maximum %d cache breakpoints exceeded (found %d). This breakpoint will be ignored.", maxCacheBreakpoints, v.breakpoints),
+		})
+		return anthropic.BetaCacheControlEphemeralParam{}
+	}
+
 	param := anthropic.NewBetaCacheControlEphemeralParam()
 	switch cc.TTL {
 	case "5m":
@@ -50,21 +50,21 @@ func (v *cacheControlValidator) getCacheControl(opts provider.ProviderOptions, c
 	return param
 }
 
-func (v *cacheControlValidator) resolveCacheControl(partOpts, msgOpts provider.ProviderOptions, isLast, canCache bool) anthropic.BetaCacheControlEphemeralParam {
+func (v *cacheControlValidator) resolveCacheControl(partOpts, msgOpts provider.ProviderOptions, isLast, canCache bool, context string) anthropic.BetaCacheControlEphemeralParam {
 	if extractCacheControl(partOpts) != nil {
-		return v.getCacheControl(partOpts, canCache)
+		return v.getCacheControl(partOpts, canCache, context)
 	}
 	if isLast {
-		return v.getCacheControl(msgOpts, canCache)
+		return v.getCacheControl(msgOpts, canCache, context)
 	}
 	return anthropic.BetaCacheControlEphemeralParam{}
 }
 
 func (v *cacheControlValidator) resolveToolResultCacheControl(p provider.ContentPart, msgOpts provider.ProviderOptions, isLast bool) anthropic.BetaCacheControlEphemeralParam {
 	if extractCacheControl(p.ProviderOptions) != nil {
-		return v.getCacheControl(p.ProviderOptions, true)
+		return v.getCacheControl(p.ProviderOptions, true, "")
 	}
-	return v.resolveCacheControl(toolResultOutputProviderOptions(p.Output), msgOpts, isLast, true)
+	return v.resolveCacheControl(toolResultOutputProviderOptions(p.Output), msgOpts, isLast, true, "")
 }
 
 func toolResultOutputProviderOptions(output *provider.ToolResultOutput) provider.ProviderOptions {

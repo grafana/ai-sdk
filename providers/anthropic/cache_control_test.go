@@ -175,7 +175,7 @@ func TestValidator_ExactlyFourBreakpoints(t *testing.T) {
 	opts := makeProviderOpts(`{"cacheControl": {"type": "ephemeral"}}`)
 
 	for i := 0; i < 4; i++ {
-		cc := v.getCacheControl(opts, true)
+		cc := v.getCacheControl(opts, true, "")
 		assert.EqualValues(t, "ephemeral", cc.Type, "breakpoint %d: expected ephemeral", i+1)
 	}
 
@@ -188,24 +188,26 @@ func TestValidator_ExceedsBreakpointLimit(t *testing.T) {
 	opts := makeProviderOpts(`{"cacheControl": {"type": "ephemeral"}}`)
 
 	for i := 0; i < 4; i++ {
-		v.getCacheControl(opts, true)
+		v.getCacheControl(opts, true, "")
 	}
 
-	cc := v.getCacheControl(opts, true)
+	cc := v.getCacheControl(opts, true, "")
 	assert.False(t, cc.Type == "ephemeral", "5th breakpoint should have been dropped")
 	require.Len(t, v.warnings, 1)
-	assert.Equal(t, "cacheControl", v.warnings[0].Feature)
+	assert.Equal(t, "cacheControl breakpoint limit", v.warnings[0].Feature)
+	assert.Equal(t, "Maximum 4 cache breakpoints exceeded (found 5). This breakpoint will be ignored.", v.warnings[0].Details)
 
-	cc = v.getCacheControl(opts, true)
+	cc = v.getCacheControl(opts, true, "")
 	assert.False(t, cc.Type == "ephemeral", "6th breakpoint should have been dropped")
 	require.Len(t, v.warnings, 2)
+	assert.Equal(t, "Maximum 4 cache breakpoints exceeded (found 6). This breakpoint will be ignored.", v.warnings[1].Details)
 }
 
 func TestValidator_NonCacheableContext(t *testing.T) {
 	v := &cacheControlValidator{}
 	opts := makeProviderOpts(`{"cacheControl": {"type": "ephemeral"}}`)
 
-	cc := v.getCacheControl(opts, false)
+	cc := v.getCacheControl(opts, false, "thinking block")
 	assert.False(t, cc.Type == "ephemeral", "non-cacheable context should have been dropped")
 	assert.Equal(t, 0, v.breakpoints, "should not count non-cacheable")
 	require.Len(t, v.warnings, 1)
@@ -215,10 +217,10 @@ func TestValidator_NonCacheableDoesNotCountBreakpoint(t *testing.T) {
 	v := &cacheControlValidator{}
 	cacheOpts := makeProviderOpts(`{"cacheControl": {"type": "ephemeral"}}`)
 
-	v.getCacheControl(cacheOpts, false)
+	v.getCacheControl(cacheOpts, false, "thinking block")
 
 	for i := 0; i < 4; i++ {
-		cc := v.getCacheControl(cacheOpts, true)
+		cc := v.getCacheControl(cacheOpts, true, "")
 		assert.EqualValues(t, "ephemeral", cc.Type, "breakpoint %d: should have succeeded after non-cacheable skip", i+1)
 	}
 	assert.Equal(t, 4, v.breakpoints)
@@ -227,7 +229,7 @@ func TestValidator_NonCacheableDoesNotCountBreakpoint(t *testing.T) {
 func TestValidator_NoCacheControl(t *testing.T) {
 	v := &cacheControlValidator{}
 
-	cc := v.getCacheControl(nil, true)
+	cc := v.getCacheControl(nil, true, "")
 	assert.False(t, cc.Type == "ephemeral", "expected zero value for nil opts")
 	assert.Equal(t, 0, v.breakpoints)
 	assert.Len(t, v.warnings, 0)
@@ -248,7 +250,7 @@ func TestValidator_TTLMapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			v := &cacheControlValidator{}
 			opts := makeProviderOpts(tc.json)
-			cc := v.getCacheControl(opts, true)
+			cc := v.getCacheControl(opts, true, "")
 			assert.Equal(t, tc.wantTTL, cc.TTL)
 		})
 	}

@@ -316,7 +316,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 				if text != "" || !hadToolChanges {
 					textBlock := anthropic.BetaTextBlockParam{
 						Text:         text,
-						CacheControl: v.getCacheControl(msg.ProviderOptions, true),
+						CacheControl: v.getCacheControl(msg.ProviderOptions, true, ""),
 					}
 					systemContent = append(systemContent, textBlock)
 					messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{OfText: &textBlock})
@@ -887,12 +887,12 @@ func convertUserContent(
 		isLast := i == len(parts)-1
 		switch p.Type {
 		case provider.ContentPartTypeText:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true, "")
 			blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
 				OfText: &anthropic.BetaTextBlockParam{Text: p.Text, CacheControl: cc},
 			})
 		case provider.ContentPartTypeFile:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true, "")
 			if p.Data != nil && len(p.Data.Reference) > 0 {
 				fileID, err := resolveAnthropicFileID(p.Data.Reference)
 				if err != nil {
@@ -1171,7 +1171,7 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 		isLast := i == len(parts)-1
 		switch p.Type {
 		case provider.ContentPartTypeText:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true, "")
 			if signature, compaction := compactionReplayMetadata(p.ProviderOptions); compaction {
 				block := &anthropic.BetaCompactionBlockParam{
 					Content:      anthropic.String(p.Text),
@@ -1191,7 +1191,6 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 				})
 			}
 		case provider.ContentPartTypeReasoning:
-			v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, false)
 			// Mirror upstream convert-to-anthropic-prompt.ts:512-545:
 			// signature -> thinking block, otherwise redactedData ->
 			// redacted_thinking block. Bare text reasoning still goes through
@@ -1199,6 +1198,11 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 			// that don't surface a signature.
 			sig := extractSignature(p.ProviderOptions)
 			redacted := extractRedactedData(p.ProviderOptions)
+			context := "thinking block"
+			if sig == nil && redacted != nil {
+				context = "redacted thinking block"
+			}
+			v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, false, context)
 			switch {
 			case sig != nil:
 				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
@@ -1221,7 +1225,7 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 				})
 			}
 		case provider.ContentPartTypeToolCall:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true, "")
 			if p.ProviderExecuted && isMCPToolUse(p.ProviderOptions) {
 				mcpToolUseIDs[p.ToolCallID] = true
 				serverName, ok := extractMCPServerName(p.ProviderOptions)
@@ -1273,7 +1277,7 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{OfToolUse: &block})
 			}
 		case provider.ContentPartTypeToolResult:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true, "")
 			block := convertProviderExecutedToolResult(p, mapping, cc, mcpToolUseIDs, warnings)
 			if block != nil {
 				if caller, ok := extractCallerMetadata(p.ProviderOptions); ok {
@@ -2446,7 +2450,7 @@ func convertToolsWithStrictTools(v *cacheControlValidator, tools []provider.Tool
 				betaSet[b] = struct{}{}
 			}
 		case provider.ToolTypeFunction:
-			cc := v.getCacheControl(t.ProviderOptions, true)
+			cc := v.getCacheControl(t.ProviderOptions, true, "")
 
 			var schema anthropic.BetaToolInputSchemaParam
 			if len(t.InputSchema) > 0 {
