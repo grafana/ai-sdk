@@ -75,6 +75,125 @@ func TestStreamText_TransformToolDeadlineDoesNotAbortSource(t *testing.T) {
 	})
 }
 
+func TestStreamText_TransformPacingDoesNotSpendModelOutputBudget(t *testing.T) {
+	const hookDelay = 120 * time.Millisecond
+	const chunkTimeout = 30 * time.Millisecond
+	for _, tc := range []struct {
+		name   string
+		finish bool
+	}{
+		{name: "queued provider finish", finish: true},
+		{name: "provider stall with pings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				model := &mockModel{streamFunc: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
+					parts := make(chan provider.StreamPart, 4)
+					parts <- provider.StreamPart{Type: provider.PartTextStart, ID: "text"}
+					parts <- provider.StreamPart{Type: provider.PartTextDelta, ID: "text", Delta: "visible"}
+					if tc.finish {
+						parts <- provider.StreamPart{Type: provider.PartTextEnd, ID: "text"}
+						parts <- provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}, Usage: &provider.Usage{InputTokens: provider.InputTokenUsage{Total: new(7)}}}
+						close(parts)
+					} else {
+						go func() {
+							defer close(parts)
+							ticker := time.NewTicker(10 * time.Millisecond)
+							defer ticker.Stop()
+							for {
+								select {
+								case <-ctx.Done():
+									return
+								case <-ticker.C:
+								}
+								select {
+								case parts <- provider.StreamPart{Type: provider.PartPing}:
+								case <-ctx.Done():
+									return
+								}
+							}
+						}()
+					}
+					return &provider.StreamResult{Stream: parts}, nil
+				}}
+				start := time.Now()
+				var abortedAt time.Time
+				result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")),
+					WithTimeout(TimeoutConfig{Chunk: chunkTimeout, Total: time.Second}),
+					OnAbort(func(OnAbortState) { abortedAt = time.Now() }),
+					WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
+						return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
+							if _, ok := part.(StreamTextDelta); ok {
+								time.Sleep(hookDelay)
+							}
+							emit(part)
+							return nil
+						}}
+					}),
+				)
+				parts := collectLifecycleParts(result)
+				assert.Contains(t, parts, StreamTextDelta{ID: "text", Text: "visible"})
+				if tc.finish {
+					assert.True(t, abortedAt.IsZero())
+					require.NoError(t, result.Err())
+					require.Len(t, result.Steps(), 1)
+					assert.Equal(t, provider.FinishReasonStop, result.FinishReason().Unified)
+					assert.Equal(t, new(7), result.TotalUsage().InputTokens.Total)
+				} else {
+					assert.IsType(t, StreamAbort{}, parts[len(parts)-1])
+					assert.Equal(t, hookDelay+chunkTimeout, abortedAt.Sub(start))
+				}
+			})
+		})
+	}
+}
+
+func TestStreamText_TransformStartStopPreservesInitialHistoryValidation(t *testing.T) {
+	ui := []UIMessage{
+		{Role: RoleAssistant, Parts: []Part{ToolInvocationPart{
+			ToolCallID: "call", ToolName: "lookup", State: ToolStateOutputAvailable, Input: json.RawMessage(`{}`), Output: json.RawMessage(`42`),
+		}}},
+		{Role: RoleSystem, Parts: []Part{TextPart{Text: "not allowed"}}},
+	}
+	for _, tc := range []struct {
+		name    string
+		history StreamOption
+		allow   bool
+	}{
+		{name: "model messages", history: WithModelMessages(provider.NewSystemMessage("not allowed"))},
+		{name: "UI messages", history: WithMessages(ui...)},
+		{name: "trusted UI messages still stop without conversion", history: WithMessages(ui...), allow: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := streamErrorModel()
+			var conversions int
+			result := StreamText(t.Context(), model, tc.history, WithAllowSystemInMessages(tc.allow),
+				WithTools(ToolSet{"lookup": {ToModelOutput: func(ToolOutputContext) (*provider.ToolResultOutput, error) {
+					conversions++
+					return nil, nil
+				}}}),
+				WithStreamTransforms(func(opts StreamTextTransformOptions) StreamTextTransformer {
+					return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
+						if _, ok := part.(StreamStart); ok {
+							opts.StopStream()
+						}
+						emit(part)
+						return nil
+					}}
+				}),
+			)
+			assert.Equal(t, []TextStreamPart{StreamStart{}}, collectLifecycleParts(result))
+			assert.Zero(t, conversions)
+			assert.Zero(t, model.callCount)
+			if tc.allow {
+				assert.ErrorIs(t, result.Err(), ErrNoOutputGenerated)
+			} else {
+				assert.ErrorContains(t, result.Err(), systemMessagesNotAllowed)
+			}
+		})
+	}
+}
+
 func TestStreamText_TransformCannotRecoverInterruptedProviderStep(t *testing.T) {
 	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "interrupted provider error"})
 	for _, tc := range []struct {

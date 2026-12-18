@@ -498,8 +498,15 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 
 	r.usedTextIDs = make(map[string]struct{})
 	r.usedReasoningIDs = make(map[string]struct{})
+	var initialHistoryErr error
+	if transforms != nil {
+		initialHistoryErr = cfg.preflightConversationRoles()
+	}
 	r.emit(StreamStart{})
 	if transforms != nil && ctx.Err() != nil {
+		if transforms.stopped && transforms.ctx.Err() == nil && initialHistoryErr != nil {
+			r.recordStreamError(initialHistoryErr)
+		}
 		r.finishTransformSource(ctx, cfg)
 		return
 	}
@@ -1084,14 +1091,20 @@ func (r *StreamTextResult) processStep(
 	var outputTextChunk strings.Builder
 	var outputTextMeta provider.ProviderMetadata
 	output := cfg.output
-	if r.transforms != nil {
+	transformed := r.transforms != nil
+	if transformed {
 		output = nil
 	}
 	r.lastPartialJSON = ""
 
 	outputTimer := modelOutputTimer{cancel: opCancel}
+	var outputWait time.Duration
+	setOutputTimeout := outputTimer.reset
+	if transformed {
+		setOutputTimeout = func(timeout time.Duration) { outputWait = timeout }
+	}
 	if cfg.timeout.FirstChunk > 0 {
-		outputTimer.reset(cfg.timeout.FirstChunk)
+		setOutputTimeout(cfg.timeout.FirstChunk)
 	}
 	defer outputTimer.stop()
 
@@ -1100,8 +1113,14 @@ loop:
 	for {
 		var part provider.StreamPart
 		var ok bool
+		if transformed && outputWait > 0 {
+			outputTimer.reset(outputWait)
+		}
 		select {
 		case part, ok = <-streamResult.Stream:
+			if transformed {
+				outputWait = outputTimer.pause()
+			}
 			if ctx.Err() != nil {
 				break loop
 			}
@@ -1132,10 +1151,11 @@ loop:
 		}
 		if part.Type == provider.PartFinish || part.Type == provider.PartError {
 			outputTimer.stop()
+			outputWait = 0
 		}
 		if isSemanticOutputStreamPart(part) {
 			if cfg.timeout.Chunk > 0 || (!hasOutput && cfg.timeout.FirstChunk > 0) {
-				outputTimer.reset(cfg.timeout.Chunk)
+				setOutputTimeout(cfg.timeout.Chunk)
 				if ctx.Err() != nil {
 					break loop
 				}
@@ -2748,6 +2768,24 @@ func cloneMessages(msgs []provider.Message) []provider.Message {
 }
 
 const systemMessagesNotAllowed = "System messages are not allowed in the prompt or messages fields. Use the instructions option instead."
+
+func (cfg *baseConfig) preflightConversationRoles() error {
+	if cfg.modelMessages != nil {
+		return cfg.validateConversationMessages(cfg.modelMessages)
+	}
+	if cfg.allowSystemInMessages != nil && *cfg.allowSystemInMessages {
+		return nil
+	}
+	for _, msg := range cfg.messages {
+		if msg.Role == RoleSystem {
+			text, opts := extractSystemContent(msg.Parts)
+			if text != "" || len(opts) > 0 {
+				return fmt.Errorf("aisdk: invalid prompt: %s", systemMessagesNotAllowed)
+			}
+		}
+	}
+	return nil
+}
 
 func (cfg *baseConfig) validateConversationMessages(msgs []provider.Message) error {
 	if cfg.allowSystemInMessages != nil && *cfg.allowSystemInMessages {
