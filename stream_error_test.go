@@ -279,6 +279,44 @@ func TestStreamError_UnrecoveredFinishPrecedesLaterFileFailure(t *testing.T) {
 	}
 }
 
+func TestStreamError_UnrecoveredFinishFailurePrecedence(t *testing.T) {
+	pending := provider.NewAPICallError(provider.APICallErrorOptions{Message: "pending provider error"})
+	fatal := provider.NewAPICallError(provider.APICallErrorOptions{Message: "fatal provider error"})
+	pendingEvent := provider.StreamPart{Type: provider.PartError, APICallError: pending}
+	failedFinish := provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonError}}
+	nativeFinish := provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonLength}, Disposition: provider.StreamNativeFailedFinish}
+	invalidFile := provider.StreamPart{Type: provider.PartFile, MediaType: "image/png", Data: &provider.StreamFileData{Type: provider.StreamFileDataTypeURL}}
+	fatalEvent := provider.StreamPart{Type: provider.PartError, APICallError: fatal, Disposition: provider.StreamFatalFailure}
+	for _, tc := range []struct {
+		name       string
+		parts      []provider.StreamPart
+		want       error
+		wantEvents int
+	}{
+		{name: "processing error locks pending failure before a later fatal error", parts: []provider.StreamPart{pendingEvent, failedFinish, invalidFile, fatalEvent}, want: pending, wantEvents: 3},
+		{name: "fatal error wins if pending failure was not locked", parts: []provider.StreamPart{pendingEvent, failedFinish, fatalEvent}, want: fatal, wantEvents: 2},
+		{name: "fatal error wins over an earlier native failed finish", parts: []provider.StreamPart{pendingEvent, nativeFinish, fatalEvent}, want: fatal, wantEvents: 2},
+		{name: "processing error with nothing pending fails immediately", parts: []provider.StreamPart{invalidFile, fatalEvent}, wantEvents: 1},
+		{name: "processing error before any finish fails immediately despite pending error", parts: []provider.StreamPart{pendingEvent, invalidFile, fatalEvent}, wantEvents: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := streamErrorModel(tc.parts...)
+			var observed []error
+			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")),
+				OnError(func(err error) { observed = append(observed, err) }))
+			for range result.FullStream() {
+			}
+			assert.Equal(t, 1, model.callCount)
+			assert.Len(t, observed, tc.wantEvents)
+			if tc.want != nil {
+				assert.Same(t, tc.want, result.Err())
+			} else {
+				assert.ErrorContains(t, result.Err(), "invalid generated file data")
+			}
+		})
+	}
+}
+
 func TestStreamError_CancelDuringPartConversionDoesNotReportAnotherError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
