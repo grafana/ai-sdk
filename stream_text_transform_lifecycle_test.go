@@ -103,6 +103,7 @@ func TestStreamText_TransformEarlyTermination(t *testing.T) {
 	}{
 		{name: "invalid concurrency", validation: []StreamOption{WithToolCallConcurrency(0)}, invalid: "toolCallConcurrency must be >= 1"},
 		{name: "invalid output limit", validation: []StreamOption{WithMaxOutputTokens(0)}, invalid: "maxOutputTokens must be >= 1"},
+		{name: "system message in initial history", validation: []StreamOption{WithModelMessages(provider.NewSystemMessage("no"), provider.UserText("hi"))}, invalid: systemMessagesNotAllowed},
 		{name: "invalid tool route", validation: []StreamOption{WithTools(ToolSet{"lookup": {}}), WithToolRoutes(ToolRoutes{"missing": {Direct: true}})}, invalid: `unknown tool "missing"`},
 		{name: "conflicting tool executors", validation: []StreamOption{WithTools(ToolSet{"lookup": {
 			Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) { return nil, nil },

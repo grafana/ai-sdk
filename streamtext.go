@@ -541,7 +541,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	}
 
 	if err := cfg.validateConversationMessages(msgs); err != nil {
-		r.emitError(err, cfg.onError)
+		r.emitConfigurationError(err, cfg.onError)
 		return
 	}
 	initialMessages := cloneMessages(msgs)
