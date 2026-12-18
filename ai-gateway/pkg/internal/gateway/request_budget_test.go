@@ -9,10 +9,52 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGateway_ProviderResponseHeaderWait(t *testing.T) {
+	backend := (&fakeAnthropic{}).handler()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(12 * time.Second):
+		}
+		backend.ServeHTTP(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: map[string]string{
+		"GF_PLUGIN_MODEL_CATALOG": modelCatalog(upstream.URL, false), "GF_PLUGIN_INFERENCE_REQUEST_BUDGET": "30s",
+	}})
+	auth := accessToken(h.serviceToken(t, testInternalService))
+	const body = `{"model":"public","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}`
+
+	t.Run("unary succeeds", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+		defer cancel()
+		status, response := do(t, chatRequest(t, h.url("v1/messages"), body, auth).WithContext(ctx))
+		require.Equal(t, http.StatusOK, status, response)
+		assert.Contains(t, response, `"text":"hello"`)
+	})
+	t.Run("stream times out at the header wait", func(t *testing.T) {
+		t.Parallel()
+		require.Equal(t, 10*time.Second, config.ProviderResponseHeaderTimeout)
+		ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+		defer cancel()
+		stream := strings.TrimSuffix(body, "}") + `,"stream":true}`
+		start := time.Now()
+		status, response := do(t, chatRequest(t, h.url("v1/messages"), stream, auth).WithContext(ctx))
+		elapsed := time.Since(start)
+		require.Equal(t, http.StatusGatewayTimeout, status, "after %s: %s", elapsed, response)
+		assert.JSONEq(t, `{"type":"error","error":{"type":"timeout_error","message":"request timed out"}}`, response)
+		assert.GreaterOrEqual(t, elapsed, 10*time.Second)
+		assert.NotContains(t, h.metrics(t), `grafana_ai_gateway_inference_terminations_total{reason="budget_exhausted"}`)
+	})
+}
 
 func TestGateway_InferenceRequestBudget(t *testing.T) {
 	for _, tc := range []struct {
@@ -22,6 +64,7 @@ func TestGateway_InferenceRequestBudget(t *testing.T) {
 		cancel          bool
 		status          int
 	}{
+		{name: "unary response headers stall", status: http.StatusGatewayTimeout},
 		{name: "unary response body stalls", upstreamHeaders: true, status: http.StatusGatewayTimeout},
 		{name: "stream setup stalls", streaming: true, status: http.StatusGatewayTimeout},
 		{name: "caller cancels first", upstreamHeaders: true, cancel: true},

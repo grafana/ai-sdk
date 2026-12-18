@@ -19,9 +19,12 @@ func bedrockTestClient(t *testing.T, server *httptest.Server, limit int64) *http
 	t.Helper()
 	client, err := NewModelClient(time.Second, limit)
 	require.NoError(t, err)
-	tr := requireBoundedTransport(t, client).bedrock
-	tr.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-	t.Cleanup(tr.CloseIdleConnections)
+	pools := requireBoundedTransport(t, client).bedrock
+	for _, pool := range []http.RoundTripper{pools.stream, pools.unary} {
+		tr := pool.(*http.Transport)
+		tr.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		t.Cleanup(tr.CloseIdleConnections)
+	}
 	return client
 }
 
@@ -34,10 +37,58 @@ func bedrockTestRequest(t *testing.T, baseURL string, stream bool) *http.Request
 		operation = "/converse-stream"
 	}
 	ctx := WithBedrockRequest(t.Context(), endpoint.Host, stream, nil)
+	if !stream {
+		ctx = WithUnaryRequest(ctx)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/model/arn%3Aprofile%2Fname"+operation, strings.NewReader("{}"))
 	require.NoError(t, err)
 	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=DUMMY")
 	return req
+}
+
+func TestBedrockTransport_SelectsPoolByInvocationMode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mantle bool
+		stream bool
+	}{
+		{name: "Converse unary"},
+		{name: "Converse stream", stream: true},
+		{name: "Mantle unary", mantle: true},
+		{name: "Mantle stream", mantle: true, stream: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mode string
+			roundTrip := func(pool string) http.RoundTripper {
+				return responseTransport(func(*http.Request) (*http.Response, error) {
+					mode = pool
+					return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+				})
+			}
+			transport := &boundedTransport{
+				base:    modelTransports{stream: roundTrip("base stream"), unary: roundTrip("base unary")},
+				bedrock: modelTransports{stream: roundTrip("signed stream"), unary: roundTrip("signed unary")},
+				limit:   1024,
+			}
+			const baseURL = "https://provider.example"
+			req := bedrockTestRequest(t, baseURL, tc.stream)
+			if tc.mantle {
+				const endpoint = baseURL + "/responses"
+				ctx := WithMantleRequest(req.Context(), endpoint, tc.stream, nil)
+				var err error
+				req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader("{}"))
+				require.NoError(t, err)
+			}
+			resp, err := transport.RoundTrip(req)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			expected := "signed unary"
+			if tc.stream {
+				expected = "signed stream"
+			}
+			assert.Equal(t, expected, mode)
+		})
+	}
 }
 
 func TestBedrockTransport_StreamExemptionIsOperationAndStatusSpecific(t *testing.T) {
@@ -116,7 +167,7 @@ func TestBedrockTransport_ReusesConnectionWithoutReplayingDelivery(t *testing.T)
 	srv.StartTLS()
 	defer srv.Close()
 	client := bedrockTestClient(t, srv, 32)
-	tr := requireBoundedTransport(t, client).bedrock
+	tr := requireBoundedTransport(t, client).bedrock.unary.(*http.Transport)
 	assert.False(t, tr.DisableKeepAlives)
 	assert.Equal(t, outboundMaxConnsPerHost, tr.MaxConnsPerHost)
 	assert.Equal(t, outboundMaxIdleConnsPerHost, tr.MaxIdleConnsPerHost)
