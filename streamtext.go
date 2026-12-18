@@ -517,7 +517,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	// Convert messages
 	var msgs []provider.Message
 	if cfg.modelMessages != nil {
-		msgs = cfg.modelMessages
+		msgs = slices.Clone(cfg.modelMessages)
 	} else if cfg.messages != nil {
 		var err error
 		msgs, err = ConvertToModelMessages(cfg.messages, WithTools(cfg.tools))
@@ -527,6 +527,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 	}
 
+	if err := cfg.validateConversationMessages(msgs); err != nil {
+		r.emitError(err, cfg.onError)
+		return
+	}
 	initialMessages := cloneMessages(msgs)
 
 	// Prepend system messages
@@ -587,7 +591,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				Steps:            r.steps,
 				StepNumber:       stepNum,
 				Model:            currentModel,
-				Messages:         currentMsgs,
+				Messages:         slices.Clone(currentMsgs),
 				InitialMessages:  initialMessages,
 				ResponseMessages: collectResponseMessages(r.initialResponseMessages, r.steps),
 				Context:          currentRuntimeContext,
@@ -608,7 +612,13 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				if result.Model != nil {
 					currentModel = result.Model
 				}
-				if result.System != nil {
+				if result.Messages != nil {
+					currentMsgs = slices.Clone(result.Messages)
+					if err := cfg.validateConversationMessages(currentMsgs); err != nil {
+						r.emitError(err, cfg.onError)
+						return
+					}
+				} else if result.System != nil {
 					sysMsgs := systemToMessages(result.System)
 					var nonSys []provider.Message
 					for _, m := range currentMsgs {
@@ -627,9 +637,6 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				}
 				if result.ToolOrder != nil {
 					toolOrder = result.ToolOrder
-				}
-				if result.Messages != nil {
-					currentMsgs = result.Messages
 				}
 				if result.ProviderOptions != nil {
 					providerOpts, err = provideroptions.MergeRaw(providerOpts, result.ProviderOptions)
@@ -812,6 +819,9 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		r.lastResponse = step.Response
 		r.provMeta = step.ProviderMetadata
 		r.allWarnings = append(r.allWarnings, step.Warnings...)
+		if outcome.failure != nil && r.firstError == nil {
+			r.firstError = outcome.failure
+		}
 		r.mu.Unlock()
 
 		if cfg.onStepFinish != nil {
@@ -846,7 +856,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 
 		interrupted := step.FinishReason.Unified == provider.FinishReasonInterrupted
-		if interrupted || outcome.toolChoiceViolated || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
+		if interrupted || outcome.failure != nil || outcome.toolChoiceViolated || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
 			if cfg.output != nil && (cfg.parseOutputOnAllFinishes || step.FinishReason.Unified == provider.FinishReasonStop ||
 				(step.FinishReason.Unified != provider.FinishReasonToolCalls && step.Text != "")) {
 				outputVal, outputErr := cfg.output.ParseComplete(step.Text)
@@ -915,6 +925,7 @@ type stepStreamOutcome struct {
 	terminated         bool
 	hasOutput          bool
 	toolChoiceViolated bool
+	failure            error
 }
 
 type stepDraft struct {
@@ -971,9 +982,8 @@ func (r *StreamTextResult) processStep(
 	}
 	activeReasoning := make(map[string]*activeReasoningBlock)
 	var completed bool
-	var terminated bool
 	var hasOutput bool
-	var providerFailed bool
+	var pendingError, nativeFailure, fatalError error
 	withholdToolParts := cfg.toolChoice.Type == provider.ToolChoiceNone
 	var sawWithheldToolCall bool
 	toolNameByID := make(map[string]string)
@@ -1073,6 +1083,7 @@ loop:
 			part.ID = remapStreamPartID(part, reasoningPartIDs, r.usedReasoningIDs, cfg)
 		}
 
+		var processingErr error
 		switch part.Type {
 		case provider.PartTextStart:
 			responseTextIndex[part.ID] = len(step.responseContent)
@@ -1261,7 +1272,8 @@ loop:
 
 		case provider.PartToolResult:
 			if err := r.handleToolResult(part, &step, cfg, providerResultTools); err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			preliminary := part.Preliminary != nil && *part.Preliminary
 			if !preliminary && len(step.toolOutcomes) > 0 {
@@ -1308,7 +1320,8 @@ loop:
 		case provider.PartFile:
 			gf, err := resolveGeneratedFile(ctx, part.Data, part.MediaType)
 			if err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			step.Files = append(step.Files, gf)
 			step.responseContent = append(step.responseContent, provider.ContentPart{
@@ -1324,7 +1337,8 @@ loop:
 		case provider.PartReasoningFile:
 			gf, err := resolveGeneratedFile(ctx, part.Data, part.MediaType)
 			if err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			reasoningBlocks = append(reasoningBlocks, ReasoningFileOutput{File: gf, ProviderMetadata: part.ProviderMetadata})
 			step.responseContent = append(step.responseContent, provider.ContentPart{
@@ -1348,12 +1362,20 @@ loop:
 
 		case provider.PartFinish:
 			completed = true
-			terminated = true
 			if part.Usage != nil {
 				step.Usage = *part.Usage
 			}
+			if part.Disposition == provider.StreamNativeFailedFinish && nativeFailure == nil {
+				nativeFailure = pendingError
+			}
 			if part.FinishReason != nil {
 				step.FinishReason = *part.FinishReason
+				if part.Disposition != provider.StreamNativeFailedFinish {
+					switch part.FinishReason.Unified {
+					case provider.FinishReasonStop, provider.FinishReasonLength, provider.FinishReasonContentFilter, provider.FinishReasonToolCalls, provider.FinishReasonOther:
+						pendingError = nil
+					}
+				}
 			}
 			step.ProviderMetadata = part.ProviderMetadata
 
@@ -1410,8 +1432,6 @@ loop:
 			r.callOnChunk(cfg, tsp)
 
 		case provider.PartError:
-			terminated = true
-			providerFailed = true
 			step.FinishReason.Unified = provider.FinishReasonError
 			// Synthesize a non-retryable APICallError when a producer emits
 			// a PartError without a populated APICallError. Wire boundaries
@@ -1424,21 +1444,26 @@ loop:
 					Message: "PartError received without APICallError details (provider bug or wire decoding issue)",
 				})
 			}
-			var partErrAsError error = partErr
-			r.mu.Lock()
-			if r.firstError == nil {
-				r.firstError = partErrAsError
+			if pendingError == nil {
+				pendingError = partErr
 			}
-			r.mu.Unlock()
-			tsp := StreamError{Error: partErrAsError}
-			r.emit(tsp)
-			r.callOnChunk(cfg, tsp)
-			if cfg.onError != nil {
-				cfg.onError(partErrAsError)
+			if fatalError == nil && part.Disposition == provider.StreamFatalFailure {
+				fatalError = partErr
 			}
+			r.reportStreamError(cfg, partErr)
+		}
+		if processingErr != nil {
+			if ctx.Err() != nil {
+				break loop
+			}
+			if fatalError == nil && nativeFailure == nil {
+				return step, stepStreamOutcome{hasOutput: hasOutput}, processingErr
+			}
+			r.reportStreamError(cfg, processingErr)
 		}
 	}
 
+	terminated := completed || pendingError != nil
 	partialCompleted := !terminated && ctx.Err() == nil && hasOutput
 	if cfg.output != nil && outputTextChunk.Len() > 0 && (completed || partialCompleted) {
 		tsp := StreamTextDelta{ID: outputTextChunkID, Text: outputTextChunk.String(), ProviderMetadata: outputTextMeta}
@@ -1472,19 +1497,9 @@ loop:
 	if partialCompleted {
 		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonOther}
 	}
-	if terminated && !completed {
-		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonError}
-		step.Content = buildContent(step.StepResult, step.toolOutcomes)
-		step.Response.Messages = ToResponseMessages(buildResponseContent(step.StepResult, step.toolOutcomes))
-		r.emit(StreamFinishStep{
-			Response:         &responseMeta,
-			Usage:            &step.Usage,
-			FinishReason:     step.FinishReason,
-			ProviderMetadata: step.ProviderMetadata,
-		})
-	}
+	failure := cmp.Or(fatalError, nativeFailure, pendingError)
 	var choiceViolation error
-	if completed && !providerFailed && ctx.Err() == nil {
+	if completed && failure == nil && ctx.Err() == nil {
 		switch {
 		case sawWithheldToolCall:
 			choiceViolation = errors.New("aisdk: model response contained a tool call even though tool choice was none")
@@ -1500,8 +1515,8 @@ loop:
 			}
 		}
 	}
-	if completed || partialCompleted {
-		if choiceViolation == nil {
+	if completed || partialCompleted || (terminated && ctx.Err() == nil) {
+		if choiceViolation == nil && failure == nil && ctx.Err() == nil {
 			if err := r.executeTools(ctx, &step, cfg, stepContext, currentMsgs); err != nil {
 				return step, stepStreamOutcome{hasOutput: hasOutput}, err
 			}
@@ -1523,8 +1538,17 @@ loop:
 
 	return step, stepStreamOutcome{
 		completed: completed, terminated: terminated, hasOutput: hasOutput,
-		toolChoiceViolated: choiceViolation != nil,
+		toolChoiceViolated: choiceViolation != nil, failure: failure,
 	}, nil
+}
+
+func (r *StreamTextResult) reportStreamError(cfg *streamConfig, err error) {
+	part := StreamError{Error: err}
+	r.emit(part)
+	r.callOnChunk(cfg, part)
+	if cfg.onError != nil {
+		cfg.onError(err)
+	}
 }
 
 func validateToolChoice(choice provider.ToolChoice, calls []ToolCall) error {
@@ -1999,7 +2023,7 @@ func (r *StreamTextResult) executeSingleTool(
 	}
 
 	start := time.Now()
-	opts := ToolExecutionOptions{ToolCallID: tc.ToolCallID, Messages: currentMsgs, Context: stepContext}
+	opts := ToolExecutionOptions{ToolCallID: tc.ToolCallID, Messages: slices.Clone(currentMsgs), Context: stepContext}
 	var output json.RawMessage
 	var err error
 	if tool.ExecuteStream != nil {
@@ -2546,6 +2570,20 @@ func cloneMessages(msgs []provider.Message) []provider.Message {
 	return result
 }
 
+const systemMessagesNotAllowed = "System messages are not allowed in the prompt or messages fields. Use the instructions option instead."
+
+func (cfg *baseConfig) validateConversationMessages(msgs []provider.Message) error {
+	if cfg.allowSystemInMessages != nil && *cfg.allowSystemInMessages {
+		return nil
+	}
+	for _, msg := range msgs {
+		if msg.Role == provider.RoleSystem {
+			return fmt.Errorf("aisdk: invalid prompt: %s", systemMessagesNotAllowed)
+		}
+	}
+	return nil
+}
+
 func sanitizePromptForProvider(msgs []provider.Message) ([]provider.Message, error) {
 	approvalToolCallIDs := make(map[string]string)
 	for _, msg := range msgs {
@@ -2905,8 +2943,8 @@ func (r *StreamTextResult) ElementStreamError() error {
 	return r.elementStreamErr
 }
 
-// Err returns the first error encountered during streaming, or nil.
-// Blocks until the stream completes.
+// Err waits for completion and returns the invocation failure, if any.
+// Recovered error events are observable on FullStream and OnError, not Err.
 func (r *StreamTextResult) Err() error {
 	r.Wait()
 	return r.firstError
@@ -2957,6 +2995,7 @@ func isApprovalNeeded(tool Tool, input json.RawMessage, opts ToolExecutionOption
 		return false, nil
 	}
 	if tool.NeedsApproval.Check != nil {
+		opts.Messages = slices.Clone(opts.Messages)
 		return tool.NeedsApproval.Check(input, opts)
 	}
 	return tool.NeedsApproval.Required, nil
@@ -2965,12 +3004,13 @@ func isApprovalNeeded(tool Tool, input json.RawMessage, opts ToolExecutionOption
 func resolveToolApprovalDecision(cfg *streamConfig, tool Tool, tc ToolCall, opts ToolExecutionOptions) (ToolApprovalDecision, error) {
 	if cfg != nil {
 		if cfg.toolApproval.generic != nil {
-			decision, err := cfg.toolApproval.generic(ToolApprovalOptions{ToolCall: tc, Tools: cfg.tools, Messages: opts.Messages, Context: opts.Context})
+			decision, err := cfg.toolApproval.generic(ToolApprovalOptions{ToolCall: tc, Tools: cfg.tools, Messages: slices.Clone(opts.Messages), Context: opts.Context})
 			return normalizeToolApprovalDecision(decision), err
 		}
 		if cfg.toolApproval.tools != nil {
 			if policy, ok := cfg.toolApproval.tools[tc.ToolName]; ok {
 				if policy.Check != nil {
+					opts.Messages = slices.Clone(opts.Messages)
 					decision, err := policy.Check(tc.Input, opts)
 					return normalizeToolApprovalDecision(decision), err
 				}

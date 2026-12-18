@@ -25,6 +25,7 @@ const NAMESPACE = '/grafana/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/s
 const KEY_URL = `${NAMESPACE}/coding-agent-keys`;
 const CATALOGS_URL = `${NAMESPACE}/modelcatalogs`;
 const TEAM_URL = `https://grafana.example${CATALOGS_URL}/team`;
+const modelsURL = (catalog: string) => `${CATALOGS_URL}/${catalog}/v1/models`;
 const KEY = { createdAt: '2026-10-01T12:04:00Z', lastUsedAt: '2026-10-02T12:40:00Z' };
 const ISSUED_TOKEN = 'example-new-token';
 const UNSUPPORTED = { status: 501, data: { code: 'unsupported' } };
@@ -34,6 +35,7 @@ const UNUSABLE_ACCOUNT_MESSAGE = 'Ask a Grafana administrator to check the codin
 
 const view = jest.fn();
 const list = jest.fn();
+const listModels = jest.fn();
 const backend = { get: jest.fn(), post: jest.fn(), delete: jest.fn() };
 const clipboard = jest.fn();
 const appSettings = jest.mocked(getPluginSettings);
@@ -43,7 +45,7 @@ function setAgentObservabilityEnabled(enabled: boolean) {
 }
 
 beforeEach(() => {
-  [view, list, clipboard, appSettings, ...Object.values(backend)].forEach((mock) => mock.mockReset());
+  [view, list, listModels, clipboard, appSettings, ...Object.values(backend)].forEach((mock) => mock.mockReset());
   config.namespace = 'stacks-123';
   setAgentObservabilityEnabled(false);
   signInAs(OrgRole.Editor, [CatalogActions.Read, CatalogActions.Invoke]);
@@ -62,7 +64,9 @@ beforeEach(() => {
       {
         metadata: { name: 'sandbox' },
         spec: {
-          models: { 'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}' } },
+          models: {
+            'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}', aliases: ['sandbox/review-latest'] },
+          },
           allowClientObservabilityOptOut: false,
         },
       },
@@ -72,13 +76,34 @@ beforeEach(() => {
       },
     ],
   });
-  backend.get.mockImplementation((url) => {
+  listModels.mockImplementation(async (url) => {
+    switch (url) {
+      case modelsURL('team'):
+        return modelPage([
+          { id: 'team-sonnet', display_name: 'Team Sonnet' },
+          { id: 'team-haiku', display_name: 'Team Haiku' },
+        ]);
+      case modelsURL('sandbox'):
+        return modelPage([
+          { id: 'sandbox/review', display_name: 'Sandbox "Review" {env:LABEL} {file:label}' },
+          { id: 'sandbox/review-latest', display_name: 'sandbox/review-latest' },
+        ]);
+      case modelsURL('opt-out'):
+        return modelPage([{ id: 'team-sonnet', display_name: 'Team Sonnet' }]);
+      default:
+        throw new Error(`Unexpected model listing ${url}`);
+    }
+  });
+  backend.get.mockImplementation((url, params) => {
     switch (url) {
       case KEY_URL:
         return view();
       case CATALOGS_URL:
         return list();
       default:
+        if (url.endsWith('/v1/models')) {
+          return listModels(url, params);
+        }
         throw new Error(`Unexpected GET ${url}`);
     }
   });
@@ -96,6 +121,10 @@ beforeEach(() => {
 afterEach(() => {
   Reflect.deleteProperty(document, 'execCommand');
 });
+
+function modelPage(data: Array<{ id: string; display_name: string }>, hasMore = false) {
+  return { data, has_more: hasMore, last_id: data.at(-1)?.id ?? null };
+}
 
 async function selectCatalog(name = 'team') {
   const combobox = await screen.findByRole('combobox', { name: 'Catalog' });
@@ -186,6 +215,7 @@ describe('usage tracking', () => {
     await copy('key', ISSUED_TOKEN);
     expect(backend.post).toHaveBeenCalledTimes(1);
     expect(backend.delete).not.toHaveBeenCalled();
+    expect(listModels).not.toHaveBeenCalled();
   });
 
   test('copies the exact OpenCode provider and keeps its token export in both modes', async () => {
@@ -282,13 +312,13 @@ describe('usage tracking', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
 
     fireEvent.click(screen.getByRole('radio', { name: 'OpenCode' }));
-    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    expect(await screen.findByRole('radio', { name: 'Gateway records' })).toBeChecked();
     fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
     await selectCatalog('opt-out');
-    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    expect(await screen.findByRole('radio', { name: 'Gateway records' })).toBeChecked();
     fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
     await selectCatalog('sandbox');
-    expect(screen.getByText('This catalog requires Gateway recording.')).toBeInTheDocument();
+    expect(await screen.findByText('This catalog requires Gateway recording.')).toBeInTheDocument();
     expect(screen.queryByRole('radio', { name: 'agento11y CLI' })).not.toBeInTheDocument();
     expect(screen.queryByText('agento11y login')).not.toBeInTheDocument();
     expect(screen.getByText('Avoid recording usage twice')).toBeInTheDocument();
@@ -296,7 +326,7 @@ describe('usage tracking', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy OpenCode configuration' }));
     await waitFor(() => expect(clipboard.mock.lastCall?.[0]).toContain('"X-Grafana-Coding-Agent-Capture": "gateway"'));
     await selectCatalog();
-    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    expect(await screen.findByRole('radio', { name: 'Gateway records' })).toBeChecked();
     await copy('key', ISSUED_TOKEN);
     expect(backend.post).toHaveBeenCalledTimes(1);
   });
@@ -496,10 +526,12 @@ test('copies OpenCode configuration from the selected catalog while keeping one 
   expect(screen.getByRole('tab', { name: 'Environment variables' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('radio', { name: 'OpenCode' }));
   await selectCatalog('sandbox');
+  await screen.findByRole('button', { name: 'Copy OpenCode configuration' });
   await copy(
     'OpenCode configuration',
     expectedSettings(`https://grafana.example${CATALOGS_URL}/sandbox/v1`, {
       'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}' },
+      'sandbox/review-latest': { name: 'sandbox/review-latest' },
     })
       .replace('{env:LABEL}', '\\u007benv:LABEL}')
       .replace('{file:label}', '\\u007bfile:label}')
@@ -508,7 +540,7 @@ test('copies OpenCode configuration from the selected catalog while keeping one 
   expect(list).toHaveBeenCalledTimes(1);
   expect(backend.post).toHaveBeenCalledTimes(1);
   expect(backend.delete).not.toHaveBeenCalled();
-  expect(new Set(backend.get.mock.calls.map(([url]) => url))).toEqual(new Set([KEY_URL, CATALOGS_URL]));
+  expect(listModels.mock.calls.map(([url]) => url)).toEqual([modelsURL('team'), modelsURL('sandbox')]);
 });
 
 test('copies Pi configuration from the selected catalog with the same key as OpenCode', async () => {
@@ -548,17 +580,19 @@ test('copies Pi configuration from the selected catalog with the same key as Ope
     ])
   );
   await selectCatalog('sandbox');
+  await screen.findByRole('button', { name: 'Copy Pi configuration' });
   await copy(
     'Pi configuration',
     expected(`https://grafana.example${CATALOGS_URL}/sandbox/v1`, [
       { id: 'sandbox/review', name: 'Sandbox "Review" {env:LABEL} {file:label}' },
+      { id: 'sandbox/review-latest', name: 'sandbox/review-latest' },
     ])
   );
   await copy('Pi token export', tokenExport);
   expect(list).toHaveBeenCalledTimes(1);
   expect(backend.post).toHaveBeenCalledTimes(1);
   expect(backend.delete).not.toHaveBeenCalled();
-  expect(new Set(backend.get.mock.calls.map(([url]) => url))).toEqual(new Set([KEY_URL, CATALOGS_URL]));
+  expect(listModels.mock.calls.map(([url]) => url)).toEqual([modelsURL('team'), modelsURL('sandbox')]);
 });
 
 test('offers the Pi configuration with a pasted token when key issuance is unavailable', async () => {
@@ -570,25 +604,129 @@ test('offers the Pi configuration with a pasted token when key issuance is unava
   expect(screen.queryByRole('button', { name: 'Copy Pi configuration' })).not.toBeInTheDocument();
   fireEvent.change(await screen.findByLabelText('Service account token'), { target: { value: ' example-token ' } });
 
-  expect(screen.getByRole('button', { name: 'Copy Pi configuration' })).toBeEnabled();
+  expect(await screen.findByRole('button', { name: 'Copy Pi configuration' })).toBeEnabled();
   await copy('Pi token export', "export GRAFANA_AI_GATEWAY_TOKEN='example-token'");
   expect(backend.post).not.toHaveBeenCalled();
+});
+
+test('copies every page of a serve-all catalog to OpenCode and Pi', async () => {
+  const first = [
+    { id: 'demo/model-a', display_name: 'Model A' },
+    { id: 'demo/model-b', display_name: 'Model B' },
+  ];
+  const last = [{ id: 'demo/model-c', display_name: 'Model C' }];
+  let finishListing!: (page: ReturnType<typeof modelPage>) => void;
+  view.mockRejectedValue(UNSUPPORTED);
+  list.mockResolvedValue({ items: [{ metadata: { name: 'all' }, spec: { models: {} } }] });
+  listModels.mockResolvedValueOnce(modelPage(first, true)).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishListing = resolve;
+    })
+  );
+  render(<ConnectCodingAgent />);
+
+  fireEvent.click(screen.getByRole('radio', { name: 'OpenCode' }));
+  await selectCatalog('all');
+  fireEvent.change(await screen.findByLabelText('Service account token'), { target: { value: 'example-token' } });
+
+  const options = {
+    headers: { 'anthropic-version': '2023-06-01' },
+    showErrorAlert: false,
+    abortSignal: expect.any(AbortSignal),
+  };
+  await waitFor(() => expect(listModels).toHaveBeenCalledTimes(2));
+  expect(backend.get).toHaveBeenCalledWith(modelsURL('all'), { limit: 1000 }, undefined, options);
+  expect(backend.get).toHaveBeenLastCalledWith(
+    modelsURL('all'),
+    { limit: 1000, after_id: 'demo/model-b' },
+    undefined,
+    options
+  );
+  expect(screen.getByText('Loading catalog models…')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Copy OpenCode configuration' })).not.toBeInTheDocument();
+  expect(screen.queryByText('/models')).not.toBeInTheDocument();
+  finishListing(modelPage(last));
+
+  const models = [...first, ...last].map(({ id, display_name }) => ({ id, name: display_name }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Copy OpenCode configuration' }));
+  await waitFor(() => expect(clipboard).toHaveBeenCalledTimes(1));
+  expect(Object.entries(JSON.parse(clipboard.mock.lastCall![0]).providers['grafana-ai-gateway'].models)).toEqual(
+    models.map(({ id, name }) => [id, { name }])
+  );
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Pi' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Copy Pi configuration' }));
+  await waitFor(() => expect(clipboard).toHaveBeenCalledTimes(2));
+  expect(JSON.parse(clipboard.mock.lastCall![0]).providers['grafana-ai-gateway'].models).toEqual(models);
+  expect(listModels).toHaveBeenCalledTimes(2);
+});
+
+test('ignores a listing that finishes after the user changes catalogs', async () => {
+  let finishListing!: (page: ReturnType<typeof modelPage>) => void;
+  view.mockRejectedValue(UNSUPPORTED);
+  listModels.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishListing = resolve;
+    })
+  );
+  render(<ConnectCodingAgent />);
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Pi' }));
+  await selectCatalog();
+  fireEvent.change(await screen.findByLabelText('Service account token'), { target: { value: 'example-token' } });
+  expect(screen.getByText('Loading catalog models…')).toBeInTheDocument();
+
+  await selectCatalog('sandbox');
+  await screen.findByRole('button', { name: 'Copy Pi configuration' });
+  await act(async () => finishListing(modelPage([{ id: 'stale', display_name: 'Stale model' }], true)));
+
+  expect(listModels.mock.calls.map(([url]) => url)).toEqual([modelsURL('team'), modelsURL('sandbox')]);
+  expect(screen.getByText(/sandbox\/review/)).toBeInTheDocument();
+  expect(screen.queryByText(/Stale model/)).not.toBeInTheDocument();
+});
+
+test('retries from the first page when a later model listing request fails', async () => {
+  view.mockRejectedValue(UNSUPPORTED);
+  listModels
+    .mockResolvedValueOnce(modelPage([{ id: 'partial', display_name: 'Partial model' }], true))
+    .mockRejectedValueOnce({ status: 500 });
+  render(<ConnectCodingAgent />);
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Pi' }));
+  await selectCatalog();
+  fireEvent.change(await screen.findByLabelText('Service account token'), { target: { value: 'example-token' } });
+
+  expect(await screen.findByText('Could not load catalog models')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Copy Pi configuration' })).not.toBeInTheDocument();
+  expect(screen.queryByText('/model')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Copy Pi configuration' }));
+  await waitFor(() => expect(clipboard).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(clipboard.mock.lastCall![0]).providers['grafana-ai-gateway'].models).toEqual([
+    { id: 'team-sonnet', name: 'Team Sonnet' },
+    { id: 'team-haiku', name: 'Team Haiku' },
+  ]);
+  expect(listModels.mock.calls).toEqual([
+    [modelsURL('team'), { limit: 1000 }],
+    [modelsURL('team'), { limit: 1000, after_id: 'partial' }],
+    [modelsURL('team'), { limit: 1000 }],
+  ]);
 });
 
 test.each([
   ['OpenCode', 'add-a-served-model-id-manually'],
   ['Pi', 'add-a-served-model-id-manually-in-pi'],
-])('links to manual %s setup when the catalog has no configured models', async (agent, anchor) => {
+])('links to manual %s setup when the catalog listing is empty', async (agent, anchor) => {
   setAgentObservabilityEnabled(true);
   view.mockRejectedValue(UNSUPPORTED);
-  list.mockResolvedValue({ items: [{ metadata: { name: 'team' }, spec: { models: {} } }] });
+  listModels.mockResolvedValue(modelPage([]));
   render(<ConnectCodingAgent />);
 
   fireEvent.click(screen.getByRole('radio', { name: agent }));
   await selectCatalog();
   fireEvent.change(await screen.findByLabelText('Service account token'), { target: { value: 'example-token' } });
 
-  expect(screen.getByText(/This catalog has no configured model to copy/)).toBeInTheDocument();
+  expect(await screen.findByText(/This catalog has no configured model to copy/)).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Usage tracking' })).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'add a served model ID manually' })).toHaveAttribute(
     'href',

@@ -41,20 +41,21 @@ type ToolOption interface {
 }
 
 type baseConfig struct {
-	messages           []UIMessage
-	modelMessages      []provider.Message
-	system             []SystemModelMessage
-	tools              ToolSet
-	toolRoutes         ToolRoutes
-	toolChoice         *provider.ToolChoice
-	activeTools        []string
-	activeToolsSet     bool
-	toolOrder          []string
-	repairToolCall     ToolCallRepairFunc
-	refineToolInput    map[string]RefineToolInputFunc
-	stopWhen           []StopCondition
-	toolApproval       toolApprovalConfig
-	toolApprovalSecret []byte
+	messages              []UIMessage
+	modelMessages         []provider.Message
+	system                []SystemModelMessage
+	allowSystemInMessages *bool
+	tools                 ToolSet
+	toolRoutes            ToolRoutes
+	toolChoice            *provider.ToolChoice
+	activeTools           []string
+	activeToolsSet        bool
+	toolOrder             []string
+	repairToolCall        ToolCallRepairFunc
+	refineToolInput       map[string]RefineToolInputFunc
+	stopWhen              []StopCondition
+	toolApproval          toolApprovalConfig
+	toolApprovalSecret    []byte
 
 	toolCallConcurrency *int
 
@@ -183,6 +184,13 @@ func WithMessages(msgs ...UIMessage) Option {
 // WithModelMessages sets provider messages directly, bypassing UI message conversion.
 func WithModelMessages(msgs ...provider.Message) Option {
 	return sharedOption{fn: func(c *baseConfig) { c.modelMessages = msgs }}
+}
+
+// WithAllowSystemInMessages allows system-role messages in conversation history
+// and explicit PrepareStep message overrides. The default is false; dedicated
+// system and instruction options do not require this opt-in.
+func WithAllowSystemInMessages(allow bool) Option {
+	return sharedOption{fn: func(c *baseConfig) { c.allowSystemInMessages = &allow }}
 }
 
 // WithSystem sets a simple text system prompt.

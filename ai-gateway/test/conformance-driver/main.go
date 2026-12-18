@@ -187,8 +187,13 @@ func runMessages() error {
 
 func main() {
 	start := run
-	if len(os.Args) == 2 && os.Args[1] == "messages" {
-		start = runMessages
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "messages":
+			start = runMessages
+		case "responses":
+			start = runResponses
+		}
 	}
 	if err := start(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

@@ -285,8 +285,9 @@ type PrepareStepState struct {
 	Steps      []StepResult
 	StepNumber int
 	Model      provider.LanguageModel
-	// Messages contains the provider messages for the current step. PrepareStep
-	// message overrides carry forward to later steps.
+	// Messages is a shallow copy of the current provider message slice.
+	// To change message entries, return a Messages override. Overrides carry
+	// forward to later steps.
 	Messages []provider.Message
 	// InitialMessages contains the original input messages before configured
 	// system messages and approval-generated tool results are added.
@@ -309,7 +310,8 @@ type PrepareStepResult struct {
 	ActiveTools []string
 	// ToolOrder overrides the call order for this step. A non-nil empty list
 	// uses alphabetical order.
-	ToolOrder        []string
+	ToolOrder []string
+	// Messages, when non-nil, replaces the whole step prompt, including System.
 	Messages         []provider.Message
 	ProviderOptions  provider.ProviderOptions
 	Context          any

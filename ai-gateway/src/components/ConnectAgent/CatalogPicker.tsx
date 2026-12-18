@@ -8,7 +8,6 @@ import { NoCatalogAccess } from '../NoCatalogAccess/NoCatalogAccess';
 
 export interface CatalogSelection {
   name: string;
-  models: Array<{ id: string; name: string }>;
   allowsClientObservabilityOptOut: boolean;
 }
 
@@ -42,7 +41,6 @@ export function CatalogPicker({ canRead, canCreate, selected, onChange }: Props)
             catalogs: catalogs.map(({ metadata, spec }) => ({
               name: metadata.name,
               allowsClientObservabilityOptOut: allowsClientObservabilityOptOut(spec),
-              models: Object.entries(spec.models).map(([id, model]) => ({ id, name: model.name })),
             })),
           });
         }
