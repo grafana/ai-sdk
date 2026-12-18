@@ -43,7 +43,10 @@ union. The same behavior applies to direct API and Vertex calls.
 Native call results retain outbound JSON and response headers for diagnostics.
 These can contain sensitive prompt or backend data; do not automatically log or
 forward them. Raw streaming events are opt-in and remain separate from normalized
-content and frontend UI streams.
+content and frontend UI streams. Direct and Vertex streams use standard SSE
+framing. If you previously registered an Anthropic SDK `ssestream` decoder,
+change the endpoint to return standard SSE or adapt the body in your configured
+HTTP transport instead.
 
 ## Use Vertex AI
 
