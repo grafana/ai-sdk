@@ -313,13 +313,15 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run test-providerwire-v4
 
-      - name: Fetch upstream provider fixture release tags
+      - name: Fetch upstream provider fixtures and catalog source
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         working-directory: test/conformance/tools
         run: |
           refs=$(node --input-type=module -e '
             import { providerFixtureReleases } from "./coverage-inventory.mts";
+            import { catalogBaseline } from "./model-capabilities-export.mts";
             for (const { ref } of providerFixtureReleases("..")) console.log(`${ref}:${ref}`);
+            console.log(catalogBaseline().commit);
           ')
           mapfile -t refspecs <<< "$refs"
           git init "$RUNNER_TEMP/vercel-ai"
@@ -334,6 +336,12 @@ jobs:
       - name: Check provider API shape parity
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run parity-provider-shape
+
+      - name: Check public model capability catalog parity
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        env:
+          AI_SDK_UPSTREAM_ROOT: ${{ runner.temp }}/vercel-ai
+        run: mise run parity-model-capabilities
 
   integration-test:
     needs: changes

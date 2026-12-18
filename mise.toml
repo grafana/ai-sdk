@@ -435,6 +435,20 @@ mise deps install --only test
 cd test && pnpm --filter @ai-sdk/conformance-tools provider-shape
 """
 
+[tasks.parity-model-capabilities]
+description = "Check Anthropic and OpenAI public capability catalogs against the registered pin"
+run = """
+mise deps install --only test
+cd test/conformance/tools && node model-capabilities.mts --check
+"""
+
+[tasks.generate-model-capabilities]
+description = "Regenerate Anthropic and OpenAI model capability tables"
+run = """
+mise deps install --only test
+cd test/conformance/tools && node model-capabilities.mts --write
+"""
+
 [tasks.test-conformance]
 description = "Run conformance tests"
 run = """
@@ -490,6 +504,7 @@ run = """
 mise run validate-parity-baseline
 mise run parity-coverage
 mise run parity-provider-shape
+mise run parity-model-capabilities
 mise run test-providerwire-v4
 mise run test-conformance
 """
