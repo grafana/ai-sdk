@@ -177,6 +177,13 @@ func (p *streamTransforms) record(part TextStreamPart) {
 	case nil:
 		p.fail(errors.New("aisdk: stream transform emitted a nil part"))
 		return
+	case *StreamStartStep:
+		if event == nil {
+			p.record(nil)
+		} else {
+			p.record(*event)
+		}
+		return
 	case StreamStartStep:
 		event.Request = p.include.filterStepRequest(event.Request)
 		part = event

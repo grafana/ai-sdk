@@ -29,7 +29,7 @@ func TestStreamText_TransformStepRequestRetention(t *testing.T) {
 		{name: "body and messages", include: &Include{RequestBody: true, RequestMessages: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, mode := range []string{"forward", "replace"} {
+			for _, mode := range []string{"forward", "replace", "replace with pointer"} {
 				t.Run(mode, func(t *testing.T) {
 					var providerPrompt []provider.Message
 					captured := make(chan struct{})
@@ -57,18 +57,29 @@ func TestStreamText_TransformStepRequestRetention(t *testing.T) {
 						return &provider.StreamResult{Stream: parts, Request: request}, nil
 					}}
 					var seen, callback *RequestMetadata
+					var observed []TextStreamPart
 					opts := []StreamOption{
 						WithModelMessages(provider.UserText("original")),
 						WithPrepareStep(func(PrepareStepState) (*PrepareStepResult, error) { return &PrepareStepResult{Messages: prepared}, nil }),
 						OnStepFinish(func(state OnStepFinishState) { callback = state.Request.forStepStart() }),
+						OnChunk(func(state OnChunkState) {
+							switch state.Chunk.(type) {
+							case StreamStartStep, *StreamStartStep:
+								observed = append(observed, state.Chunk)
+							}
+						}),
 						WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
 							return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
 								if start, ok := part.(StreamStartStep); ok {
 									seen = start.Request
 									close(captured)
-									if mode == "replace" {
+									switch mode {
+									case "replace":
 										start.Request = &replacement
 										part = start
+									case "replace with pointer":
+										start.Request = &replacement
+										part = &start
 									}
 								}
 								emit(part)
@@ -81,13 +92,6 @@ func TestStreamText_TransformStepRequestRetention(t *testing.T) {
 					}
 					result := StreamText(t.Context(), model, opts...)
 					parts := collectLifecycleParts(result)
-					require.NoError(t, result.Err())
-					require.Len(t, result.Steps(), 1)
-					assert.Equal(t, prepared, providerPrompt)
-					require.GreaterOrEqual(t, len(parts), 3)
-					start, ok := parts[1].(StreamStartStep)
-					require.True(t, ok)
-					assert.IsType(t, StreamPing{}, parts[2])
 					var originalRequest, transformedRequest RequestMetadata
 					if tc.include != nil && tc.include.RequestBody {
 						if !tc.lateBody {
@@ -102,8 +106,15 @@ func TestStreamText_TransformStepRequestRetention(t *testing.T) {
 					if mode == "forward" {
 						transformedRequest = originalRequest
 					}
+					wantStart := StreamStartStep{Request: transformedRequest.forStepStart()}
 					assert.Equal(t, originalRequest.forStepStart(), seen)
-					assert.Equal(t, transformedRequest.forStepStart(), start.Request)
+					assert.Equal(t, []TextStreamPart{wantStart}, observed)
+					require.GreaterOrEqual(t, len(parts), 3)
+					assert.Equal(t, wantStart, parts[1])
+					assert.IsType(t, StreamPing{}, parts[2])
+					require.NoError(t, result.Err())
+					require.Len(t, result.Steps(), 1)
+					assert.Equal(t, prepared, providerPrompt)
 					assert.Equal(t, transformedRequest.forStepStart(), callback)
 					assert.Equal(t, transformedRequest, result.Steps()[0].Request)
 				})
