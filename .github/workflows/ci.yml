@@ -623,6 +623,8 @@ jobs:
           ${{ github.event_name == 'push' &&
               github.ref == 'refs/heads/main' &&
               github.repository == 'grafana/ai-sdk' }}
+        env:
+          AI_GATEWAY_CI_BUILD_DIR: ${{ needs.gateway-build.outputs.command-ready == 'true' && format('{0}/gateway-ci', runner.temp) || '' }}
         run: mise run test-ai-gateway-command
 
       - name: Archive candidate plugin package
@@ -642,6 +644,7 @@ jobs:
           name: gateway-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/plugin-candidate.tar
           if-no-files-found: error
+          overwrite: ${{ github.run_attempt != '1' }}
           retention-days: 1
 
   plugin-validation:
@@ -685,6 +688,7 @@ jobs:
           name: grafana-aigateway-app-${{ github.sha }}
           path: ai-gateway/dist
           if-no-files-found: error
+          overwrite: ${{ github.run_attempt != '1' }}
 
   direct-conformance-test:
     needs: changes

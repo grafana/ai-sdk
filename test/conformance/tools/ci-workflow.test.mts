@@ -128,6 +128,8 @@ describe("candidate-source workflow gates", () => {
     assert.ok(keep);
     assert.equal(normalize(command.if), pushGuard);
     assert.equal(normalize(command.if), normalize(keep.if));
+    assert.equal(command.env?.AI_GATEWAY_CI_BUILD_DIR,
+      "${{ needs.gateway-build.outputs.command-ready == 'true' && format('{0}/gateway-ci', runner.temp) || '' }}");
     assert.notEqual(command["continue-on-error"], true);
     assert.ok(plugin.indexOf(command) < plugin.indexOf(keep));
   });
@@ -181,7 +183,7 @@ describe("candidate-source workflow gates", () => {
     assert.equal(normalize(keep.if), pushGuard);
     assert.deepEqual(keep.with, {
       name: "gateway-candidate-${{ github.sha }}", path: "${{ runner.temp }}/plugin-candidate.tar",
-      "if-no-files-found": "error", "retention-days": 1,
+      "if-no-files-found": "error", overwrite: "${{ github.run_attempt != '1' }}", "retention-days": 1,
     });
     const archive = jobSteps.at(-2)!;
     assert.equal(normalize(archive.if), pushGuard);
@@ -235,6 +237,7 @@ describe("candidate-source workflow gates", () => {
       name: "grafana-aigateway-app-${{ github.sha }}",
       path: "ai-gateway/dist",
       "if-no-files-found": "error",
+      overwrite: "${{ github.run_attempt != '1' }}",
     });
     const validatedUploads = Object.entries(jobs).flatMap(([job, value]) => (value.steps ?? [])
       .filter((step) => step.uses?.startsWith("actions/upload-artifact@") && step.with?.name === keep!.with!.name)

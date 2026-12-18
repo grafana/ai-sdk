@@ -337,6 +337,8 @@ The merge rediscovers the inventory. It requires each shard's report and any
 assigned Responses proof, rejects missing or duplicate rows, and fails if a row
 did not pass with an actual client invocation. CI reports must be from the same
 run attempt. Rerun all jobs if a partial rerun cannot supply current reports.
+The compatibility preview still takes one full-lane or standalone matrix report;
+generate that report locally rather than supplying a CI shard report.
 
 Weights are per-row median milliseconds, initially seeded from ordinary Linux
 main runs `50313287460`, `50313448416`, `50315516712`, `50317555486`, and
