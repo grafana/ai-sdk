@@ -108,7 +108,7 @@ func applyProviderOptions(body *responses.ResponseNewParams, popts OpenAIRespons
 		body.SafetyIdentifier = param.NewOpt(popts.SafetyIdentifier)
 	}
 	if popts.PromptCacheRetention != "" {
-		if caps.supportsConfigurationUpdate {
+		if !caps.supportsPromptCacheRetention {
 			warnings = append(warnings, provider.Warning{
 				Type: provider.WarnUnsupported, Feature: "promptCacheRetention",
 				Details: "promptCacheRetention is not supported by GPT-6 and later models; use promptCacheOptions instead",
