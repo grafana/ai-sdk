@@ -8,6 +8,7 @@ import { discoverMatrix, type Execution, type Row } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
 import { anthropicMessages, officialProfileRoot, openAIChat } from "./official-profile.mts";
 import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
+import { responsesAPI, responsesGoModule, responsesRows } from "./gateway-responses-inbound.mts";
 import { checkResults, rowResult, scope, selectRows, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
 const tools = import.meta.dirname;
@@ -68,7 +69,15 @@ export function discoverGatewayInventory(root: string, gateway: string, deps: Re
     const identity = wireIdentity(row, wireVersion, deps["@ai-sdk/gateway"]);
     return { ...identity, wire: { ...row, identity } };
   });
-  const inbound = includesLane("inbound") ? inboundInventory(officialProfileRoot(root), inboundPins(readFileSync(join(gateway, "go.mod"), "utf8"), deps)) : [];
+  const responsesSelected = filter.id?.split("/")[2] === responsesAPI ||
+    (filter.lane === "inbound" && filter.nativeBackend === responsesAPI);
+  const inbound = (() => {
+    if (!includesLane("inbound")) return [];
+    const goMod = readFileSync(join(gateway, "go.mod"), "utf8");
+    return responsesSelected
+      ? responsesRows(root, { "openai-go": pinnedModule(goMod, responsesGoModule), "openai-node": deps.openai })
+      : inboundInventory(officialProfileRoot(root), inboundPins(goMod, deps));
+  })();
   const rows = selectRows<WirePlan | InboundRow>([...wirePlans, ...inbound], filter);
   return {
     rows,
@@ -119,7 +128,7 @@ async function main() {
   const report = {
     scope: scope(filter), filter,
     profiles: [...new Set(rows.filter(row => row.lane === "inbound").map(row =>
-      row.inboundAPI === anthropicMessages.name ? anthropicMessages.name : openAIChat.name))],
+      row.inboundAPI === responsesAPI ? responsesAPI : row.inboundAPI === anthropicMessages.name ? anthropicMessages.name : openAIChat.name))],
     candidate: { revision: "unknown", checkoutStatus: "unknown" }, baseline,
     laneEvidence: {} as Record<string, unknown>, expectedRows: rows.map(row => row.id),
     rows: [] as Result[], errors: [] as string[],

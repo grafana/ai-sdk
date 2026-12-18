@@ -1447,6 +1447,26 @@ Reports SHALL identify the actual Grafana image digest and Linux platform, corre
 - **THEN** the harness identifies and validates the packaged Linux backend for the selected image architecture
 - **AND** it fails before client invocation if the corresponding backend is missing or mismatched
 
+### Requirement: Gateway row phase timing
+
+Packaged ProviderWire and recorded inbound conformance SHALL record phase durations as additive monotonic milliseconds in their existing row evidence. Timing SHALL NOT affect invocation, outcomes, comparisons, teardown, report summaries, or public evidence.
+
+#### Scenario: Packaged replay row
+- **WHEN** a packaged row reaches replay activation, SDK child execution, replay deactivation, comparison, or Docker log collection
+- **THEN** its evidence records each observed duration separately
+- **AND** SDK child duration covers observed process spawn through command settlement, not SDK CPU time
+
+#### Scenario: Recorded inbound row
+- **WHEN** an inbound row closes a ready host, tears down replay, or compares evidence
+- **THEN** its evidence records each of these operations that ran separately
+- **AND** cleanup internal to a failed host startup is not reported as a separate teardown
+- **AND** if any SDK children spawned, their elapsed times are summed within the existing client workflow duration, not added to it
+
+#### Scenario: Partial execution
+- **WHEN** a row fails or is canceled
+- **THEN** the existing row evidence retains the phase durations added by this requirement for operations that ran and settled, including failed operations
+- **AND** a skipped phase or child that never spawned has no duration, rather than an inferred zero
+
 ### Requirement: Offline Gateway compatibility evidence preview
 
 The repository SHALL provide an opt-in preview that projects one existing recorded inbound or standalone ProviderWire conformance report to versioned JSON and Markdown. The preview SHALL identify its scope and describe execution evidence, not product support.
@@ -1479,22 +1499,23 @@ The repository SHALL provide an opt-in preview that projects one existing record
 - **AND** a local row evidence link is emitted only for a matching safe sibling artifact
 - **AND** previewing the report does not contact CI or change any existing gate or publication behavior
 
-### Requirement: Gateway row phase timing
+### Requirement: Opt-in recorded Responses replay
 
-Packaged ProviderWire and recorded inbound conformance SHALL record phase durations as additive monotonic milliseconds in their existing row evidence. Timing SHALL NOT affect invocation, outcomes, comparisons, teardown, report summaries, or public evidence.
+The conformance runner SHALL support explicitly selected current official Go and Node SDK replay of genuine native Responses events through the authenticated public Gateway route. It SHALL report independently observed direct and mounted SDK evidence and native requests without modifying existing recordings or changing the default ProviderWire and inbound inventories.
 
-#### Scenario: Packaged replay row
-- **WHEN** a packaged row reaches replay activation, SDK child execution, replay deactivation, comparison, or Docker log collection
-- **THEN** its evidence records each observed duration separately
-- **AND** SDK child duration covers observed process spawn through command settlement, not SDK CPU time
+#### Scenario: Observe a supported mounted stream
 
-#### Scenario: Recorded inbound row
-- **WHEN** an inbound row closes a ready host, tears down replay, or compares evidence
-- **THEN** its evidence records each of these operations that ran separately
-- **AND** cleanup internal to a failed host startup is not reported as a separate teardown
-- **AND** if any SDK children spawned, their elapsed times are summed within the existing client workflow duration, not added to it
+- **WHEN** a recorded text, stateless tool continuation, or structured output row is selected
+- **THEN** the runner SHALL check native method, path, request body, and credential separation
+- **AND** it SHALL independently check SDK-observed interim deltas, ordered item/content lifecycle, identity correlation, terminal status, and usage
+- **AND** a tool continuation SHALL use the preceding SDK-observed call and verify the corresponding native tool result
 
-#### Scenario: Partial execution
-- **WHEN** a row fails or is canceled
-- **THEN** the existing row evidence retains the phase durations added by this requirement for operations that ran and settled, including failed operations
-- **AND** a skipped phase or child that never spawned has no duration, rather than an inferred zero
+#### Scenario: Reject before native execution
+
+- **WHEN** the runner probes the public route without valid authentication or with a non-POST method
+- **THEN** it SHALL confirm the refusal and no native request
+
+#### Scenario: Selected evidence cannot be skipped
+
+- **WHEN** a selected row cannot run, consume the expected native inputs, or match the contract
+- **THEN** it SHALL NOT count as passed

@@ -10,6 +10,8 @@ import { chatAlias, chatAPI, chatDrivers, checkBackendBearer, checkChatExchanges
   loadChatCase, loadChatExpectation, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
 import type { Config, TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
+import { attemptResponses, responsesAPI, responsesGoModule } from "./gateway-responses-inbound.mts";
+import { prepareResponsesReplayTLS } from "./gateway-responses-tls.mts";
 import { command } from "./gateway-runtime.mts";
 import { addRowErrors, invokeClient, measurePhase, runMatrix, type Execution, type RowTimings } from "./gateway-matrix.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
@@ -26,6 +28,15 @@ export interface InboundRow extends Identity {
   driver: Driver;
   tc: TestCase;
   referenceVersion: string;
+}
+
+export const inboundGoPrerequisiteTimeoutMs = 180_000;
+
+export function buildInboundGoDriver(gateway: string, file: string, signal: AbortSignal, responses = false) {
+  const tags = responses ? [] : ["-tags=conformance_legacy"];
+  return command("go", ["build", "-mod=readonly", ...tags, "-o", file, "./test/conformance-driver"], {
+    cwd: gateway, signal, timeout: inboundGoPrerequisiteTimeoutMs,
+  });
 }
 
 export async function captureInboundDriver(
@@ -143,26 +154,40 @@ export async function runInbound(
   const metadata: Record<string, unknown> = { host: "platform-test-host", image: null, buildMode: "race plugin/host; GOWORK=off" };
   const errors: string[] = [];
   let unavailable: string | undefined;
+  let responsesTLS: Awaited<ReturnType<typeof prepareResponsesReplayTLS>> | undefined;
   let results: (InboundRow & Execution<Stage>)[] = [];
   let stage = "setup";
   try {
     for (const row of rows) {
       if (row.inboundAPI === messagesAPI) verifyMessagesReferenceVersion(row.referenceVersion);
-      else verifyChatReferenceVersion(row.referenceVersion);
+      else if (row.inboundAPI !== responsesAPI || row.driver === "openai-node") verifyChatReferenceVersion(row.referenceVersion);
+    }
+    const hasResponses = rows.some(row => row.inboundAPI === responsesAPI);
+    if (hasResponses) {
+      responsesTLS = await prepareResponsesReplayTLS(binaries, signal);
+      metadata.buildMode = "race plugin/host; gatewaytest trust for loopback Responses replay; GOWORK=off";
     }
     const started = performance.now();
-    await command("bash", ["scripts/build-command-contract.sh", binaries], { cwd: gateway, signal, timeout: 300_000 });
+    await command("bash", ["scripts/build-command-contract.sh", binaries, ...(hasResponses ? ["--replay-tls"] : [])], { cwd: gateway, signal, timeout: 300_000 });
     metadata.pluginHostBuildMs = performance.now() - started;
     const needsGo = rows.some(row => row.driver.endsWith("-go"));
+    const responsesGo = rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go");
     if (needsGo) {
       const driverStarted = performance.now();
-      await command("go", ["build", "-mod=readonly", "-o", driverFile, "./test/conformance-driver"], { cwd: gateway, signal, timeout: 180_000 });
+      await buildInboundGoDriver(gateway, driverFile, signal, !!responsesGo);
       metadata.goDriverBuildMs = performance.now() - driverStarted;
     }
     const buildInfo = async (name: string) => buildModuleEvidence(await command("go", ["version", "-m", join(binaries, name)], { signal }));
     metadata.pluginBuildInfo = await buildInfo("gateway");
     metadata.hostBuildInfo = await buildInfo("plugin-host");
-    if (needsGo) metadata.goDriverBuildInfo = await buildInfo("sdk-driver");
+    if (needsGo) {
+      const goDriver = await buildInfo("sdk-driver");
+      const responsesDep = goDriver.find(line => line.startsWith(`\tdep\t${responsesGoModule}\t`));
+      if (responsesGo) {
+        assert.ok(responsesDep?.startsWith(`\tdep\t${responsesGoModule}\t${responsesGo.clientVersion}\t`), "built Responses driver does not use the pinned OpenAI Go SDK");
+      } else assert.equal(responsesDep, undefined, "built Chat and Messages driver unexpectedly includes the Responses SDK");
+      metadata.goDriverBuildInfo = goDriver;
+    }
     save("inbound-build.json", metadata);
   } catch (error) {
     unavailable = String(error);
@@ -187,6 +212,10 @@ export async function runInbound(
     const { tc, driver, id } = row;
     const artifact = `inbound-${index}.json`;
     execution.artifact = artifact;
+    if (row.inboundAPI === responsesAPI && (row.driver === "openai-go" || row.driver === "openai-node")) {
+      assert.ok(responsesTLS);
+      return attemptResponses({ ...row, driver: row.driver }, execution, artifact, { binaries, gateway, tools, signal, driverFile, protect, save, tls: responsesTLS });
+    }
     let replay: Awaited<ReturnType<typeof startReplayServer>> | undefined;
     let session: ReplaySession | undefined;
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
