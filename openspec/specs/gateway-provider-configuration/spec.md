@@ -25,12 +25,21 @@ Startup provider-instance and candidate-policy configuration, secret resolution,
 - **THEN** BYOK admission SHALL be decided without that policy, under the BYOK rules of gateway-anthropic-skills
 
 ### Requirement: OpenAI Responses provider configuration
-The Gateway command model configuration SHALL accept `providers.<name>` instances with `type: openai`. Each instance SHALL require a non-empty `apiKeyEnv` and SHALL accept an optional `baseURL`. When `baseURL` is empty, OpenAI Responses models SHALL use `https://api.openai.com/v1`. A non-empty `baseURL` SHALL pass the same credential-free endpoint validation as other provider endpoints, including HTTPS in production deployment mode.
+The Gateway command model configuration SHALL accept `providers.<name>` instances with `type: openai`. Each instance SHALL require a non-empty `apiKeyEnv` and SHALL accept an optional `baseURL`. When `baseURL` is empty, OpenAI Responses models SHALL use `https://api.openai.com/v1`. A non-empty `baseURL` SHALL pass the existing credential-free endpoint validation and use HTTPS in every deployment mode.
 
 #### Scenario: OpenAI provider without a base URL
 - **WHEN** a `type: openai` provider sets `apiKeyEnv` but no `baseURL`
 - **THEN** configuration SHALL load
 - **AND** its models SHALL send requests to `https://api.openai.com/v1/responses`
+
+#### Scenario: Plaintext native OpenAI operator endpoint
+- **WHEN** an operator-catalog `type: openai` provider sets an `http://` base URL, including a loopback URL or an entry in `custom_endpoints`
+- **THEN** the Gateway SHALL fail startup before readiness or provider I/O
+- **AND** the error SHALL identify `providers.<name>.baseURL` and the HTTPS requirement without echoing the URL or credentials
+
+#### Scenario: Custom HTTPS native OpenAI operator endpoint
+- **WHEN** an operator-catalog `type: openai` provider sets a valid HTTPS base URL not in `custom_endpoints`
+- **THEN** startup SHALL accept the endpoint and runtime SHALL use the shared model client to reach it without consulting the list
 
 ### Requirement: Strict OpenAI startup configuration failures
 Configuration SHALL remain strict YAML, and every failure SHALL occur during startup before readiness. Operator model IDs and aliases SHALL follow the shared public-ID grammar, including `@` and `+` after the first character and the 320-byte bound.
@@ -234,21 +243,26 @@ Returned native modelId SHALL NOT be replaced with canonical route identity. Sec
 - **THEN** output SHALL retain native modelId rather than canonical replacement while secrets and another tenant state remain protected
 
 ### Requirement: OpenAI Responses shared bounded transport
-OpenAI Responses models SHALL use the shared model HTTP client and inherit its redirect rejection, fixed 10-second response-header timeout and fixed 16 MiB decompressed byte bound per non-stream response under gateway-resource-policy, and leave streams to the execution time bounds. No provider-specific transport setting SHALL exist.
+OpenAI Responses models SHALL use the shared model HTTP client and inherit its redirect rejection, streaming-only response-header timeout and non-streamed response size limit under gateway-resource-policy. No provider-specific transport setting SHALL exist. Gateway SHALL NOT bypass authenticated HTTPS enforcement or certificate verification, including for loopback.
 
 #### Scenario: OpenAI Responses shared bounded transport
-- **WHEN** an OpenAI backend redirects, stalls its response headers, exceeds the byte bound in a unary response, or streams more than 16 MiB
+- **WHEN** an OpenAI backend redirects, stalls its response headers during streaming setup, exceeds the byte bound in a unary response, or streams more than 16 MiB
 - **THEN** the shared client SHALL enforce the same bounds as for every other provider type, and only the long stream SHALL succeed
 
+#### Scenario: Native OpenAI endpoint has an untrusted certificate
+- **WHEN** the shared client connects to a native OpenAI HTTPS endpoint with an untrusted certificate
+- **THEN** the TLS connection SHALL fail without delivering the authenticated HTTP request
+- **AND** the failure SHALL use existing safe provider error handling without disclosing credentials
+
 ### Requirement: Compatible shared bounded transport
-The compatible model HTTP client SHALL be the shared model HTTP client used for every provider type, so compatible backends inherit redirect rejection, the fixed 10-second response-header timeout and the fixed 16 MiB decompressed byte bound per non-stream response, and leave streams to the execution time bounds. No provider-specific transport setting SHALL be added.
+The compatible model HTTP client SHALL be the shared model HTTP client used for every provider type, so compatible backends inherit redirect rejection, streaming-only response-header timeout and non-streamed response size limit under gateway-resource-policy. No provider-specific transport setting SHALL be added.
 
 #### Scenario: Compatible shared bounded transport
-- **WHEN** a compatible backend redirects, exceeds the byte bound in a unary response, stalls response headers, or streams more than 16 MiB
+- **WHEN** a compatible backend redirects, exceeds the byte bound in a unary response, stalls response headers during streaming setup, or streams more than 16 MiB
 - **THEN** the shared client SHALL enforce the same bounds without provider-specific settings, and only the long stream SHALL succeed
 
 ### Requirement: Stack catalog provider keys
-A stack catalog MAY supply provider keys as decrypted secure values keyed by provider name. Each key SHALL be used only for that catalog's candidates in the request that supplied it, with the provider's listed `baseURL` when set, otherwise its type's native endpoint, through the shared model HTTP client. Operator providers, their keys and endpoints, BYOK accounts and ambient SDK credentials SHALL NOT affect a stack-catalog call, and stack-catalog keys SHALL NOT affect other calls.
+Stack catalogs SHALL use each decrypted secure value, keyed by provider name, only for that catalog's candidates in the request that supplied it. Candidates SHALL use the shared model HTTP client and their type's native endpoint or a listed `baseURL` where supported. Operator providers, keys and endpoints, BYOK accounts and ambient SDK credentials SHALL NOT affect a stack-catalog call, and stack-catalog credentials SHALL NOT affect other calls.
 
 #### Scenario: Stack catalog and operator catalog share a provider name
 - **WHEN** the operator catalog's `anthropic` provider has a custom endpoint and key, and a stack catalog's `anthropic` provider has its own key
@@ -266,6 +280,10 @@ A stack catalog MAY supply provider keys as decrypted secure values keyed by pro
 - **WHEN** a stack catalog's `openai-compatible` provider sets a listed `baseURL: https://llm.example.com/v1`
 - **THEN** its key SHALL be sent only to that endpoint, through the shared model client
 
+#### Scenario: Saved Bedrock provider sends only its stored signing credentials
+- **WHEN** a listed saved target is invoked with a complete bundle, with or without a session token, and conflicting ambient AWS region, keys and Bedrock bearer token are available
+- **THEN** the outbound Converse request SHALL use only the stored bundle, include a session token only if stored in that bundle, use the configured source region and `bedrock` signing scope, and encode the exact target as one path segment at the native regional Runtime endpoint
+
 ### Requirement: Serving without an operator catalog
 Without an operator catalog, configured callers SHALL get a discovery document with no models, and every model ID SHALL fail as model not found with zero provider requests. BYOK SHALL behave as with an operator catalog.
 
@@ -280,3 +298,296 @@ Without an operator catalog, configured callers SHALL get a discovery document w
 #### Scenario: BYOK without an operator catalog
 - **WHEN** a BYOK caller sends valid accounts in `cloud` mode on a Gateway started without `model_catalog`
 - **THEN** the call SHALL succeed as it would with an operator catalog
+
+### Requirement: Regional operator Bedrock instances
+
+The operator catalog SHALL accept named `type: bedrock` instances with an explicit `region` and listed Converse model IDs or inference profiles. Each instance SHALL use the deployment workload credential chain with SigV4 for the configured region and the regional Bedrock Runtime HTTPS endpoint. It MUST NOT accept `apiKeyEnv`, `baseURL`, or settings belonging to another provider type.
+
+#### Scenario: Named targets retain their signing scopes
+- **WHEN** two configured instances use different regions and one has an inference-profile ARN as its target
+- **THEN** each attempted request SHALL use its configured regional authority and `bedrock` SigV4 scope with the exact configured model or profile encoded as one path segment
+- **AND** conflicting ambient region, bearer and inference endpoint settings SHALL NOT change the account or destination
+
+#### Scenario: Only local checks at startup
+- **WHEN** the plugin initializes an operator catalog
+- **THEN** a missing or malformed region, incompatible provider setting or invalid destination shape SHALL fail startup without exposing secret values or performing credential retrieval, endpoint probes or inference
+- **AND** valid settings SHALL allow readiness without claiming that the credentials or target permit inference
+
+#### Scenario: Existing key-based instances remain strict
+- **WHEN** an existing key-based provider is configured without a required API-key reference or a resolved nonempty key
+- **THEN** Bedrock's workload credential path SHALL NOT make that provider valid or available
+
+### Requirement: Operator-only Bedrock account access
+Bedrock workload credentials SHALL be available only to authorized invocations of listed operator-catalog routes. Discovery SHALL retain its existing authorized route and candidate projection without probing AWS or exposing credential sources or signing material. Request BYOK SHALL use only its own accounts under gateway-request-byok. Unlisted operator Bedrock selectors SHALL NOT be enabled. Saved catalog routes SHALL NOT access operator credentials.
+
+#### Scenario: Authenticated aliases discover and invoke configured Bedrock
+- **WHEN** an authorized caller discovers then invokes a listed route by public ID or alias
+- **THEN** discovery SHALL report configured candidate identity and order, while execution SHALL report only the established actual attempt evidence and preserve the supported native identity of the answer
+- **AND** an unauthorized caller SHALL NOT discover or invoke the route
+
+#### Scenario: Credential or selector cannot cross boundaries
+- **WHEN** a caller uses request BYOK on a configured path, attempts to invoke an unlisted operator Bedrock target, or a saved Bedrock catalog has a missing or invalid decrypted bundle
+- **THEN** that selection SHALL fail before it can retrieve workload credentials or make a Bedrock call
+
+#### Scenario: Saved credentials do not grant request-only access
+- **WHEN** a request-only caller lacks an eligible Bedrock BYOK account and a saved Bedrock instance exists
+- **THEN** the saved credential SHALL NOT make a BYOK selection valid
+
+#### Scenario: Saved catalog credentials cannot affect the operator catalog
+- **WHEN** a saved Bedrock instance shares a name with an operator Bedrock instance
+- **THEN** an authorized listed operator invocation SHALL still use only the workload credential chain specified for that operator instance, never the saved bundle
+
+#### Scenario: Bedrock BYOK is separate from operator settings
+- **WHEN** an authorized Cloud BYOK caller requests the same native model as a configured operator route
+- **THEN** the Gateway SHALL use only the request's eligible accounts and SHALL NOT retrieve workload credentials or consult the configured route
+
+### Requirement: Bedrock follows configured fallback and safe evidence
+
+Bedrock SHALL participate in the existing ordered, bounded attempt rules as primary and fallback, with no narrowing of already-mapped requests to text. It SHALL preserve cancellation and MUST NOT replay after output or effects commit an attempt. Credential and signing material SHALL NOT appear in Gateway failure evidence, response headers or operator capture. Capture policy SHALL NOT change ordinary caller output.
+
+#### Scenario: Mixed-provider route and commitment
+- **WHEN** an eligible configured attempt fails before commitment
+- **THEN** the next configured or authorized request-ordered candidate SHALL receive the supported mapped history, content and tools in its own representation
+- **AND** when an attempt instead emits output or effects before failing, no later attempt SHALL begin
+
+#### Scenario: Safe native failure evidence
+- **WHEN** an ordinary unary or streaming native failure has supported diagnostics
+- **THEN** it SHALL retain useful message, type, code, status and retryability in the existing summary positions, subject to existing bounds and redaction of actual credential and signing values
+- **AND** a chain, signing or authentication failure SHALL NOT expose secret-bearing source details or introduce new request ID summary fields
+- **AND** incomplete HTTP error bodies SHALL NOT supply native failure diagnostics, and stream diagnostic redaction SHALL NOT alter ordinary raw events
+- **AND** enabling or disabling optional operator capture SHALL NOT change the caller's result or routing
+
+### Requirement: Bedrock plugin host evidence
+
+Automated tests SHALL use the real configured plugin path, dummy credentials and deterministic native responses to verify Bedrock over all three existing inference routes. Both the registered TypeScript Gateway client and the independent Go Grafana client SHALL exercise ProviderWire V4 unary and streaming calls. Synthetic Gateway evidence SHALL NOT be represented as imported provider conformance or a live recording.
+
+#### Scenario: ProviderWire reasoning continuation through the plugin
+- **WHEN** the first Bedrock response carries signed reasoning and the caller replays the returned reasoning in a second ProviderWire request
+- **THEN** the native second request SHALL carry the original signed text and opaque signature as Bedrock reasoning content
+- **AND** usage, warnings, finish information and supported native response identity and metadata SHALL use the established ProviderWire representation
+
+#### Scenario: Unsupported custom tool result through the plugin
+- **WHEN** the real Bedrock adapter receives valid ProviderWire history with a custom tool-result part it does not support on a Bedrock-only route
+- **THEN** it SHALL refuse the part before native I/O and the Gateway SHALL return its fixed safe HTTP 400 without echoing caller content
+
+### Requirement: Explicit operator Vertex account configuration
+
+The startup operator catalog SHALL accept named `type: vertex` providers
+with explicit `project`, `location` and `auth`. `service-account` SHALL
+require `serviceAccountKeyEnv` to resolve to a valid Google service-account
+key. `deployment-identity` SHALL forbid that reference and resolve only
+operator-managed ADC. Missing or invalid key material SHALL NOT select ADC.
+
+#### Scenario: Invalid shape or credential fails before readiness
+
+- **WHEN** auth is omitted or unknown, both credential sources are specified, a required key reference or value is missing, or the service-account key is malformed or selects a noncanonical token destination
+- **THEN** startup SHALL reject the configuration with a credential-safe error and SHALL NOT send an inference request
+- **AND** shape errors SHALL be detected before secret lookup; Vertex SHALL NOT accept inline keys or other provider types' API-key, endpoint or capability overrides
+
+#### Scenario: Existing API-key rules remain fail closed
+
+- **WHEN** a provider has an unrecognized type, or an `anthropic`, `openai` or `openai-compatible` provider lacks its required `apiKeyEnv` reference or resolved key
+- **THEN** startup SHALL reject it before provider I/O; the Vertex auth modes SHALL NOT apply to those types
+
+#### Scenario: An explicit key coexists with deployment credentials
+
+- **WHEN** a valid service-account key is configured and deployment ADC is also available
+- **THEN** the selected Vertex candidate SHALL use only the configured key and SHALL NOT resolve ADC, including after a key-flow failure
+
+#### Scenario: Other account sources cannot borrow operator credentials
+
+- **WHEN** a caller has Cloud request BYOK or saved catalog account access
+- **THEN** that access SHALL NOT expose or borrow the operator's Vertex instance, credential or deployment identity
+
+### Requirement: Vertex native destinations and bounded account transport
+
+The Gateway SHALL use built-in Google HTTPS model endpoints over its
+bounded transport with zero SDK retries. Explicit-key token exchange SHALL
+use only `https://oauth2.googleapis.com/token` with bounded HTTP I/O
+independent of any one attempt. Every attempt SHALL have a bounded token
+wait. Credentials SHALL remain scoped to the configured account.
+
+#### Scenario: Publisher belongs to the model target
+
+- **WHEN** an operator primary or fallback references a Vertex instance
+- **THEN** the target SHALL require the exact publisher `anthropic` and a bare native `model` ID; the connection SHALL NOT accept a publisher
+- **AND** missing, empty, null, or unsupported publishers SHALL fail startup before credential lookup; non-Vertex targets SHALL omit the field
+- **AND** duplicate destinations and candidate construction SHALL distinguish publisher from the instance and model, without changing the `vertex` routing slug
+
+#### Scenario: The configured target is validated
+
+- **WHEN** startup validates a Vertex destination
+- **THEN** project and model SHALL be safe path segments and location a single DNS label
+- **AND** syntactically valid model IDs SHALL NOT require membership of a curated list
+
+#### Scenario: Both auth modes reach the native boundary
+
+- **WHEN** an authenticated caller invokes a configured Vertex candidate in unary or streaming mode
+- **THEN** the Google bearer token SHALL come from that instance's selected credential source
+- **AND** the request SHALL target the configured project and location and the SDK-resolved Claude ID with `:rawPredict` or `:streamRawPredict` respectively
+- **AND** the request SHALL carry the Vertex Anthropic version in the body, with no model field, direct Anthropic key or version header, or default beta query
+
+#### Scenario: An attempt is canceled while a token is refreshing
+
+- **WHEN** an attempt is canceled while waiting on a cold or expired token
+- **THEN** its wait SHALL remain bounded and the canceled attempt SHALL NOT start model I/O
+- **AND** a canceled caller SHALL NOT poison the refresh for another caller
+
+#### Scenario: Provider-owned credential retrieval outlasts the wait deadline
+
+- **WHEN** the deployment credential source has not returned at the token-wait deadline
+- **THEN** the caller SHALL stop waiting without inference on that candidate
+- **AND** the SDK SHALL retain the single in-flight refresh slot for that constructed model until the source returns, without spawning a replacement
+
+#### Scenario: Credential retrieval fails before inference
+
+- **WHEN** a configured Vertex unary call or stream setup fails during credential retrieval
+- **THEN** the candidate SHALL pass only a safe auth failure or context outcome into routing and attempt observation, without retaining the underlying credential error, body or cause
+- **AND** existing retry and attribution rules SHALL still apply; native inference responses and caller-owned request metadata SHALL NOT be rewritten
+
+### Requirement: Vertex candidates stay in configured discovery and execution
+
+Vertex primary and fallback candidates SHALL use the existing configured
+authorization, route selection, attempt, diagnostic and observation
+contracts. Discovery SHALL use the existing published fields with the
+configured provider-instance name, provider slug `vertex`, publisher and bare
+configured model ID. Attempt evidence SHALL report publisher separately from
+provider and model ID. Neither projection SHALL add account settings or credentials.
+
+#### Scenario: A public alias uses Vertex in a mixed-provider route
+
+- **WHEN** an authorized caller discovers and invokes the alias
+- **THEN** discovery SHALL describe the canonical ID, alias and configured candidates without invoking inference
+- **AND** the existing fallback rules SHALL govern each actual attempt, including no replay after commitment or provider effects
+- **AND** the returned native model identity SHALL be preserved independently of the alias, configured candidates and canonical observation identity
+
+### Requirement: Optional operator provider serving settings
+
+Operator `model_catalog` providers SHALL accept optional `serveAllModels` and `modelBlocklist` as supported by their provider type. An omitted or false switch means listed models only. An omitted or empty blocklist blocks no IDs; providers that support blocklists SHALL accept one while the switch is off. Startup credential and endpoint checks SHALL still apply.
+
+#### Scenario: Existing catalog
+- **WHEN** an existing valid operator catalog omits both fields
+- **THEN** it SHALL remain valid and its providers SHALL serve listed models only
+
+#### Scenario: Empty model map
+- **WHEN** an operator catalog declares `models: {}` and a valid provider opts in
+- **THEN** startup SHALL accept the empty map
+- **AND** startup SHALL refuse an empty map without an opted-in provider, or a missing or null map
+
+#### Scenario: Vertex remains listed-only
+- **WHEN** an operator Vertex provider sets `serveAllModels: true`
+- **THEN** startup SHALL refuse the opt-in with a field-path error
+- **AND** exact blocklists SHALL still be checked against listed Vertex targets
+
+#### Scenario: Bedrock remains listed-only
+- **WHEN** an operator Bedrock provider specifies `serveAllModels` or `modelBlocklist`, including false or an empty blocklist
+- **THEN** startup SHALL refuse those settings before resolving credentials
+- **AND** a configured Bedrock instance SHALL NOT participate in unlisted selection or provider inventory
+
+#### Scenario: Instance name cannot qualify a selector
+- **WHEN** a provider opts in with a name that contains a slash or does not meet blocklist ID validation
+- **THEN** startup SHALL refuse the opt-in
+
+### Requirement: Validate operator provider blocklists
+
+Each operator `modelBlocklist` SHALL use the shared ID grammar and entry count. It SHALL compare exact backend IDs on the same instance, including the configured bare spelling of listed Vertex targets, and SHALL apply to Anthropic `serverFallbacks`. Configuration loading SHALL reject invalid fields and conflicts before resolving secrets, regardless of the switch. Errors SHALL identify fields without echoing blocklist entries or credentials.
+
+#### Scenario: Wrong field type or invalid entries
+- **WHEN** either setting has the wrong type, or a blocklist exceeds 128 entries, contains an exact duplicate, or contains an invalid ID
+- **THEN** startup SHALL fail; blocklist IDs SHALL meet the shared public-ID grammar and 320-byte bound
+
+#### Scenario: Conflicting primary, Gateway fallback or explicit Anthropic fallback
+- **WHEN** a backend ID is both blocked and used as a listed primary or Gateway fallback, or allowed by either candidate's Anthropic `serverFallbacks.models` on the same provider instance
+- **THEN** startup SHALL fail even if `serveAllModels` is off
+- **AND** an otherwise valid target with that ID on another provider instance SHALL NOT conflict
+
+#### Scenario: Vendor chooses the fallback
+- **WHEN** an Anthropic candidate enables `allowDefault` on a provider with a nonempty blocklist
+- **THEN** startup SHALL fail because the Gateway cannot check which model Anthropic will choose
+
+### Requirement: Listed operator Claude targets on Microsoft Foundry
+
+The operator catalog SHALL accept named `type: azure-foundry` instances with an explicit HTTPS `baseURL` and `apiKeyEnv`. The endpoint SHALL be a Foundry resource host or its `/anthropic` root. Every primary or fallback target on the instance SHALL specify a bare canonical Claude `model` ID and a separate bare `deployment` name. Foundry instances SHALL NOT support Entra deployment identity, provider inventory, unlisted selectors, or the `skills` and `serverFallbacks` policies.
+
+#### Scenario: Validate before readiness
+
+- **WHEN** the Gateway loads a catalog with a missing or invalid endpoint, a missing or invalid credential reference or value, an invalid target, or an unsupported provider or target setting
+- **THEN** startup SHALL fail with a safe error and without inference or an endpoint probe
+- **AND** configuration shape errors SHALL fail before secret lookup
+
+#### Scenario: Discover listed routes without using the key
+
+- **WHEN** an authorized operator-catalog caller requests discovery
+- **THEN** discovery SHALL report public IDs, aliases, configured candidate order, instance names, routing slug `azure`, and canonical Claude IDs without calling Foundry or publishing endpoints, credentials, or deployment names
+
+#### Scenario: Credentials remain operator-only
+
+- **WHEN** a caller uses request BYOK or selects a saved stack catalog
+- **THEN** they SHALL NOT use the operator's Foundry instance, deployments, or credentials
+
+### Requirement: Foundry follows configured execution and native Anthropic mapping
+
+Foundry candidates SHALL use the shared Anthropic adapter and bounded model transport and SHALL participate in the existing configured execution path with ordered fallback and commitment. The routing slug SHALL be `azure`. Routing SHALL deduplicate Foundry destinations by instance and deployment name; distinct deployments of the same model SHALL remain independently selectable.
+
+#### Scenario: Invoke the same catalog from each inference route
+
+- **WHEN** an authorized operator-catalog caller selects a Foundry route by public ID or alias using ProviderWire V4, Anthropic Messages, or OpenAI Chat Completions in unary or streaming mode
+- **THEN** the selected native request SHALL send the configured API key and the deployment name as its model
+- **AND** normalized native identity in ProviderWire V4 and Chat Completions SHALL use the canonical Claude model ID, with provider `azure` where carried
+- **AND** Anthropic Messages SHALL continue to report the canonical public catalog ID; no normalized identity SHALL use the deployment name
+
+#### Scenario: Preserve native fallback metadata without attributing a Foundry hop
+
+- **WHEN** Foundry returns an Anthropic fallback marker on a ProviderWire V4 call
+- **THEN** the native custom content and optional raw stream events SHALL be preserved, but Gateway attribution SHALL NOT derive a served model ID from the marker
+- **AND** the existing Messages and Chat Completions response subsets SHALL NOT be expanded
+
+#### Scenario: Use Foundry as an alternative to another provider
+
+- **WHEN** a configured non-Foundry primary fails before commitment and the Foundry candidate is next in the ordering
+- **THEN** the Foundry candidate SHALL be attempted under the existing fallback rules
+- **AND** output or provider effects that commit the primary SHALL prevent the later attempt
+
+### Requirement: Regional operator Bedrock Mantle instances
+
+The operator model catalog SHALL accept named `type: bedrock-mantle` instances with only an explicit AWS `region`. Listed targets SHALL be bare vendor-qualified Mantle model IDs. The Gateway SHALL use the AWS workload credential chain and sign requests for the configured region with the `bedrock-mantle` service at the SDK-resolved regional Mantle HTTPS Responses endpoint.
+
+#### Scenario: Startup is local and strict
+
+- **WHEN** a Mantle catalog is loaded
+- **THEN** startup SHALL NOT retrieve AWS credentials or invoke AWS
+- **AND** a missing or invalid region, an unsupported field even if empty, or an invalid target SHALL fail startup without exposing secrets
+
+#### Scenario: Conflicting ambient settings
+
+- **WHEN** an authorized request selects an instance with a different region from ambient AWS settings, or an ambient Bedrock bearer token or base URL is present
+- **THEN** the request SHALL use the configured region and SDK-resolved regional destination, sign with scope `<region>/bedrock-mantle/aws4_request`, and never use bearer authentication
+
+### Requirement: Bedrock Mantle is limited to listed operator routes
+
+Mantle SHALL be available only to authorized invocations of listed operator-catalog candidates. Discovery SHALL report configured candidate identities and aliases with routing slug `bedrock-mantle`, without contacting AWS or exposing credentials or endpoint configuration.
+
+#### Scenario: A selector or credential source crosses boundaries
+
+- **WHEN** a caller selects an unlisted Mantle target, sends request BYOK for Mantle or configures Mantle in a saved catalog
+- **THEN** it SHALL NOT retrieve or use operator workload credentials
+
+### Requirement: Mantle executes through the existing Responses translations
+
+Mantle SHALL participate as a primary or fallback under existing Gateway ordering and commitment rules. Its actual attempt attribution SHALL be `bedrock-mantle.responses`. The Gateway SHALL use the bounded model transport and support unary and streaming calls through ProviderWire V4 and the existing OpenAI Chat Completions subset. The Anthropic Messages subset SHALL treat Mantle as an OpenAI Responses candidate under its existing approximation rules.
+
+#### Scenario: A mixed route falls back to Mantle
+
+- **WHEN** a non-Mantle primary returns a retryable failure before commitment and a listed Mantle fallback succeeds
+- **THEN** the Gateway SHALL report the selected Mantle attempt without changing the public route ID
+
+#### Scenario: Mantle reflects request signing material in diagnostics
+
+- **WHEN** an upstream error or response identifier contains signing values from the current attempt
+- **THEN** normalized and raw error evidence and the returned response identifiers SHALL NOT expose the signing values
+- **AND** recognized AWS authentication failures SHALL use a fixed safe diagnostic
+
+#### Scenario: Routing controls target Mantle
+
+- **WHEN** a caller uses `bedrock-mantle` in `gateway.order` or `gateway.only`
+- **THEN** the controls SHALL match the Mantle provider slug rather than its instance name or attempt attribution

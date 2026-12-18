@@ -20,6 +20,8 @@ Each request writes one `http request completed` line:
 
 Each model call also writes a start line and an end line with the model, the
 outcome, usage, timing and the same `correlation_id` and `caller_identity`.
+Unlisted operator calls use the qualified model ID. Model log fields omit it
+if it exceeds 128 bytes or contains anything outside printable non-space ASCII.
 
 When a request has more than one candidate, from a model's fallbacks or from
 routing controls, each model the Gateway tries writes a
@@ -33,11 +35,23 @@ Under heavy load the Gateway drops attempt lines rather than slow down model
 calls. `grafana_ai_gateway_physical_attempt_dropped_total` counts the dropped
 lines. It appears in the metrics only after the first drop.
 
+`inference request ended` records an execution context ending observed before
+or during teardown:
+`budget_exhausted` for the Gateway's inference budget, `deadline_exceeded` for
+an earlier incoming deadline, or `canceled` for incoming cancellation. If the
+plugin RPC reports cancellation, the Gateway does not infer that Grafana's
+deadline expired. The plugin logs both deadline reasons at Info. It filters
+out the Debug cancellation record, but counts all three reasons regardless of
+log level. The event does not use the HTTP status, which can remain 200 after
+a stream has started.
+
 ## Metrics
 
 Grafana serves the Gateway's metrics at
-`/metrics/plugins/grafana-aigateway-app`. Model metrics use the model ID that
-applications select, so calls through an alias count under their model.
+`/metrics/plugins/grafana-aigateway-app`. Listed operator calls use the canonical
+model ID, so calls through an alias count under their model. Unlisted operator
+calls share the fixed model label `unlisted` to keep series cardinality bounded.
+Use another ID for any listed model you want to distinguish from that bucket.
 
 | Metric | Measures |
 |---|---|
@@ -49,6 +63,7 @@ applications select, so calls through an alias count under their model.
 | `aisdk_model_stream_chunks_total` | Streamed parts, by type |
 | `aisdk_model_inter_chunk_delay_seconds` | Time between streamed parts |
 | `grafana_ai_gateway_access_decisions_total` | Requests, by access decision |
+| `grafana_ai_gateway_inference_terminations_total` | Inference execution context endings observed before or during teardown, by the reason above |
 | `grafana_ai_gateway_agento11y_export_failures_total` | Failed Agent Observability exports, by cause |
 
 Calls to models from a `ModelCatalog` resource count under the fixed model

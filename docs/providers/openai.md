@@ -23,6 +23,15 @@ Continue with [Generate text from Go](../getting-started/backend-only.md) or
 [Full-stack chat](../getting-started/full-stack-chat.md). The same model also
 works with tools, structured output, middleware, and Agents.
 
+## Rotate an API key without rebuilding the model
+
+Use [`NewResponsesWithAPIKeyFunc`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/openai#NewResponsesWithAPIKeyFunc)
+when your application owns key rotation. Pass a callback that returns the
+current key and honors the supplied context. The model calls it before every
+attempt, including retries, and stops without sending the request if the
+callback fails or returns an empty key. The callback supplies the request's
+Authorization header.
+
 ## Reuse Responses in a provider integration
 
 Provider packages whose APIs implement OpenAI Responses semantics can call
@@ -36,7 +45,10 @@ identities use `"openai"`. Empty names are ignored so optional configuration
 cannot erase the default `"openai"` identity.
 
 This is a composition seam, not a generic endpoint authentication feature. The
-integrating provider owns its client configuration and policy. OpenAI-specific
+integrating provider owns its client configuration and policy. Import the v4
+OpenAI Go SDK when supplying a client or raw request options; v3 types are not
+interchangeable. Authenticated OpenAI requests require HTTPS by default. Use a
+trusted TLS endpoint for custom backends and tests. OpenAI-specific
 call options and response metadata remain under that stable `"openai"` or
 `"azure"` provider-options key because request conversion still follows OpenAI
 Responses semantics. Keeping the namespace stable across calls preserves item
@@ -49,12 +61,15 @@ its per-call OpenAI-first, Azure-fallback option resolution.
 
 Set request-scoped headers with `aisdk.WithHeaders`. Headers configured through
 `openai.WithRequestOptions` apply to every request; a per-call header overrides
-a configured header with the same name.
+a configured header with the same name. When a credential callback is configured,
+it supplies `Authorization` instead of either header value.
 
-Native call results retain final outbound JSON and HTTP response headers for
+Ordinary native calls retain final outbound JSON and HTTP response headers for
 diagnostics. Raw streaming events are opt-in and precede their normalized
-content or errors. Treat these values as sensitive; they are not automatically
-projected into frontend UI streams or the Gateway's public transport.
+content or errors. Calls with recognized code interpreter or Secure MCP
+credentials omit raw captures even when requested and restrict diagnostic
+headers to safe retry hints. Treat ordinary captures as sensitive; they are not
+automatically projected into frontend UI streams or the Gateway's public transport.
 
 Use typed OpenAI options for behavior that is not part of the common model
 contract:
@@ -118,6 +133,19 @@ and stored continuations.
 
 Provider-executed tools are different from Go tools with an `Execute` function:
 they run in OpenAI's environment and follow OpenAI's data and security model.
+
+## Reuse a function from conversation history
+
+When a tool result already introduces a registered function through
+`additionalTools`, set `OpenAIToolOptions.OmitFromRequestTools` to `true` on
+that function to avoid repeating its definition in the top-level `tools` array.
+The Responses adapter still includes the definition in the `additional_tools`
+history item. If you omit every function and have no other tools, the request
+sends `"tools": []`.
+
+The SDK still validates arguments and can run the function's local `Execute`
+handler. To prevent execution, remove the function from the active tool set
+or enforce permissions in the handler.
 
 ## Recognize refusals
 

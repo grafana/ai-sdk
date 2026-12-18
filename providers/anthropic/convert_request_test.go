@@ -308,6 +308,11 @@ func TestWebTool_HTTPNumberProjection(t *testing.T) {
 					require.Len(t, p.Tools, 1)
 					assert.Contains(t, warningFeatures(warnings), "provider tool anthropic.unknown")
 				}
+				wantTools := tc.wantTools
+				if tc.name == "older fractional fetch" {
+					opts.Tools = append([]provider.Tool{{Type: provider.ToolTypeProvider, ID: computerToolsetID, Name: "desktop"}}, opts.Tools...)
+					wantTools = `[{"type":"computer_toolset_20260801"},` + wantTools[1:]
+				}
 				if tc.choice == "none" {
 					opts.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceNone}
 				}
@@ -328,11 +333,54 @@ func TestWebTool_HTTPNumberProjection(t *testing.T) {
 				if tc.schema != "" && stream {
 					assert.JSONEq(t, `[{"name":"json","description":"Respond with a JSON object.","input_schema":{"type":"object"},"eager_input_streaming":true}]`, string(body["tools"]))
 				} else {
-					assert.JSONEq(t, tc.wantTools, string(body["tools"]))
+					assert.JSONEq(t, wantTools, string(body["tools"]))
 				}
 				server.Close()
 			}
 		})
+	}
+}
+
+func TestWebTool_HTTPNumberProjectionAfterForcedChoiceFallback(t *testing.T) {
+	tools := []provider.Tool{
+		{Type: provider.ToolTypeProvider, ID: "anthropic.web_search_20250305", Name: "web_search", Args: map[string]json.RawMessage{"maxUses": json.RawMessage(`1.5`)}},
+		{Type: provider.ToolTypeFunction, Name: "lookup", InputSchema: json.RawMessage(`{"type":"object"}`)},
+	}
+	for _, stream := range []bool{false, true} {
+		requests := make(chan map[string]json.RawMessage, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			requests <- body
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"captured"}}`))
+		}))
+		model := New("test-key", "claude-sonnet-5-5", WithRequestOptions(option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithMaxRetries(0)))
+		maxTokens := 1024
+		opts := provider.CallOptions{
+			MaxOutputTokens: &maxTokens,
+			Prompt:          []provider.Message{provider.UserText("hello")},
+			Tools:           tools,
+			ToolChoice:      &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: "lookup"},
+		}
+		if stream {
+			_, err := model.DoStream(context.Background(), opts)
+			require.Error(t, err)
+		} else {
+			_, err := model.DoGenerate(context.Background(), opts)
+			require.Error(t, err)
+		}
+		body := <-requests
+		want := `[{"name":"lookup","input_schema":{"type":"object"}}]`
+		if stream {
+			want = `[{"name":"lookup","input_schema":{"type":"object"},"eager_input_streaming":true}]`
+		}
+		assert.JSONEq(t, want, string(body["tools"]), "stream=%v", stream)
+		server.Close()
 	}
 }
 
@@ -3176,8 +3224,12 @@ func TestBuildParams_ToolMessageLastPartCascade(t *testing.T) {
 
 func convertTools(t *testing.T, v *cacheControlValidator, tools []provider.Tool, defaultEagerInputStreaming bool) ([]sdk.BetaToolUnionParam, []provider.Warning, []string) {
 	t.Helper()
-	params, warnings, betas, err := convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, true)
+	prepared, warnings, betas, err := convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, true)
 	require.NoError(t, err)
+	var params []sdk.BetaToolUnionParam
+	for _, tool := range prepared {
+		params = append(params, tool.wire)
+	}
 	return params, warnings, betas
 }
 
@@ -6786,8 +6838,7 @@ func TestBuildParams_ContainerSkills(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.NotNil(t, p.Container.OfContainers)
-			container, err := json.Marshal(p.Container.OfContainers)
+			container, err := json.Marshal(p.Container)
 			require.NoError(t, err)
 			assert.JSONEq(t, tc.wantContainer, string(container))
 			assert.ElementsMatch(t, tc.wantBetas, p.Betas)

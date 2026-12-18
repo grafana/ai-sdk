@@ -28,7 +28,7 @@ export E2E_NATIVE_PROXY_CERTIFICATES
 # lines.
 dump_failure() {
   local log
-  log=$("${compose[@]}" logs --no-color grafana 2>&1) || true
+  log=$("${compose[@]}" logs --no-color grafana 2>&1 | grep -vF -e "$catalog_key_sentinel" -e "$middleware_config_sentinel") || true
   echo "--- plugin log (logger=plugin.grafana-aigateway-app, first $dump_lines lines)"
   grep 'logger=plugin.grafana-aigateway-app' <<<"$log" | head -n "$dump_lines" || true
   echo "--- catalog storage and admission (first $dump_lines lines)"
@@ -51,7 +51,7 @@ trap stop EXIT
 
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
   -subj "/CN=AI Gateway end-to-end native provider" \
-  -addext "subjectAltName=DNS:api.anthropic.com,DNS:api.openai.com,DNS:fake-anthropic" \
+  -addext "subjectAltName=DNS:api.anthropic.com,DNS:api.openai.com,DNS:fake-anthropic,DNS:bedrock.us-east-2.amazonaws.com,DNS:bedrock-runtime.us-east-2.amazonaws.com,DNS:oauth2.googleapis.com,DNS:aiplatform.googleapis.com" \
   -addext "basicConstraints=critical,CA:TRUE" \
   -addext "keyUsage=critical,digitalSignature,keyCertSign" \
   -addext "extendedKeyUsage=serverAuth" \
@@ -69,7 +69,8 @@ curl -fsS "$grafana_url/api/health" >/dev/null || fail "Grafana did not become h
 
 pnpm exec playwright install chromium
 pnpm e2e
-plugin_logs=$("${compose[@]}" logs grafana | grep 'logger=plugin.grafana-aigateway-app' || true)
+grafana_logs=$("${compose[@]}" logs grafana)
+plugin_logs=$(grep 'logger=plugin.grafana-aigateway-app' <<<"$grafana_logs" || true)
 # The sentinel checks below inspect these lines, so they must not be empty:
 # the Gateway logs once whether Grafana gave the plugin API access, which it
 # needs to read Middleware resources.
@@ -77,8 +78,15 @@ api_access=$(grep 'gateway plugin API access' <<<"$plugin_logs" || true)
 [[ -n "$api_access" ]] || fail "the plugin log has no API access record"
 echo "plugin API access: $api_access"
 grep -q 'available=true' <<<"$api_access" || fail "Grafana gave the plugin no API access: $api_access"
-if grep -F -- "$catalog_key_sentinel" >/dev/null <<<"$plugin_logs"; then
-  fail "the plugin logged a catalog key"
+if grep -F -- "$catalog_key_sentinel" >/dev/null <<<"$grafana_logs"; then
+  fail "Grafana or the plugin logged a catalog credential"
+fi
+if grep -Eq 'e2e-saved-vertex-(first|rotated|picker|picker-refused)@example\.invalid|synthetic-e2e-vertex-' <<<"$plugin_logs"; then
+  fail "the plugin logged a Vertex credential marker"
+fi
+vertex_fixture_logs=$("${compose[@]}" logs fake-vertex)
+if grep -Fq 'unexpected model request by the Vertex picker test' <<<"$vertex_fixture_logs"; then
+  fail "the Vertex picker attempted a model request"
 fi
 if grep -F -- "$middleware_config_sentinel" >/dev/null <<<"$plugin_logs"; then
   fail "the plugin logged a Middleware config value"

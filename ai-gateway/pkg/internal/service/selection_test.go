@@ -312,6 +312,18 @@ func TestBYOKSelection_RejectedBeforeAttemptsHasNoOverview(t *testing.T) {
 	}
 }
 
+func TestBYOKSelection_RejectsBedrockSessionToken(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		client := &http.Client{Transport: selectionTransport(func(*http.Request) (*http.Response, error) {
+			t.Error("unexpected native call")
+			return nil, assert.AnError
+		})}
+		response := serveBYOK(t, client, "openai/native-model", `{"prompt":[],"providerOptions":{"gateway":{"byok":{"openai":[{"apiKey":"dummy-direct-key"}],"bedrock":[{"accessKeyId":"dummy-id","secretAccessKey":"dummy-secret","sessionToken":"dummy-rejected-token"}]}}}}`, stream)
+		assert.Equal(t, http.StatusBadRequest, response.Code)
+		assert.JSONEq(t, `{"error":{"message":"providerOptions.gateway.byok.bedrock does not support sessionToken","type":"invalid_request_error","param":null,"code":"invalid_request"}}`, response.Body.String())
+	}
+}
+
 func TestBYOKSelection_SelectedProviderAccountCount(t *testing.T) {
 	accounts := func(count int) string {
 		entries := make([]string, count)

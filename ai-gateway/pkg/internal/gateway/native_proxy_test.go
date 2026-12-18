@@ -16,9 +16,18 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/test/nativeproxy"
 )
 
+const (
+	testBedrockHost = "bedrock-runtime.us-east-2.amazonaws.com"
+	testMantleEast1 = "bedrock-mantle.us-east-1.api.aws"
+	testMantleEast2 = "bedrock-mantle.us-east-2.api.aws"
+)
+
 var nativeTarget struct {
-	mu     sync.Mutex
-	target http.Handler
+	mu      sync.Mutex
+	target  http.Handler
+	vertex  http.Handler
+	bedrock http.Handler
+	mantle  http.Handler
 }
 
 func useNativeAnthropic(t *testing.T, fake *fakeAnthropic) {
@@ -49,12 +58,59 @@ func useNativeAnthropicHandler(t *testing.T, target http.Handler) {
 	})
 }
 
+func useNativeVertexHandler(t *testing.T, target http.Handler) {
+	t.Helper()
+	nativeTarget.mu.Lock()
+	nativeTarget.vertex = target
+	nativeTarget.mu.Unlock()
+	t.Cleanup(func() {
+		nativeTarget.mu.Lock()
+		nativeTarget.vertex = nil
+		nativeTarget.mu.Unlock()
+	})
+}
+
+func useNativeBedrockHandler(t *testing.T, target http.Handler) {
+	t.Helper()
+	nativeTarget.mu.Lock()
+	nativeTarget.bedrock = target
+	nativeTarget.mu.Unlock()
+	t.Cleanup(func() {
+		nativeTarget.mu.Lock()
+		nativeTarget.bedrock = nil
+		nativeTarget.mu.Unlock()
+	})
+}
+
+func useNativeMantleHandler(t *testing.T, target http.Handler) {
+	t.Helper()
+	nativeTarget.mu.Lock()
+	nativeTarget.mantle = target
+	nativeTarget.mu.Unlock()
+	t.Cleanup(func() {
+		nativeTarget.mu.Lock()
+		nativeTarget.mantle = nil
+		nativeTarget.mu.Unlock()
+	})
+}
+
 var endpointCertificate tls.Certificate
 
 func TestMain(m *testing.M) {
-	proxy, err := nativeproxy.Start("api.anthropic.com:443", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	authorities := []string{"api.anthropic.com:443", "oauth2.googleapis.com:443", "us-east5-aiplatform.googleapis.com:443", "aiplatform.googleapis.com:443", testBedrockHost + ":443", testMantleEast1 + ":443", testMantleEast2 + ":443"}
+	proxy, err := nativeproxy.StartAuthorities(authorities, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		nativeTarget.mu.Lock()
-		target := nativeTarget.target
+		var target http.Handler
+		switch r.Host {
+		case "api.anthropic.com":
+			target = nativeTarget.target
+		case testBedrockHost:
+			target = nativeTarget.bedrock
+		case testMantleEast1, testMantleEast2:
+			target = nativeTarget.mantle
+		default:
+			target = nativeTarget.vertex
+		}
 		nativeTarget.mu.Unlock()
 		if target == nil {
 			http.Error(w, "test provider is not configured", http.StatusBadGateway)

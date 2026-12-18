@@ -6,6 +6,16 @@ Validate coordinated candidate SDK and Gateway source independently of standalon
 
 ## Requirements
 
+### Requirement: CI cache independence
+
+Non-tag cache hits, misses or partial caches SHALL NOT change source-check
+selection, module or lockfile verification, or artifact provenance.
+
+#### Scenario: Empty or partial dependency caches
+
+- **WHEN** non-tag CI has an empty or partial Go module cache or pnpm download store
+- **THEN** the same checks SHALL run with ordinary checked dependency resolution and frozen pnpm installs
+
 ### Requirement: Required CI integrates candidate source
 
 Required source CI SHALL build, vet, lint, test and exercise cross-language integration against candidate SDK, providers, middleware and Gateway through each module's local first-party replacements. It SHALL retain formatting, docs, license/isolation, parity/conformance, structural boundary, module-policy and manifest-aligned requirement checks. Compiling candidate code against published first-party versions SHALL NOT be a merge prerequisite.
@@ -21,6 +31,20 @@ Required source CI SHALL build, vet, lint, test and exercise cross-language inte
 - **WHEN** the required ProviderWire client differential and request-mutation controls run
 - **THEN** the Go capture SHALL build and run candidate Grafana client against candidate SDK root, retaining the pinned TypeScript comparator
 - **AND** every copied Go-client mutant SHALL be selected by its test harness and rejected by a semantic differential assertion, not a build/setup failure
+
+### Requirement: The ci check covers Gateway plugin and source tests
+
+The required `ci` check SHALL succeed only when the build and test, lint, Gateway plugin build and test, and full Gateway source test jobs all succeed. A failed, skipped or cancelled one of those jobs SHALL fail `ci`. The `ci` check SHALL NOT depend on the plugin-validation job that promotes the validated artifact.
+
+#### Scenario: Gateway plugin or source test fails
+
+- **WHEN** the Gateway plugin build and test job or the full Gateway source test job fails or is cancelled
+- **THEN** `ci` SHALL fail, so the failure blocks merging through the required `ci` check
+
+#### Scenario: Narrative-only pull request
+
+- **WHEN** a narrative-only pull request skips the source work of those jobs and each reports success
+- **THEN** `ci` SHALL report success
 
 ### Requirement: Required CI race-tests the Gateway stream path
 
@@ -78,12 +102,21 @@ A green source PR SHALL NOT authorize an SDK release or change required-check/ru
 
 ### Requirement: Gateway publication checkout and plugin validation
 
-Plugin validation SHALL run on pull requests and eligible pushes. On eligible canonical main or Gateway-tag pushes, plugin validation SHALL use a fresh clean checkout, verify HEAD equals the push SHA with standard Git cleanliness checks, build the plugin backend from `ai-gateway/go.mod` with `GOWORK=off`, check generated manifest consistency and run plugin package validation.
+Plugin validation SHALL run on pull requests and eligible main pushes. On an
+eligible canonical main push, plugin validation SHALL use a fresh clean checkout,
+verify HEAD equals the push SHA with standard Git cleanliness checks, build the
+plugin backend from `ai-gateway/go.mod` with `GOWORK=off`, check generated manifest
+consistency and run plugin package validation.
 
 #### Scenario: Gateway publication checkout and plugin validation
 
-- **WHEN** plugin validation runs for an eligible Gateway-tag push
+- **WHEN** plugin validation runs for an eligible canonical main push
 - **THEN** the clean push-SHA checkout SHALL build and validate the plugin package from same-revision source and retain it as the validated artifact
+
+#### Scenario: Gateway Go module tag
+
+- **WHEN** an `ai-gateway/vX.Y.Z` module tag is published
+- **THEN** it SHALL NOT trigger a plugin package build or artifact upload
 
 ### Requirement: Narrative-only pull requests retain required status checks
 
@@ -115,17 +148,36 @@ Source CI SHALL run the existing official OpenAI Go and TypeScript client contra
 - **AND** Go stack-catalog scenarios SHALL use a distinct race-enabled, test-only Gateway build with the same host
 - **AND** a failed contract assertion, reported race or missing execution SHALL prevent required source success and Gateway publication
 
-### Requirement: Tag artifact validation bypasses CI caches
+### Requirement: Required checks report on merge queue groups
 
-Gateway tag validation SHALL neither restore nor save CI caches in the Build & Test workflow. Non-tag cache hits, misses or partial caches SHALL NOT change source-check selection, module or lockfile verification, or artifact provenance.
+Every workflow that reports a status check required by `main` SHALL trigger on merge queue groups and report the same check name. Source jobs SHALL take the source path on a merge group, and narrative-only selection SHALL NOT apply. Checks that validate pull request metadata SHALL validate it on the pull request and report success on a merge group without re-validating. Release, publication and cache-writing jobs SHALL run only for pushes to `main`.
 
-#### Scenario: Eligible Gateway tag push
+#### Scenario: Queued pull request
 
-- **WHEN** Build & Test validates a Gateway tag
-- **THEN** source and artifact validation SHALL run without CI cache exchange
-- **AND** only same-revision artifact evidence SHALL be eligible for publication
+- **WHEN** a pull request enters the merge queue
+- **THEN** each required GitHub Actions check SHALL report a conclusion for the merge group commit, and the source jobs SHALL run their full checks
 
-#### Scenario: Empty or partial dependency caches
+#### Scenario: Queued narrative-only pull request
 
-- **WHEN** non-tag CI has an empty or partial Go module cache or pnpm download store
-- **THEN** the same checks SHALL run with ordinary checked dependency resolution and frozen pnpm installs
+- **WHEN** a pull request classified as narrative-only enters the merge queue
+- **THEN** its merge group SHALL run the full source checks
+
+#### Scenario: Merge group branch
+
+- **WHEN** the merge queue creates or removes a temporary merge group branch
+- **THEN** no release, publication or cache save SHALL run for it
+
+### Requirement: Shared conformance checks have one CI execution owner
+
+When required source CI selects conformance work, it SHALL invoke the conformance TypeScript typecheck and full tagged Go conformance suite once, in the direct conformance job. The independent Gateway conformance job SHALL retain its TypeScript harness, Vertex fixture replay, packaged matrix and recorded inbound freshness and replay checks. The required `conformance-test` status SHALL succeed only when both jobs succeed.
+
+#### Scenario: Source conformance is selected
+
+- **WHEN** the workflow takes the source path
+- **THEN** the direct and Gateway jobs SHALL run independently of each other with no shared-check handoff
+- **AND** the Gateway job SHALL NOT repeat the direct job's typecheck or tagged Go suite
+
+#### Scenario: A conformance job does not succeed
+
+- **WHEN** either conformance job fails, is cancelled, or is skipped
+- **THEN** the aggregate SHALL NOT report success

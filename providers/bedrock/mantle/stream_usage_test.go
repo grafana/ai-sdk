@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -101,4 +101,36 @@ data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_ma
 	assert.Equal(t, provider.InputTokenUsage{Total: new(13), NoCache: new(7), CacheRead: new(4), CacheWrite: new(2)}, finish.Usage.InputTokens)
 	assert.Equal(t, provider.OutputTokenUsage{Total: new(7), Text: new(4), Reasoning: new(3)}, finish.Usage.OutputTokens)
 	assert.JSONEq(t, usage, string(finish.Usage.Raw))
+}
+
+func TestNewResponses_StreamErrorDetailsThroughMantleClient(t *testing.T) {
+	const events = `data: {"type":"response.output_text.delta","item_id":"msg","delta":"partial"}
+
+data: {"type":"response.failed","sequence_number":2,"response":{"error":{"message":"busy","code":"503"},"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":3,"output_tokens":1}}}
+
+`
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(events)), Request: req}, nil
+	})}
+	model, err := NewResponses(t.Context(), "openai.gpt-5.6-luna", Config{BaseURL: "https://mantle.example.test/openai/v1", AWSRegion: "us-west-2", APIKey: "offline-test"}, option.WithHTTPClient(client), option.WithMaxRetries(0))
+	require.NoError(t, err)
+	result, err := model.DoStream(t.Context(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}})
+	require.NoError(t, err)
+	var failure, finish provider.StreamPart
+	for part := range result.Stream {
+		switch part.Type {
+		case provider.PartError:
+			failure = part
+		case provider.PartFinish:
+			finish = part
+		}
+	}
+	require.NotNil(t, failure.APICallError)
+	require.NotNil(t, failure.APICallError.Stream)
+	assert.Equal(t, provider.StreamErrorProvider, failure.APICallError.Stream.Origin)
+	assert.Equal(t, json.RawMessage(`"503"`), failure.APICallError.Stream.Code)
+	assert.Equal(t, provider.StreamNativeFailedFinish, finish.Disposition)
+	require.NotNil(t, finish.FinishReason)
+	assert.Equal(t, provider.FinishReasonLength, finish.FinishReason.Unified)
+	assert.Equal(t, new(3), finish.Usage.InputTokens.Total)
 }

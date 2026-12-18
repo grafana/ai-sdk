@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -34,16 +35,20 @@ func TestManifest_DeclaresGatewayRoutesAndKinds(t *testing.T) {
 	assert.Equal(t, "v1alpha1", version.Name)
 	assert.True(t, version.Served)
 	assert.Equal(t, map[string][]string{
+		"/namespaces/{namespace}/coding-agent-keys":                        {http.MethodDelete, http.MethodGet, http.MethodPost},
 		"/namespaces/{namespace}/config":                                   {http.MethodGet},
 		"/namespaces/{namespace}/language-model":                           {http.MethodPost},
 		"/namespaces/{namespace}/v1/chat/completions":                      {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/v1/messages":         {http.MethodPost},
+		"/namespaces/{namespace}/modelcatalogs/{name}/v1/models":           {http.MethodGet},
 		"/namespaces/{namespace}/v1/messages":                              {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/config":              {http.MethodGet},
 		"/namespaces/{namespace}/modelcatalogs/{name}/language-model":      {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/health":              {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/available-models":    {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": {http.MethodPost},
+		"/namespaces/{namespace}/v1/responses":                             {http.MethodPost},
+		"/namespaces/{namespace}/modelcatalogs/{name}/v1/responses":        {http.MethodPost},
 	}, operations(version.OpenAPI.Paths))
 	require.Len(t, version.Kinds, 2)
 	for _, tc := range []struct {
@@ -72,6 +77,64 @@ func TestManifest_DeclaresGatewayRoutesAndKinds(t *testing.T) {
 			assert.Equal(t, []app.AdmissionOperation{app.AdmissionOperationCreate, app.AdmissionOperationUpdate}, kind.Admission.Validation.Operations)
 		})
 	}
+}
+
+func TestManifest_CatalogObservabilityOptOut(t *testing.T) {
+	kind := manifestKind(t, LocalManifest().ManifestData.Versions[0], "ModelCatalog")
+	require.NotNil(t, kind.Schema)
+	components, err := kind.Schema.AsOpenAPI3()
+	require.NoError(t, err)
+	spec := components.Schemas["spec"]
+	require.NotNil(t, spec)
+	const name = "allowClientObservabilityOptOut"
+	field := spec.Value.Properties[name]
+	require.NotNil(t, field)
+	assert.True(t, field.Value.Type.Is("boolean"))
+	assert.NotContains(t, spec.Value.Required, name)
+	assert.Nil(t, field.Value.Default, "the effective default is applied without storing it")
+}
+
+func TestManifest_LongRunningInferenceOperations(t *testing.T) {
+	want := []string{
+		"POST /namespaces/{namespace}/language-model",
+		"POST /namespaces/{namespace}/v1/chat/completions",
+		"POST /namespaces/{namespace}/v1/messages",
+		"POST /namespaces/{namespace}/v1/responses",
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/language-model",
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions",
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/messages",
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/responses",
+	}
+	assertOperations := func(t *testing.T, version app.ManifestVersion) {
+		t.Helper()
+		var marked []string
+		for path, props := range version.OpenAPI.Paths {
+			for method, operation := range routes.Operations(&props) {
+				if value, exists := operation.Extensions["x-grafana-long-running"]; exists {
+					key := method + " " + path
+					assert.Equal(t, true, value, key)
+					marked = append(marked, key)
+				}
+			}
+		}
+		assert.ElementsMatch(t, want, marked)
+	}
+
+	t.Run("Go", func(t *testing.T) {
+		assertOperations(t, LocalManifest().ManifestData.Versions[0])
+	})
+	t.Run("JSON", func(t *testing.T) {
+		raw, err := os.ReadFile("../../../src/app-sdk-manifest.json")
+		require.NoError(t, err)
+		var manifest struct {
+			Spec struct {
+				Versions []app.ManifestVersion `json:"versions"`
+			} `json:"spec"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &manifest))
+		require.Len(t, manifest.Spec.Versions, 1)
+		assertOperations(t, manifest.Spec.Versions[0])
+	})
 }
 
 func TestManifest_MiddlewareSchema(t *testing.T) {
@@ -291,10 +354,12 @@ func TestManifest_DeclaredAccessChecks(t *testing.T) {
 	}{
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/v1/messages", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "messages"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/config", operation: func(p spec3.PathProps) *spec3.Operation { return p.Get }, subresource: "config"},
+		{path: "/namespaces/{namespace}/modelcatalogs/{name}/v1/models", operation: func(p spec3.PathProps) *spec3.Operation { return p.Get }, subresource: "config"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/language-model", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "language-model"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/health", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "health"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/available-models", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "available-models"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "chat-completions"},
+		{path: "/namespaces/{namespace}/modelcatalogs/{name}/v1/responses", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "responses"},
 	} {
 		t.Run(tc.subresource, func(t *testing.T) {
 			operation := tc.operation(paths[tc.path])
@@ -331,6 +396,51 @@ func TestManifest_CatalogChatKindRoute(t *testing.T) {
 	require.Fail(t, "catalog Chat route was not parsed")
 }
 
+func TestManifest_CatalogModelsKindRoute(t *testing.T) {
+	parsed, problems := routes.Parse(LocalManifest().ManifestData.Versions[0], routes.Options{})
+	require.Empty(t, problems)
+	for _, route := range parsed {
+		if route.Declared == "/namespaces/{namespace}/modelcatalogs/{name}/v1/models" {
+			require.NotNil(t, route.Kind)
+			assert.Equal(t, "ModelCatalog", route.Kind.Kind)
+			assert.Equal(t, "v1/models", route.Subresource)
+			assert.Equal(t, "config", route.Authz[http.MethodGet].Subresource)
+			assert.Equal(t, "get", route.Authz[http.MethodGet].Verb)
+			return
+		}
+	}
+	require.Fail(t, "catalog models route was not parsed")
+}
+
+func TestManifest_PluginGrantsEveryModelInvokerAction(t *testing.T) {
+	raw, err := os.ReadFile("../../../src/plugin.json")
+	require.NoError(t, err)
+	var metadata struct {
+		IAM struct {
+			Permissions []struct {
+				Action string `json:"action"`
+			} `json:"permissions"`
+		} `json:"iam"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &metadata))
+	granted := map[string]bool{}
+	for _, permission := range metadata.IAM.Permissions {
+		granted[permission.Action] = true
+	}
+	data := LocalManifest().ManifestData
+	for _, kind := range data.Roles["aigateway:modelinvoker"].Kinds {
+		resource, subresource, _ := strings.Cut(kind.Kind, "/")
+		resource = strings.ToLower(resource) + "s"
+		if subresource != "" {
+			resource += "/" + subresource
+		}
+		for _, verb := range kind.Verbs {
+			action := data.Group + "/" + resource + ":" + verb
+			assert.True(t, granted[action], "plugin.json iam.permissions must grant %s, because the plugin can delegate only roles whose permissions it holds", action)
+		}
+	}
+}
+
 func TestManifest_Roles(t *testing.T) {
 	data := LocalManifest().ManifestData
 	rolePattern := regexp.MustCompile(`^` + data.AppName + `:[a-z0-9]+$`)
@@ -353,6 +463,7 @@ func TestManifest_Roles(t *testing.T) {
 			{Kind: "ModelCatalog/messages", Verbs: []string{"get"}},
 			{Kind: "ModelCatalog/config", Verbs: []string{"get"}},
 			{Kind: "ModelCatalog/chat-completions", Verbs: []string{"get"}},
+			{Kind: "ModelCatalog/responses", Verbs: []string{"get"}},
 		}, Routes: []string{}},
 	}, data.Roles)
 	fixedIDs := []string{}
@@ -385,19 +496,6 @@ func manifestKind(t *testing.T, version app.ManifestVersion, name string) app.Ma
 	return app.ManifestVersionKind{}
 }
 
-func TestManifest_GeneratorMatchesRuntimeVersion(t *testing.T) {
-	script, err := os.ReadFile("../../../.config/app-sdk/generate-kinds.mjs")
-	require.NoError(t, err)
-	generator := regexp.MustCompile(`(?m)^const VERSION = '(v\S+)';$`).FindSubmatch(script)
-	require.Len(t, generator, 2)
-
-	goMod, err := os.ReadFile("../../../go.mod")
-	require.NoError(t, err)
-	runtime := regexp.MustCompile(`(?m)^\s*github\.com/grafana/grafana-app-sdk (v\S+)`).FindSubmatch(goMod)
-	require.Len(t, runtime, 2)
-	assert.Equal(t, string(runtime[1]), string(generator[1]))
-}
-
 func operations(paths map[string]spec3.PathProps) map[string][]string {
 	result := make(map[string][]string, len(paths))
 	for path, props := range paths {
@@ -416,6 +514,7 @@ func operations(paths map[string]spec3.PathProps) map[string][]string {
 				methods = append(methods, method)
 			}
 		}
+		slices.Sort(methods)
 		result[path] = methods
 	}
 	return result

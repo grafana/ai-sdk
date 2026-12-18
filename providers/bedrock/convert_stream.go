@@ -3,8 +3,10 @@ package bedrock
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -41,6 +43,7 @@ type blockState struct {
 // streamConsumer holds the rolling state used while translating Bedrock
 // event-stream events into provider stream parts.
 type streamConsumer struct {
+	ctx             context.Context
 	out             chan<- provider.StreamPart
 	meta            requestMeta
 	modelID         string
@@ -54,13 +57,11 @@ type streamConsumer struct {
 	jsonExtractor   *jsonObjectTextExtractor
 	stopSequence    *string
 	emittedFinish   bool
-	// errorEmitted is set when an exception or transport error was already
-	// turned into a PartError; emitFinish is skipped in that case.
-	errorEmitted bool
 	// includeRaw mirrors CallOptions.IncludeRawChunks: when set, a PartRaw is
 	// emitted for every decoded frame before it is interpreted (matching
 	// upstream's includeRawChunks behavior).
-	includeRaw bool
+	includeRaw      bool
+	streamException streamExceptionTransform
 }
 
 // errStreamTerminatedByException is a sentinel returned from the frame
@@ -105,22 +106,29 @@ func (m *model) runStream(ctx context.Context, body io.Reader, responseHeaders m
 	}
 
 	c := &streamConsumer{
-		out:        out,
-		meta:       meta,
-		modelID:    m.modelID,
-		warnings:   warnings,
-		blocks:     make(map[int]*blockState),
-		includeRaw: includeRaw,
+		ctx:             ctx,
+		out:             out,
+		meta:            meta,
+		modelID:         m.modelID,
+		warnings:        warnings,
+		blocks:          make(map[int]*blockState),
+		includeRaw:      includeRaw,
+		streamException: m.streamException,
 	}
 	if meta.usesJSONInstruction {
 		c.jsonExtractor = &jsonObjectTextExtractor{}
 	}
 
+	origin := provider.StreamErrorTransport
 	err := decodeEventStream(body, func(hdr frameHeader, payload []byte) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return c.handleFrame(hdr, payload)
+		err := c.handleFrame(hdr, payload)
+		if err != nil && err != errStreamTerminatedByException {
+			origin = provider.StreamErrorDecode
+		}
+		return err
 	})
 	if err == nil && !c.finishKnown {
 		err = fmt.Errorf("stream ended before messageStop: %w", io.ErrUnexpectedEOF)
@@ -128,7 +136,7 @@ func (m *model) runStream(ctx context.Context, body io.Reader, responseHeaders m
 	switch {
 	case err == nil:
 		// Stream completed normally; emit the finish event.
-		c.emitFinish(ctx)
+		c.emitFinish(ctx, "")
 	case ctx.Err() != nil:
 		// Context cancelled mid-stream. Channel will be closed by the
 		// caller; emit nothing extra.
@@ -136,18 +144,20 @@ func (m *model) runStream(ctx context.Context, body io.Reader, responseHeaders m
 		// Exception frame already emitted a PartError and set the finish
 		// reason to error. Upstream still emits a terminal finish chunk so
 		// consumers can flush usage/finish state, so we do the same.
-		c.emitFinish(ctx)
+		c.emitFinish(ctx, provider.StreamNativeFailedFinish)
 	default:
 		// Transport-level failure (incomplete frame, CRC mismatch, etc.).
 		// Synthesize a retryable APICallError so the orchestration layer
 		// can decide whether to retry.
 		retryable := true
 		sendStreamPart(ctx, out, provider.StreamPart{
-			Type: provider.PartError,
+			Type:        provider.PartError,
+			Disposition: provider.StreamFatalFailure,
 			APICallError: provider.NewAPICallError(provider.APICallErrorOptions{
 				Message:     fmt.Sprintf("bedrock: stream decode failure: %v", err),
 				IsRetryable: &retryable,
 				Cause:       err,
+				Stream:      &provider.StreamErrorDetails{Origin: origin},
 			}),
 		})
 	}
@@ -165,39 +175,68 @@ func sendStreamPart(ctx context.Context, ch chan<- provider.StreamPart, part pro
 }
 
 func (c *streamConsumer) handleFrame(hdr frameHeader, payload []byte) error {
-	// When IncludeRawChunks is set, emit the raw frame payload before
-	// interpreting it (matching upstream, which enqueues a `raw` chunk for
-	// every event before processing). Applies to every frame, including
-	// exception and unknown event types.
+	if hdr.MessageType == "error" {
+		return nil
+	}
+	// Emit raw chunks before interpreted events, including exceptions.
+	var raw json.RawMessage
 	if c.includeRaw {
-		if !sendStreamPart(context.Background(), c.out, provider.StreamPart{
-			Type:     provider.PartRaw,
-			RawValue: rawFrameValue(hdr, payload),
-		}) {
-			return nil
-		}
+		raw = rawFrameValue(hdr, payload)
 	}
 
 	// Exception frames (message-type=exception) carry a Bedrock error JSON.
 	if hdr.MessageType == "exception" {
-		var berr converseError
-		_ = json.Unmarshal(payload, &berr) // best-effort decode
-		apiErr := bedrockExceptionToAPIError(hdr.ExceptionType, berr, payload)
-		if !sendStreamPart(context.Background(), c.out, provider.StreamPart{
+		var fields map[string]json.RawMessage
+		err := json.Unmarshal(payload, &fields)
+		if err == nil && fields == nil {
+			err = errors.New("bedrock: stream exception is not an object")
+		}
+		var legacy converseError
+		_ = json.Unmarshal(payload, &legacy)
+		apiErr := bedrockExceptionToAPIError(hdr.ExceptionType, legacy.Message, payload, err)
+		if err != nil {
+			apiErr.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
+			if len(raw) > 0 && !json.Valid(raw) {
+				raw = nil
+			}
+		} else {
+			var message *string
+			nativeMessage := "Amazon Bedrock stream failed with " + hdr.ExceptionType
+			if json.Unmarshal(fields["message"], &message) == nil && message != nil {
+				nativeMessage = *message
+			}
+			apiErr.Stream = &provider.StreamErrorDetails{
+				Origin: provider.StreamErrorProvider, Message: nativeMessage, Type: new(hdr.ExceptionType),
+				StatusCode: apiErr.StatusCode, IsRetryable: apiErr.IsRetryable, Data: rawFrameValue(hdr, payload),
+			}
+		}
+		if c.streamException != nil {
+			apiErr, raw = c.streamException(c.ctx, hdr.ExceptionType, apiErr, raw)
+		}
+		if c.includeRaw && !sendStreamPart(c.ctx, c.out, provider.StreamPart{Type: provider.PartRaw, RawValue: raw}) {
+			return nil
+		}
+		if !sendStreamPart(c.ctx, c.out, provider.StreamPart{
 			Type:         provider.PartError,
 			APICallError: apiErr,
 		}) {
 			return nil
 		}
-		c.errorEmitted = true
 		// Match upstream: an error chunk flips the finish reason to "error".
 		// The terminal finish event is still emitted by runStream.
 		c.finish = provider.FinishReason{Unified: provider.FinishReasonError}
 		c.finishKnown = true
+		if err != nil {
+			return nil
+		}
 		// Bedrock closes the stream after an exception; stop consuming via
 		// our sentinel so runStream knows this is graceful termination
 		// (not a transport failure).
 		return errStreamTerminatedByException
+	}
+
+	if c.includeRaw && !sendStreamPart(c.ctx, c.out, provider.StreamPart{Type: provider.PartRaw, RawValue: raw}) {
+		return nil
 	}
 
 	// Event frames carry a JSON payload with one of the known event shapes
@@ -220,7 +259,7 @@ func (c *streamConsumer) handleFrame(hdr frameHeader, payload []byte) error {
 		// Forward unknown events as raw stream parts for visibility. Skip when
 		// includeRaw already emitted the raw frame above to avoid duplicates.
 		if !c.includeRaw {
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type:     provider.PartRaw,
 				RawValue: rawFrameValue(hdr, payload),
 			})
@@ -276,7 +315,7 @@ func (c *streamConsumer) handleContentBlockStart(payload []byte) error {
 			isJSONResponseTool: isJSON,
 		}
 		if !isJSON {
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type:     provider.PartToolInputStart,
 				ID:       toolCallID,
 				ToolName: tu.Name,
@@ -289,7 +328,7 @@ func (c *streamConsumer) handleContentBlockStart(payload []byte) error {
 	// record the block, matching upstream behavior. We could also pre-create
 	// the block here for parity:
 	c.blocks[ev.ContentBlockIndex] = &blockState{kind: blockKindText}
-	_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+	_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 		Type: provider.PartTextStart,
 		ID:   strconv.Itoa(ev.ContentBlockIndex),
 	})
@@ -312,7 +351,7 @@ func (c *streamConsumer) handleContentBlockDelta(payload []byte) error {
 		if block == nil {
 			block = &blockState{kind: blockKindText}
 			c.blocks[idx] = block
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type: provider.PartTextStart,
 				ID:   strconv.Itoa(idx),
 			})
@@ -322,7 +361,7 @@ func (c *streamConsumer) handleContentBlockDelta(payload []byte) error {
 			text = c.jsonExtractor.process(text)
 		}
 		if text != "" {
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type:  provider.PartTextDelta,
 				ID:    strconv.Itoa(idx),
 				Delta: text,
@@ -338,7 +377,7 @@ func (c *streamConsumer) handleContentBlockDelta(payload []byte) error {
 		}
 		block.jsonText += ev.Delta.ToolUse.Input
 		if !block.isJSONResponseTool {
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type:  provider.PartToolInputDelta,
 				ID:    block.toolCallID,
 				Delta: ev.Delta.ToolUse.Input,
@@ -352,7 +391,7 @@ func (c *streamConsumer) handleContentBlockDelta(payload []byte) error {
 		if block == nil {
 			block = &blockState{kind: blockKindReasoning}
 			c.blocks[idx] = block
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type: provider.PartReasoningStart,
 				ID:   strconv.Itoa(idx),
 			})
@@ -363,14 +402,14 @@ func (c *streamConsumer) handleContentBlockDelta(payload []byte) error {
 			// the complete opaque continuation once, at the block boundary.
 			block.redactedContent += rc.RedactedContent
 		case rc.Text != "":
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type:  provider.PartReasoningDelta,
 				ID:    strconv.Itoa(idx),
 				Delta: rc.Text,
 			})
 		case rc.Signature != "":
 			meta := jsonRawOrZero(ReasoningMetadata{Signature: rc.Signature})
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type:  provider.PartReasoningDelta,
 				ID:    strconv.Itoa(idx),
 				Delta: "",
@@ -381,7 +420,7 @@ func (c *streamConsumer) handleContentBlockDelta(payload []byte) error {
 			})
 		case rc.Data != "":
 			meta := jsonRawOrZero(ReasoningMetadata{RedactedData: rc.Data})
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type:  provider.PartReasoningDelta,
 				ID:    strconv.Itoa(idx),
 				Delta: "",
@@ -406,7 +445,7 @@ func (c *streamConsumer) handleContentBlockStop(payload []byte) error {
 	}
 	switch block.kind {
 	case blockKindText:
-		_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+		_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 			Type: provider.PartTextEnd,
 			ID:   strconv.Itoa(ev.ContentBlockIndex),
 		})
@@ -416,7 +455,7 @@ func (c *streamConsumer) handleContentBlockStop(payload []byte) error {
 			raw := jsonRawOrZero(map[string]string{"redactedContent": block.redactedContent})
 			metadata = provider.ProviderMetadata{"amazonBedrock": raw, "bedrock": raw}
 		}
-		_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+		_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 			Type:             provider.PartReasoningEnd,
 			ID:               strconv.Itoa(ev.ContentBlockIndex),
 			ProviderMetadata: metadata,
@@ -431,20 +470,20 @@ func (c *streamConsumer) handleContentBlockStop(payload []byte) error {
 			// text-end carrying the JSON. The runner side flips
 			// finishReason to stop via meta.usesJSONResponseTool.
 			c.jsonRespEmitted = true
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type: provider.PartTextStart, ID: strconv.Itoa(ev.ContentBlockIndex),
 			})
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type: provider.PartTextDelta, ID: strconv.Itoa(ev.ContentBlockIndex), Delta: input,
 			})
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type: provider.PartTextEnd, ID: strconv.Itoa(ev.ContentBlockIndex),
 			})
 		} else {
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type: provider.PartToolInputEnd, ID: block.toolCallID,
 			})
-			_ = sendStreamPart(context.Background(), c.out, provider.StreamPart{
+			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{
 				Type:       provider.PartToolCall,
 				ToolCallID: block.toolCallID,
 				ToolName:   block.toolName,
@@ -527,7 +566,7 @@ func (c *streamConsumer) handleMetadata(payload []byte) error {
 
 // emitFinish flushes the final finish event with the accumulated finish
 // reason, usage, and provider metadata. Called once per stream.
-func (c *streamConsumer) emitFinish(ctx context.Context) {
+func (c *streamConsumer) emitFinish(ctx context.Context, disposition provider.StreamDisposition) {
 	c.emittedFinish = true
 	if !c.finishKnown {
 		c.finish = provider.FinishReason{Unified: provider.FinishReasonOther}
@@ -565,6 +604,7 @@ func (c *streamConsumer) emitFinish(ctx context.Context) {
 	}
 	_ = sendStreamPart(ctx, c.out, provider.StreamPart{
 		Type:             provider.PartFinish,
+		Disposition:      disposition,
 		FinishReason:     &c.finish,
 		Usage:            usage,
 		ProviderMetadata: c.providerMD,
@@ -574,24 +614,29 @@ func (c *streamConsumer) emitFinish(ctx context.Context) {
 // bedrockExceptionToAPIError builds an APICallError from a Bedrock exception
 // frame. The exception type drives `IsRetryable` (throttling and 5xx are
 // retryable; validation/runtime are not).
-func bedrockExceptionToAPIError(exceptionType string, body converseError, raw []byte) *provider.APICallError {
+func bedrockExceptionToAPIError(exceptionType, message string, raw []byte, cause error) *provider.APICallError {
 	retryable := false
 	statusCode := 500
 	switch exceptionType {
-	case "throttlingException":
+	case "throttlingException", "ThrottlingException":
 		retryable = true
-		statusCode = 429
-	case "internalServerException", "modelStreamErrorException":
+		statusCode = http.StatusTooManyRequests
+	case "internalServerException", "InternalServerException":
 		retryable = true
-		statusCode = 500
-	case "validationException":
-		retryable = false
-		statusCode = 400
+		statusCode = http.StatusInternalServerError
+	case "modelStreamErrorException", "ModelStreamErrorException":
+		retryable = true
+		statusCode = http.StatusFailedDependency
+	case "serviceUnavailableException", "ServiceUnavailableException":
+		retryable = true
+		statusCode = http.StatusServiceUnavailable
+	case "validationException", "ValidationException":
+		statusCode = http.StatusBadRequest
 	default:
 		// Unknown exception types: default to non-retryable.
 		retryable = false
 	}
-	msg := body.Message
+	msg := message
 	if msg == "" {
 		msg = exceptionType
 		if exceptionType == "" {
@@ -603,5 +648,6 @@ func bedrockExceptionToAPIError(exceptionType string, body converseError, raw []
 		StatusCode:   statusCode,
 		ResponseBody: string(raw),
 		IsRetryable:  &retryable,
+		Cause:        cause,
 	})
 }

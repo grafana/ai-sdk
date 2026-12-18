@@ -47,8 +47,13 @@ model := bedrock.New(modelID,
 ```
 
 For deployments configured for Bedrock bearer-token authentication, use
-`WithBearerToken`. Do not combine application credentials and user-controlled
-model IDs without an authorization boundary.
+`WithBearerToken` for a static token or
+[`WithBearerTokenFunc`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/bedrock#WithBearerTokenFunc)
+when your application rotates tokens. A source is called with the request
+context on each attempt, including retries. Failures and empty tokens stop the
+request without falling back to environment tokens or SigV4. Configure
+`WithSigV4Only` to select signing instead. Do not combine application
+credentials and user-controlled model IDs without an authorization boundary.
 
 ### Bedrock Mantle Responses
 
@@ -82,13 +87,16 @@ with SigV4 service `bedrock-mantle`, using the standard AWS credential chain
 when credentials are not supplied explicitly.
 
 For a controlled bearer-authentication rollback, set `Config.APIKey` or
-`AWS_BEARER_TOKEN_BEDROCK`. Explicit bearer and AWS credential modes are
-mutually exclusive and fail closed when combined.
+`AWS_BEARER_TOKEN_BEDROCK`. Use `Config.BedrockTokenProvider` instead of a static key
+when the application owns token rotation. Explicit bearer and AWS credential
+modes are mutually exclusive and fail closed when combined.
 
 A custom `Config.BaseURL` must include the intended API prefix, such as
 `https://proxy.example.com/v1` or `https://proxy.example.com/openai/v1`. HTTP
-clients, retry settings, and static headers can be passed using `openai-go`
-request options.
+clients, retry settings, and static headers can be passed using OpenAI Go v4
+request options. If your code imports the SDK's Bedrock configuration or token
+provider types directly, use the v4 `bedrock` package with this constructor;
+v3 clients and request options are not interchangeable.
 
 The model reports provider identity `bedrock-mantle.responses`; Responses call
 options and continuation metadata remain under the `openai` namespace. Mantle

@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
-	openaisdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/packages/ssestream"
-	"github.com/openai/openai-go/v3/responses"
+	openaisdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/packages/ssestream"
+	"github.com/openai/openai-go/v4/responses"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -78,7 +78,7 @@ func TestConsumeStream_CancelStalledConsumer(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		consumeStream(ctx, items, nil, output, nil, buildResult{}, responses.ResponseNewParams{}, response, func() string { return "id" }, "openai")
+		consumeStream(ctx, items, nil, output, nil, buildResult{}, responses.ResponseNewParams{}, response, func() string { return "id" }, "openai", nil)
 	}()
 	require.Eventually(t, func() bool { return len(output) == cap(output) }, time.Second, time.Millisecond)
 	cancel()
@@ -111,7 +111,7 @@ func TestDoStream_SDKDecoderOwnership(t *testing.T) {
 				mu.Unlock()
 				return d
 			})
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/responses", r.URL.Path)
 				assert.Equal(t, "Bearer sdk-key", r.Header.Get("Authorization"))
 				assert.Equal(t, "client", r.Header.Get("X-SDK-Client"))
@@ -131,7 +131,7 @@ func TestDoStream_SDKDecoderOwnership(t *testing.T) {
 				assert.NoError(t, err)
 			}))
 			defer server.Close()
-			client := openaisdk.NewClient(option.WithAPIKey("sdk-key"), option.WithBaseURL(server.URL), option.WithHeader("X-SDK-Client", "client"), option.WithMaxRetries(0))
+			client := openaisdk.NewClient(option.WithAPIKey("sdk-key"), option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithHeader("X-SDK-Client", "client"), option.WithMaxRetries(0))
 			model := NewResponsesWithClient(client, "gpt-4o")
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()

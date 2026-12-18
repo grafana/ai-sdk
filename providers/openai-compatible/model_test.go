@@ -1310,7 +1310,7 @@ func TestDoStreamUsageIgnoresTotalTokensForGenericReasoningAccounting(t *testing
 	require.Equal(t, 10, *finish.Usage.OutputTokens.Reasoning)
 }
 
-func TestDoStreamProcessesFinalDataLineAtEOF(t *testing.T) {
+func TestDoStreamDiscardsUnterminatedFinishAtEOF(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1330,10 +1330,12 @@ func TestDoStreamProcessesFinalDataLineAtEOF(t *testing.T) {
 	parts := collectStreamParts(result)
 	finish := parts[len(parts)-1]
 	require.Equal(t, provider.PartFinish, finish.Type)
-	require.Equal(t, provider.FinishReasonStop, finish.FinishReason.Unified)
-	require.NotNil(t, finish.Usage)
-	require.Equal(t, 2, *finish.Usage.InputTokens.Total)
-	require.Equal(t, 3, *finish.Usage.OutputTokens.Total)
+	require.Equal(t, provider.FinishReasonError, finish.FinishReason.Unified)
+	require.Nil(t, finish.Usage.InputTokens.Total)
+	require.Nil(t, finish.Usage.OutputTokens.Total)
+	require.Equal(t, provider.PartError, parts[len(parts)-2].Type)
+	require.ErrorContains(t, parts[len(parts)-2].APICallError, "response stream ended without a finish reason")
+	require.Contains(t, parts, provider.StreamPart{Type: provider.PartTextDelta, ID: "txt-0", Delta: "hello"})
 }
 
 func TestDoStreamStructuredError(t *testing.T) {
@@ -1343,16 +1345,31 @@ func TestDoStreamStructuredError(t *testing.T) {
 		name        string
 		errorJSON   string
 		wantMessage string
+		wantStream  *provider.StreamErrorDetails
 	}{
 		{
 			name:        "custom error without message",
 			errorJSON:   `{"status":"failed","details":{"errorMessage":"blocked","extra":true},"note":"vendor"}`,
 			wantMessage: "openai: stream error:",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
 		},
 		{
 			name:        "OpenAI error preserves unknown fields",
 			errorJSON:   `{"message":"rate limited","type":"rate_limit","code":"slow_down","unknown":{"retryAfter":5}}`,
 			wantMessage: "openai: rate limited",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorProvider, Message: "rate limited", Type: new("rate_limit"), Code: json.RawMessage(`"slow_down"`), Data: json.RawMessage(`{"message":"rate limited","type":"rate_limit","code":"slow_down"}`)},
+		},
+		{
+			name:        "inferred retry does not change API call status",
+			errorJSON:   `{"message":"slow down","code":429,"isRetryable":false}`,
+			wantMessage: "openai: slow down",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorProvider, Message: "slow down", Code: json.RawMessage(`429`), StatusCode: 429, IsRetryable: true, Data: json.RawMessage(`{"message":"slow down","code":429}`)},
+		},
+		{
+			name:        "schema invalid code does not infer retry",
+			errorJSON:   `{"message":"Overloaded","code":{}}`,
+			wantMessage: "openai: Overloaded",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
 		},
 	}
 
@@ -1381,7 +1398,18 @@ func TestDoStreamStructuredError(t *testing.T) {
 			require.NotNil(t, errors[0].APICallError)
 			apiErr := errors[0].APICallError
 			require.Contains(t, apiErr.Message, tc.wantMessage)
+			require.NotNil(t, apiErr.Stream)
+			details, want := *apiErr.Stream, *tc.wantStream
+			if len(want.Data) != 0 {
+				assert.JSONEq(t, string(want.Data), string(details.Data))
+			} else {
+				assert.Empty(t, details.Data)
+				assert.Error(t, apiErr.Unwrap())
+			}
+			details.Data, want.Data = nil, nil
+			assert.Equal(t, want, details)
 			require.Equal(t, server.URL+"/chat/completions", apiErr.URL)
+			require.Zero(t, apiErr.StatusCode)
 			require.False(t, apiErr.IsRetryable)
 			require.Equal(t, []string{"test"}, apiErr.ResponseHeaders["X-Provider"])
 			require.JSONEq(t, tc.errorJSON, string(apiErr.Data))

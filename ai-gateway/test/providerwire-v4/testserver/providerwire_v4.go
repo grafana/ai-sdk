@@ -213,6 +213,15 @@ func (m *providerWireV4Model) DoStream(ctx context.Context, options provider.Cal
 			provider.StreamPart{Type: provider.PartToolInputDelta, ID: "call", Delta: "{"},
 			provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonInterrupted}, Usage: &provider.Usage{}},
 		)}, nil
+	case "stream-superseded-text-late-delta":
+		return &provider.StreamResult{Stream: scenarioStream(
+			provider.StreamPart{Type: provider.PartTextStart, ID: "0"},
+			provider.StreamPart{Type: provider.PartTextDelta, ID: "0", Delta: "Preamble"},
+			provider.StreamPart{Type: provider.PartTextStart, ID: "1"},
+			provider.StreamPart{Type: provider.PartTextDelta, ID: "0", Delta: " late"},
+			provider.StreamPart{Type: provider.PartTextEnd, ID: "1"},
+			provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}, Usage: &provider.Usage{}},
+		)}, nil
 	case "sequential-segments-anthropic", "sequential-segments-openai":
 		m.stats.recordSuccess(options)
 		return &provider.StreamResult{Stream: scenarioStream(scenarioSequentialSegments(m.kind)...)}, nil
@@ -496,7 +505,7 @@ type providerWireV4Scenario struct {
 func newProviderWireV4Scenario() (*providerWireV4Scenario, error) {
 	stats := &providerWireV4Stats{}
 	entries := make([]catalog.StaticEntry, 0, 32)
-	for _, id := range []string{"generated-files", "structured", "structured-invalid", "native-values", "native-empty", "native-partial", "native-absent", "reasoning-files", "reasoning", "sources", "citations", "custom", "unsupported-functionality", "success", "raw", "raw-usage", "raw-usage-empty", "blocking", "stream-errors", "stream-status-less", "stream-timeout", "stream-blocking", "unary-tools", "unary-tools-provider-executed", "unary-tools-dynamic", "stream-tools", "stream-tool-results", "stream-tool-arguments", "hosted-deferred", "hosted-deferred-error", "sequential-segments-anthropic", "sequential-segments-openai", "stream-interrupted"} {
+	for _, id := range []string{"generated-files", "structured", "structured-invalid", "native-values", "native-empty", "native-partial", "native-absent", "reasoning-files", "reasoning", "sources", "citations", "custom", "unsupported-functionality", "success", "raw", "raw-usage", "raw-usage-empty", "blocking", "stream-errors", "stream-status-less", "stream-timeout", "stream-blocking", "unary-tools", "unary-tools-provider-executed", "unary-tools-dynamic", "stream-tools", "stream-tool-results", "stream-tool-arguments", "hosted-deferred", "hosted-deferred-error", "sequential-segments-anthropic", "sequential-segments-openai", "stream-interrupted", "stream-superseded-text-late-delta"} {
 		entries = append(entries, catalog.StaticEntry{
 			Info:  catalog.ModelInfo{ID: id},
 			Model: &providerWireV4Model{kind: id, stats: stats},

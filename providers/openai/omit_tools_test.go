@@ -11,7 +11,7 @@ import (
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/schema"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -119,6 +119,27 @@ func TestOmitFromRequestTools_Requests(t *testing.T) {
 				assert.JSONEq(t, string(before), string(after))
 			})
 		}
+	}
+}
+
+func TestOmitFromRequestTools_AdditionalToolsHistory(t *testing.T) {
+	for _, mode := range []string{"generate", "stream"} {
+		t.Run(mode, func(t *testing.T) {
+			tools := additionalReplayTools()[:1]
+			tools[0].ProviderOptions = provider.BuildProviderOptions(OpenAIToolOptions{
+				OmitFromRequestTools: true,
+				DeferLoading:         new(true),
+			})
+			history := additionalOptions(t, `{"openai":{"additionalTools":[{"type":"function","name":"lookup","parameters":{}}]}}`)
+			body := captureAdditionalToolsRequest(t, provider.CallOptions{
+				Tools:  tools,
+				Prompt: additionalResultPrompt(history),
+			}, mode == "stream")
+
+			assert.JSONEq(t, "[]", string(body.Tools))
+			want := additionalResult + "," + additionalToolItem("["+additionalFunction+"]")
+			assert.JSONEq(t, "["+want+"]", string(body.Input))
+		})
 	}
 }
 

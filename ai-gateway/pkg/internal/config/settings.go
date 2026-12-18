@@ -35,8 +35,8 @@ const (
 	// MaxExtensionsBytes bounds the operator extension setting, for the same
 	// reason.
 	MaxExtensionsBytes = 64 << 10
-	// ProviderResponseHeaderTimeout bounds the wait for a model provider's
-	// response headers.
+	// ProviderResponseHeaderTimeout bounds the wait for streaming inference
+	// and probe response headers.
 	ProviderResponseHeaderTimeout = 10 * time.Second
 	// ProviderResponseBytes bounds a model provider response body that is not
 	// a stream. Streams are decoded incrementally and bounded by time.
@@ -60,6 +60,11 @@ const CustomEndpointsSetting = "custom_endpoints"
 // configuration document.
 const ExtensionsSetting = "extensions"
 
+// InferenceRequestBudgetSetting is the setting key for the inference execution budget.
+const InferenceRequestBudgetSetting = "inference_request_budget"
+
+const defaultInferenceRequestBudget = 4*time.Minute + 30*time.Second
+
 // AgentObservabilityTokenSetting is the setting key of the Agent
 // Observability bearer token. The token is read only by ResolveAuthSecret,
 // after the other settings and the model configuration are validated.
@@ -77,10 +82,12 @@ type AgentObservabilitySettings struct {
 type Settings struct {
 	// ModelCatalog is the operator catalog document. Without one, see
 	// [Settings.HasModelCatalog], the Gateway serves no configured models.
-	ModelCatalog       string
-	Extensions         string
-	Access             auth.AccessPolicy
-	AgentObservability AgentObservabilitySettings
+	ModelCatalog string
+	Extensions   string
+	// InferenceRequestBudget bounds each logical inference call.
+	InferenceRequestBudget time.Duration
+	Access                 auth.AccessPolicy
+	AgentObservability     AgentObservabilitySettings
 	// Endpoints are the custom endpoints customers may use.
 	Endpoints outbound.CustomEndpoints
 }
@@ -129,12 +136,25 @@ func (e *environment) bool(key string, fallback bool) bool {
 	return parsed
 }
 
+func (e *environment) duration(key string, fallback time.Duration) time.Duration {
+	name, value, ok := e.raw(key)
+	if !ok {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil || parsed <= 0 {
+		e.invalid(name)
+	}
+	return parsed
+}
+
 // ParseSettings reads and validates the plugin settings from the environment.
 func ParseSettings(lookupEnv LookupEnv) (Settings, error) {
 	env := environment{lookup: lookupEnv}
 	settings := Settings{
-		ModelCatalog: env.string(ModelCatalogSetting, ""),
-		Extensions:   env.string(ExtensionsSetting, ""),
+		ModelCatalog:           env.string(ModelCatalogSetting, ""),
+		Extensions:             env.string(ExtensionsSetting, ""),
+		InferenceRequestBudget: env.duration(InferenceRequestBudgetSetting, defaultInferenceRequestBudget),
 		AgentObservability: AgentObservabilitySettings{
 			Enabled:  env.bool("agento11y_enabled", false),
 			Protocol: AgentObservabilityProtocol(env.string("agento11y_protocol", string(AgentObservabilityGRPC))),
@@ -237,7 +257,15 @@ func (settings AgentObservabilitySettings) ResolveAuthSecret(lookupEnv LookupEnv
 // source; this prevents NewClient from importing ambient identity, tags,
 // headers, endpoints, auth, or capture policy behind the validated settings.
 func (settings AgentObservabilitySettings) ValidateAmbientEnvironment(lookupEnv LookupEnv) error {
-	if !settings.Enabled || lookupEnv == nil {
+	if !settings.Enabled {
+		return nil
+	}
+	return ValidateAgentSDKEnvironment(lookupEnv)
+}
+
+// ValidateAgentSDKEnvironment rejects ambient capture and transport overrides.
+func ValidateAgentSDKEnvironment(lookupEnv LookupEnv) error {
+	if lookupEnv == nil {
 		return nil
 	}
 	for _, name := range ambientAgentObservabilityEnvironment {

@@ -103,6 +103,9 @@ func TestVertexTokenExchange_Lifetime(t *testing.T) {
 					select {
 					case err := <-done:
 						require.ErrorContains(t, err, tc.want.Error())
+						if tc.clientTimeout == 0 {
+							assert.NotErrorIs(t, err, ErrVertexTokenSource)
+						}
 					case <-time.After(testTimeout):
 						require.FailNow(t, "token exchange did not stop")
 					}

@@ -63,9 +63,25 @@ func (m *model) signRequest(ctx context.Context, req *http.Request) error {
 		req.Header.Set("User-Agent", userAgentSuffix)
 	}
 
-	// Bearer-token shortcut.
-	if m.bearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+m.bearerToken)
+	token := m.bearerToken
+	if m.bearerTokenFunc != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		resolved, err := m.bearerTokenFunc(ctx)
+		if err != nil {
+			return provider.NewAPICallError(provider.APICallErrorOptions{Message: "bedrock: resolving bearer token failed", Cause: err})
+		}
+		token = strings.TrimSpace(resolved)
+		if token == "" {
+			return provider.NewAPICallError(provider.APICallErrorOptions{Message: "bedrock: bearer token source returned an empty token"})
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 		return nil
 	}
 
@@ -111,6 +127,9 @@ func (m *model) signRequest(ctx context.Context, req *http.Request) error {
 
 	signer := v4.NewSigner()
 	if err := signer.SignHTTP(ctx, creds, req, payloadHash, m.resolveSigningService(), m.region, nowSigner()); err != nil {
+		if m.sigV4Only {
+			return fmt.Errorf("bedrock: could not sign request with AWS SigV4")
+		}
 		return fmt.Errorf("bedrock: signing request: %w", err)
 	}
 	return nil

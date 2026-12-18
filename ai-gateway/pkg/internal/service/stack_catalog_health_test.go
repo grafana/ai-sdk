@@ -220,6 +220,50 @@ func TestCatalogHealthChecker_Bounds(t *testing.T) {
 	})
 }
 
+func TestCatalogHealthChecker_MixedProviderProbeSlots(t *testing.T) {
+	stack := testStackCatalog()
+	stack.Spec.Providers["a-vertex"] = v1alpha1.Provider{Type: "vertex", Project: new("saved-project"), Location: new("unmapped-region")}
+	stack.Keys["a-vertex"] = savedVertexStack(t, "health-cap@example.invalid").Keys["claude"]
+	for i := range healthMaxProviders {
+		name := fmt.Sprintf("z-openai-%02d", i)
+		stack.Spec.Providers[name] = v1alpha1.Provider{Type: "openai"}
+		stack.Keys[name] = "extra-key"
+	}
+	route := stack.Spec.Models["balanced"]
+	route.Fallback = append(route.Fallback, v1alpha1.Target{Provider: "a-vertex", Publisher: new("anthropic"), Model: "claude-sonnet-4-6"})
+	stack.Spec.Models["balanced"] = route
+	var direct, openAI, oauth, publisher atomic.Int32
+	checker := NewCatalogHealthChecker(selectionTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"data":[{"id":"gpt-large"},{"id":"gpt-small"}]}`
+		switch r.URL.Host {
+		case "oauth2.googleapis.com":
+			oauth.Add(1)
+			body = `{"access_token":"health-cap-token","token_type":"Bearer","expires_in":3600}`
+		case "aiplatform.googleapis.com":
+			publisher.Add(1)
+			body = `{"publisherModels":[]}`
+		case "api.anthropic.com":
+			direct.Add(1)
+			body = `{"data":[{"id":"claude-sonnet"}],"has_more":false}`
+		case "api.openai.com":
+			openAI.Add(1)
+		default:
+			t.Error("unsupported provider used a probe slot")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}), outbound.CustomEndpoints{})
+	got, err := checker.Check(t.Context(), "stack", stack)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, direct.Load())
+	assert.EqualValues(t, 1, oauth.Load())
+	assert.EqualValues(t, 1, publisher.Load())
+	assert.EqualValues(t, healthMaxProviders-2, openAI.Load())
+	assert.Len(t, got.Providers, healthMaxProviders+3)
+	assert.Equal(t, HealthOK, got.Providers["a-vertex"])
+	assert.Equal(t, HealthNotChecked, got.Providers[fmt.Sprintf("z-openai-%02d", healthMaxProviders-2)])
+	assert.Equal(t, ModelHealth{Primary: HealthOK, Fallback: []HealthStatus{HealthOK, HealthNotChecked}}, got.Models["balanced"])
+}
+
 func TestCatalogHealthChecker_ListedCustomEndpoint(t *testing.T) {
 	endpoints, err := outbound.ParseCustomEndpoints("https://anthropic-proxy.example.com/team")
 	require.NoError(t, err)

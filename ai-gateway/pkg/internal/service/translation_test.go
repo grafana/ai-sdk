@@ -112,7 +112,7 @@ func translationCatalog(t *testing.T, client *http.Client) *Catalog {
 		"local":             {Type: "openai-compatible", APIKey: "configured-local", BaseURL: "https://" + translationCompatHost + "/v1", ProviderName: "my-vllm.chat"},
 		"unnamed":           {Type: "openai-compatible", APIKey: "configured-unnamed", BaseURL: "https://" + translationCompatHost + "/v1"},
 	}
-	created, err := BuildCatalog(file, providers, client, identityModelFactory)
+	created, err := BuildCatalog(t.Context(), file, providers, client, identityModelFactory)
 	require.NoError(t, err)
 	return created
 }

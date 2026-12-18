@@ -1,7 +1,7 @@
-import React, { KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
+import React, { KeyboardEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { IconButton, Input, useStyles2 } from '@grafana/ui';
+import { IconButton, Input, Text, useFieldContext, useStyles2 } from '@grafana/ui';
 import { providerListingErrorMessage, ProviderModelListing } from '../../api/modelCatalogs';
 
 type Listing =
@@ -16,19 +16,42 @@ const MESSAGES: Record<ProviderModelListing['status'], string> = {
   notChecked: 'This provider listing is unavailable.',
 };
 
+const BEDROCK_MESSAGES: Record<ProviderModelListing['status'], string> = {
+  ok: 'The Bedrock inventory is empty. You can still enter an ID or ARN.',
+  partial: 'The Bedrock listing is incomplete. You can still enter an exact ID or ARN.',
+  invalidKey: 'Bedrock rejected the saved credential. You can still enter an ID or ARN.',
+  unreachable: 'Bedrock could not be reached. You can still enter an ID or ARN.',
+  refused: 'Bedrock did not return a usable listing. You can still enter an ID or ARN.',
+  notChecked: 'The Bedrock listing was not checked. You can still enter an ID or ARN.',
+};
+
+const VERTEX_EMPTY_MESSAGES: Record<ProviderModelListing['status'], string> = {
+  ok: 'No models returned. Enter a model ID manually.',
+  partial: 'No suggestions from this listing. Enter a model ID manually.',
+  invalidKey: 'Saved credential rejected. Replace it or enter a model ID.',
+  unreachable: 'Could not reach the provider. Enter a model ID manually.',
+  refused: 'Could not list models. Enter a model ID manually.',
+  notChecked: 'Model listing unavailable. Enter a model ID manually.',
+};
+
 interface Props {
   label: string;
+  bedrock?: boolean;
   value: string;
   onChange: (id: string) => void;
   onBlur?: () => void;
   disabled?: boolean;
   listModels: () => Promise<ProviderModelListing>;
+  vertex?: boolean;
 }
 
 /** ModelPicker accepts an exact provider model ID and suggests matches from the saved account. */
-export function ModelPicker({ label, value, onChange, onBlur, disabled, listModels }: Props) {
+export function ModelPicker({ label, value, onChange, onBlur, disabled, listModels, vertex, bedrock }: Props) {
   const s = useStyles2(getStyles);
   const listId = useId();
+  const hintId = useId();
+  const fieldDescription = useFieldContext()['aria-describedby'];
+  const description = vertex ? [fieldDescription, hintId].filter(Boolean).join(' ') : undefined;
   const input = useRef<HTMLInputElement>(null);
   const activeOption = useRef<HTMLLIElement>(null);
   const generation = useRef(0);
@@ -46,8 +69,8 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
       ? 'Loading provider models…'
       : listing?.kind === 'failed'
         ? listing.message
-        : result && (result.status !== 'ok' || ids.length === 0)
-          ? MESSAGES[result.status]
+        : result && (ids.length === 0 || (!vertex && result.status !== 'ok'))
+          ? (vertex ? VERTEX_EMPTY_MESSAGES : bedrock ? BEDROCK_MESSAGES : MESSAGES)[result.status]
           : undefined;
 
   useEffect(() => {
@@ -55,6 +78,11 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
       activeOption.current?.scrollIntoView?.({ block: 'nearest' });
     }
   }, [active]);
+
+  const invalidate = useCallback(() => {
+    generation.current++;
+  }, []);
+  useEffect(() => invalidate, [invalidate]);
 
   const show = async () => {
     if (open) {
@@ -75,7 +103,7 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
   };
 
   const close = () => {
-    generation.current++;
+    invalidate();
     setListing(undefined);
     setHighlight(-1);
   };
@@ -117,17 +145,18 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
     }
   };
 
-  return (
+  const picker = (
     <div className={s.anchor}>
       <Input
         ref={input}
         role="combobox"
         aria-label={label}
         aria-autocomplete="list"
+        aria-describedby={description}
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-activedescendant={active === undefined ? undefined : `${listId}-${highlight}`}
-        placeholder="Search or enter a model ID"
+        placeholder={bedrock ? 'Search or enter a Bedrock ID or ARN' : 'Search or enter a model ID'}
         autoComplete="off"
         value={value}
         disabled={disabled}
@@ -135,7 +164,9 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
         onChange={(event) => {
           onChange(event.currentTarget.value);
           setHighlight(-1);
-          void show();
+          if (!vertex) {
+            void show();
+          }
         }}
         onBlur={() => {
           close();
@@ -177,7 +208,7 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
             className={s.list}
             id={listId}
             role="listbox"
-            aria-label="Available provider models"
+            aria-label={vertex ? 'Anthropic Claude suggestions' : 'Available provider models'}
             aria-busy={listing.kind === 'loading'}
           >
             {matches.map((id, index) => (
@@ -199,9 +230,21 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
       )}
     </div>
   );
+
+  return vertex ? (
+    <div className={s.pickerField}>
+      {picker}
+      <Text id={hintId} color="secondary" variant="bodySmall">
+        Suggestions don’t verify project access.
+      </Text>
+    </div>
+  ) : (
+    picker
+  );
 }
 
 const getStyles = (theme: GrafanaTheme2) => ({
+  pickerField: css({ display: 'flex', flexDirection: 'column', minWidth: 0 }),
   anchor: css({ position: 'relative' }),
   popup: css({
     position: 'absolute',

@@ -79,6 +79,36 @@ func TestValue_CorrectType(t *testing.T) {
 	assert.Equal(t, "Lasagna", recipe.Name)
 }
 
+func TestObject_SystemMessages(t *testing.T) {
+	ctx := context.Background()
+	var prompt []provider.Message
+	model := &valTestModel{
+		streamFunc: func(_ context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
+			prompt = opts.Prompt
+			return &provider.StreamResult{Stream: valTextStream(`{"name":"Pizza"}`)}, nil
+		},
+	}
+	out, err := output.Object[valRecipe](valNameSchema(t))
+	require.NoError(t, err)
+	messages := []provider.Message{provider.NewSystemMessage("Be brief."), provider.UserText("Recipe")}
+	input := aisdk.WithModelMessages(messages...)
+
+	_, err = output.GenerateObject[valRecipe](ctx, model, out, input)
+	assert.ErrorContains(t, err, "System messages are not allowed")
+	streamed := output.StreamObject[valRecipe](ctx, model, out, input)
+	for range streamed.FullStream() {
+	}
+	assert.ErrorContains(t, streamed.Err(), "System messages are not allowed")
+	assert.Empty(t, prompt)
+
+	generated, err := output.GenerateObject[valRecipe](ctx, model, out, input, aisdk.WithAllowSystemInMessages(true))
+	require.NoError(t, err)
+	value, err := generated.Object()
+	require.NoError(t, err)
+	assert.Equal(t, valRecipe{Name: "Pizza"}, value)
+	assert.Equal(t, messages, prompt)
+}
+
 func TestValue_TypeMismatch(t *testing.T) {
 	model := &valTestModel{
 		streamFunc: func(_ context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {

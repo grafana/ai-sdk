@@ -19,6 +19,7 @@
       "@ai-sdk/amazon-bedrock",
       "@ai-sdk/anthropic",
       "@ai-sdk/gateway",
+      "@ai-sdk/google-vertex",
       "@ai-sdk/openai",
       "@ai-sdk/openai-compatible",
       "@ai-sdk/provider",
@@ -136,6 +137,22 @@
         "matchDepTypes": ["dependencies", "peerDependencies", "optionalDependencies"],
         "matchUpdateTypes": ["major"],
         "groupName": "npm major dependencies",
+        "schedule": ["before 5am on Monday"],
+        "automerge": false
+      },
+      {
+        "description": "Gateway frontend TypeScript and ESLint toolchain majors must move together: group them and require human review. Keep after the devDependencies rule so automerge stays disabled",
+        "matchDatasources": ["npm"],
+        "matchFileNames": ["ai-gateway/package.json"],
+        "matchPackageNames": [
+          "typescript",
+          "eslint",
+          "@typescript-eslint/**",
+          "typescript-eslint",
+          "@stylistic/eslint-plugin"
+        ],
+        "matchUpdateTypes": ["major"],
+        "groupName": "npm TypeScript and ESLint toolchain major updates",
         "schedule": ["before 5am on Monday"],
         "automerge": false
       },

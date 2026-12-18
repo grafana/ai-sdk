@@ -1,6 +1,9 @@
 package mediatype
 
-import "encoding/base64"
+import (
+	"encoding/base64"
+	"strings"
+)
 
 const (
 	defaultSniffBytes = 18
@@ -78,9 +81,39 @@ var signatureCatalog = [...]signature{
 
 // Detect identifies the media type from a bounded prefix of raw or base64 data.
 func Detect(data []byte, encoded, topLevel string) string {
-	bytes := decodePrefix(data, encoded, defaultSniffBytes)
+	return detect(topLevel, func(limit int) []byte {
+		return decodePrefix(data, encoded, limit)
+	})
+}
+
+// DetectTextPrefix detects a media type from literal or base64 byte prefixes.
+// readPrefix returns at most the requested byte count and whether more text remains.
+func DetectTextPrefix(topLevel string, encoded bool, readPrefix func(int) (string, bool)) string {
+	return detect(topLevel, func(limit int) []byte {
+		if !encoded {
+			prefix, _ := readPrefix(limit)
+			return []byte(prefix)
+		}
+		prefix, truncated := readPrefix(base64.StdEncoding.EncodedLen(limit))
+		if decoded := decodePrefix(nil, prefix, limit); decoded != nil {
+			return decoded
+		}
+		if !truncated || strings.Contains(prefix, "=") || !strings.ContainsAny(prefix, "\r\n") {
+			return nil
+		}
+		prefix = strings.ReplaceAll(strings.ReplaceAll(prefix, "\r", ""), "\n", "")
+		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+		if len(prefix)%4 != 1 || !strings.ContainsRune(alphabet, rune(prefix[len(prefix)-1])) {
+			return nil
+		}
+		return decodePrefix(nil, prefix[:len(prefix)-1], limit)
+	})
+}
+
+func detect(topLevel string, readPrefix func(int) []byte) string {
+	bytes := readPrefix(defaultSniffBytes)
 	if hasID3(bytes) {
-		bytes = stripID3(decodePrefix(data, encoded, id3ScanBytes))
+		bytes = stripID3(readPrefix(id3ScanBytes))
 	}
 	return MatchPrefix(bytes, signatures(topLevel)...)
 }
@@ -109,7 +142,7 @@ func decodePrefix(data []byte, encoded string, maxBytes int) []byte {
 	if encoded == "" {
 		return nil
 	}
-	maxChars := ((maxBytes + 2) / 3) * 4
+	maxChars := base64.StdEncoding.EncodedLen(maxBytes)
 	if len(encoded) > maxChars {
 		encoded = encoded[:maxChars]
 	}
@@ -131,11 +164,15 @@ func hasID3(data []byte) bool {
 }
 
 func stripID3(data []byte) []byte {
+	const headerSize = 10
+	if len(data) < headerSize {
+		return nil
+	}
 	size := (int(data[6]&0x7f) << 21) |
 		(int(data[7]&0x7f) << 14) |
 		(int(data[8]&0x7f) << 7) |
 		int(data[9]&0x7f)
-	offset := size + 10
+	offset := size + headerSize
 	if offset > len(data) {
 		return nil
 	}

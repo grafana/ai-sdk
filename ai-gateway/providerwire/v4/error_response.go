@@ -191,6 +191,9 @@ func definitionForError(value safeError) errorDefinition {
 			definition.message = message
 		}
 	}
+	if value.category == safeBYOKCredentials && value.reason == byokBedrockSessionToken {
+		definition.message = "providerOptions.gateway.byok.bedrock does not support sessionToken"
+	}
 	return definition
 }
 

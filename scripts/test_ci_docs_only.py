@@ -118,9 +118,9 @@ class DocsOnlyTest(unittest.TestCase):
         self.assertFalse(ci_docs_only.docs_only('', self.base))
         self.assertFalse(ci_docs_only.docs_only('--help', self.base))
 
-    def test_output_fails_closed_and_push_never_classifies(self):
+    def test_output_fails_closed_and_only_pull_requests_classify(self):
         output = self.root / 'output'
-        for event, error in [('push', None), ('pull_request', OSError()),
+        for event, error in [('push', None), ('merge_group', None), ('pull_request', OSError()),
                              ('pull_request', subprocess.CalledProcessError(1, 'git')),
                              ('pull_request', UnicodeError())]:
             with self.subTest(event=event, error=error):
@@ -128,7 +128,7 @@ class DocsOnlyTest(unittest.TestCase):
                 with patch.dict(os.environ, {'GITHUB_EVENT_NAME': event, 'GITHUB_OUTPUT': str(output)}):
                     with patch.object(ci_docs_only, 'docs_only', side_effect=error, return_value=True) as classifier:
                         ci_docs_only.main()
-                        if event == 'push':
+                        if event != 'pull_request':
                             classifier.assert_not_called()
                 self.assertEqual(output.read_text(), 'docs_only=false\n')
 

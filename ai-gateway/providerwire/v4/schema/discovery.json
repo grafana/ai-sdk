@@ -8,7 +8,8 @@
       "properties": {
         "providerInstance": { "type": "string", "minLength": 1, "maxLength": 2048 },
         "provider": { "type": "string", "minLength": 1, "maxLength": 2048 },
-        "providerModelId": { "type": "string", "minLength": 1, "maxLength": 2048 }
+        "providerModelId": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "publisher": { "type": "string", "minLength": 1 }
       }
     }
   },

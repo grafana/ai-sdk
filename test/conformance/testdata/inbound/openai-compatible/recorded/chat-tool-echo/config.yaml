@@ -1,0 +1,30 @@
+model: gpt-4.1-mini
+prompt: Call echo_palette with a sunrise palette of orange and pink, matte style, and warm label. Then report the receipt from the tool result.
+stopWhenStepCount: 2
+providerOptions:
+  openai-compatible:
+    max_tokens: 112
+tools:
+  echo_palette:
+    description: Echo the supplied palette arguments and return a short receipt.
+    inputSchema:
+      type: object
+      properties:
+        palette:
+          type: object
+          properties:
+            name: {type: string}
+            colors:
+              type: array
+              items: {type: string}
+            options:
+              type: object
+              properties:
+                style: {type: string}
+                label: {type: string}
+              required: [style, label]
+              additionalProperties: false
+          required: [name, colors, options]
+          additionalProperties: false
+      required: [palette]
+      additionalProperties: false

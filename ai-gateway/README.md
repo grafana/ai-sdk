@@ -1,8 +1,9 @@
 # Grafana AI Gateway
 
 Grafana AI Gateway is a Grafana app that gives your applications one API for
-models from Anthropic, OpenAI and OpenAI-compatible providers. You publish
-models under stable names, with aliases and fallbacks, and keep provider keys
+models from Anthropic, Amazon Bedrock Converse and Mantle, Microsoft Foundry,
+OpenAI and OpenAI-compatible providers. You publish models under stable names,
+with aliases and fallbacks, and keep provider keys
 in Grafana's configuration. Applications call the Gateway through your Grafana
 instance with a Grafana credential, using the
 [Go client](../docs/providers/grafana-gateway.md) or the Vercel AI SDK Gateway
@@ -15,9 +16,8 @@ client.
   this on Grafana's nightly image.
 - The `appplugins.loadAppManifest`, `appplugins.registerAPIServer` and
   `grafana.useRouterMiddleware` feature toggles. The last one is experimental.
-- The plugin is published only to the dev plugin catalog for Grafana Cloud.
-  For other Grafana instances, build it from this directory and allow it as an
-  unsigned plugin.
+- For self-hosted Grafana, build the plugin from this repository and allow it
+  as an unsigned plugin.
 
 ## Install
 
@@ -75,9 +75,10 @@ models:
         model: gpt-5
 ```
 
-Each provider needs a `type` (`anthropic`, `openai` or `openai-compatible`)
-and an `apiKeyEnv`. An `openai-compatible` provider also needs a `baseURL`;
-the other types use it to replace the provider's default endpoint. Set
+`anthropic`, `openai` and `openai-compatible` providers require `apiKeyEnv`.
+An `openai-compatible` provider also needs `baseURL`; the other API-key types
+use it to replace the provider's default endpoint. For a `vertex` provider, see
+[Use Claude on Vertex AI in the operator catalog](../docs/guides/gateway-authentication.md#use-claude-on-vertex-ai-in-the-operator-catalog). Set
 `supportsStructuredOutputs: true` on an `openai-compatible` provider to send
 schema requests as JSON-schema response formats instead of JSON mode. It
 defaults to `false`, and setting it to `true` on other types fails at startup.
@@ -90,6 +91,76 @@ Each model needs a `name` and a `primary` provider and model. Applications
 select it by its ID, such as `balanced`, or by one of its `aliases`. When the
 primary model fails before it starts answering, the Gateway tries the
 `fallback` models in order.
+
+### Serve every model of an operator provider
+
+Set `serveAllModels: true` on an `anthropic`, `openai`, or
+`openai-compatible` provider to serve its unlisted models. Vertex providers
+remain listed-only: startup rejects the opt-in, but still checks their
+blocklists against listed targets. Bedrock Converse and Mantle are listed-only
+and reject both serving settings. For example:
+
+```yaml
+providers:
+  team-openai:
+    type: openai
+    apiKeyEnv: GF_PLUGIN_OPENAI_API_KEY
+    serveAllModels: true
+    modelBlocklist: [gpt-example]
+models: {}
+```
+
+The Gateway checks listed IDs and aliases first. On a miss it splits
+`<provider-instance>/<model-id>` at the first slash, so a call to
+`team-openai/org/new-model` uses the server-held account for `team-openai` and
+sends `org/new-model` to that provider as-is. Instance names for opted-in
+providers cannot contain slashes. Unlisted models do not inherit fallbacks or
+Anthropic skills and server fallback permissions from listed models; callers
+can still add eligible models explicitly with `gateway.models`.
+
+Without the switch, a provider serves only its listed models. Omitting
+`modelBlocklist` or setting it to `[]` blocks nothing. List up to 128 distinct,
+case-sensitive backend IDs, not aliases or globs. Listed IDs, aliases,
+blocklist entries, and both parts of unlisted lookup (the full selector and
+its backend ID) use the same format: 1–320 ASCII bytes, starting with a letter
+or digit, then letters, digits, `.`, `_`, `:`, `/`, `@`, `+`, or `-`.
+A blocked or invalid unlisted selector returns model not found without a
+provider call.
+
+Include a `models` map; it can be empty only when at least one provider opts
+in. Even when the switch is off, startup refuses a blocked ID used by a
+primary, Gateway fallback, or `serverFallbacks.models` on the same instance.
+With a nonempty blocklist, it also refuses `serverFallbacks.allowDefault: true`
+because Anthropic chooses the model. Provider-hosted tool options are not
+covered by the blocklist.
+
+Authorized `/config` requests return listed models and any eligible IDs from a
+bounded provider inventory. Inventory is best effort and cached for 30 seconds;
+a model does not have to appear in discovery to be callable.
+
+### Configure an operator Bedrock model
+
+Operator Bedrock Converse routes use the deployment's AWS workload credentials.
+See [Bedrock configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-model).
+Saved stack catalogs instead use their own [saved Bedrock credentials](docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api).
+
+### Configure an operator Bedrock Mantle model
+
+Use `type: bedrock-mantle` with a `region` on each named instance and list the
+Mantle model IDs it serves. The plugin signs Responses requests with its AWS
+workload credentials. Mantle is operator-only: no BYOK, saved catalogs, bearer
+keys, custom endpoints or unlisted selection. It works through ProviderWire V4
+and both existing native protocol subsets; the Gateway does not expose a
+Responses endpoint. See [Mantle configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-mantle-model).
+
+### Configure Claude on Microsoft Foundry
+
+Add a named `azure-foundry` instance with an HTTPS `baseURL` and an
+`apiKeyEnv` reference. Listed primary or fallback targets specify both the
+canonical Claude `model` and its Foundry `deployment` name. See
+[Foundry configuration and limits](../docs/providers/grafana-gateway.md#configure-claude-on-microsoft-foundry).
+Foundry is operator-only and API-key-only; it does not support unlisted
+models, Entra identity, request BYOK, or saved stack catalogs.
 
 ### Allow Anthropic server-side fallbacks
 
@@ -162,6 +233,15 @@ environment set `GF_PLUGIN_MODEL_CATALOG` to the catalog YAML instead; if their
 settings cannot contain newlines, pass the catalog as single-line JSON, which is
 also valid YAML. If the file that `$__file{}` names is missing or unreadable,
 Grafana itself fails to start.
+
+Set `inference_request_budget` in the plugin section (or
+`GF_PLUGIN_INFERENCE_REQUEST_BUDGET` in the plugin environment) to a positive
+duration such as `4m30s`, the default. It applies to unary and streaming
+inference in both operator and stack catalogs. An unset or empty value uses
+the default; the budget cannot be disabled. The Gateway imposes no separate
+maximum on the configured duration, but an earlier incoming deadline still
+takes precedence. See [Request duration](#request-duration) for how Grafana
+versions differ.
 
 The Gateway checks its settings and the catalog when Grafana starts it. If
 something is wrong, it does not start, and Grafana's log says why.
@@ -249,12 +329,16 @@ deletes the old secret, and deleting the catalog deletes its secrets.
 - `spec.providers` must contain at least one provider. `spec.models` can be an
   empty map. Without an eligible provider listing, discovery then returns
   `{"models":[]}`. Calls return the unknown-model error unless a provider
-  serves unlisted models. The operator
-  `model_catalog` setting still requires at least one provider and one model
+  serves unlisted models. The [operator catalog](#serve-every-model-of-an-operator-provider)
+  also allows an empty model map if a provider opts in
   when set.
 - Each provider needs exactly one secure value with the provider's name. Reads
   return secret names, never keys. Updates can omit `secure` to keep the stored
   keys, and `remove` a key only together with its provider.
+  See [Save a Claude on Vertex account](../docs/guides/gateway-authentication.md#save-a-claude-on-vertex-account)
+  for the Vertex API fields and write-only credential, or
+  [Save a Bedrock provider](docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api)
+  for Bedrock's region and credential bundle.
 - Catalogs aren't in folders. Viewers and Editors can read them (`aigateway:catalogreader`)
   and Admins can write them (`aigateway:catalogwriter`).
 - The Gateway validates every create and update, so writes fail while the
@@ -274,14 +358,17 @@ enable serving in one API update, set `serveAllModels: true` and optionally `mod
 on that provider in `spec.providers`.
 The blocklist applies to language-model routing and matches exact,
 case-sensitive backend IDs on that provider instance, not prefixes or other
-accounts. It does not cover provider-hosted tool options that name their own
+accounts. On Vertex, entries use `anthropic/<model-id>` and also match IDs
+that resolve to the same backend within that publisher.
+The blocklist does not cover provider-hosted tool options that name their own
 model. The blocklist stays saved when you turn unlisted serving off. A listed
 model's primary or fallback cannot use a blocked target. Removing a listed
 model does not block its backend ID; add the ID to the blocklist to stop
 serving it through that instance.
 
 Call an unlisted model as `<provider-instance>/<model-id>`, for example
-`team-openai/gpt-5` for the instance named `team-openai`. Catalog Chat
+`team-openai/gpt-5` for the instance named `team-openai`. Vertex requires
+`<provider-instance>/anthropic/<model-id>`. Catalog Chat
 Completions accepts the same selector in its `model` field. A listed ID or
 alias wins if it matches the full selector. If no listed ID or alias matches,
 a blocked selector returns `404 model_not_found`. Unlisted models have no
@@ -295,20 +382,30 @@ and best-effort, and provider failures do not hide configured models. An ID
 can be callable even if discovery omits it, as long as both the full selector
 and its backend ID fit the model ID format. Discovery reuses provider inventory
 for up to 30 seconds per catalog revision. The next admitted discovery after
-saving the catalog fetches fresh inventory. Health and the model picker query
-providers live and use separate
-admission from discovery.
+saving the catalog fetches fresh inventory. Discovery checks cached rows
+before admitting missing inventories. Health and model-picker actions are
+live and share admission separate from discovery: busy actions return `429`
+without provider requests, and unsupported listings return `notChecked`.
+Opening the saved Vertex picker reads the Anthropic publisher listing. It
+does not check project access or call a model.
 
 ### Custom endpoints
 
-Stored catalogs, and in `cloud` mode the accounts a caller brings, can set a
-`baseURL` other than the provider's own endpoint. The Gateway accepts only the
+Supported providers in stored catalogs and, in `cloud` mode, in the accounts
+a caller brings can set a `baseURL` other than the provider's own endpoint.
+Saved Vertex providers do not accept `baseURL`. The Gateway accepts only the
 endpoints the operator lists:
 
 ```ini
 [plugin.grafana-aigateway-app]
 custom_endpoints = https://llm.corp.example/v1, https://eu.anthropic-proxy.example
 ```
+
+Native OpenAI (`type: openai`) requires HTTPS, even if an HTTP URL matches
+the list or points to loopback. Before upgrading, migrate native OpenAI endpoints
+in the operator catalog, saved catalogs and BYOK requests to HTTPS with a
+certificate trusted by the Gateway. Update the allowlist for saved catalogs and
+BYOK. Other providers retain their existing endpoint rules.
 
 - An endpoint matches an entry with the same scheme, host and port, and the
   same path or one below it: `https://llm.corp.example/v1/team` matches the
@@ -317,7 +414,9 @@ custom_endpoints = https://llm.corp.example/v1, https://eu.anthropic-proxy.examp
 - Paths with `.` or `..` segments, a backslash, a `;`, or an encoded `/`, `\`,
   `%` or `;` are refused.
 - The provider's own endpoint needs no entry. Without the setting, only those
-  endpoints work.
+  endpoints work. Bedrock request accounts accept only a `baseURL` equivalent
+  to their derived regional HTTPS Runtime endpoint, which counts as unset;
+  listed alternatives are refused.
 - The list is checked when a catalog is saved (`400`), on every call to a
   stored catalog (`424`) and on the accounts a call brings (`400`), without
   resolving or connecting to anything. Errors don't name the endpoint.
@@ -340,6 +439,13 @@ for example
 - For an [OpenAI client](../docs/guides/openai-chat-completions.md), append
   `/v1` to the catalog base URL so the SDK calls
   `POST .../modelcatalogs/{name}/v1/chat/completions`.
+- For a [Responses API client](../docs/guides/openai-responses.md), append `/v1`
+  to the catalog base URL so the SDK calls
+  `POST .../modelcatalogs/{name}/v1/responses`, and send `store: false`.
+- For an [Anthropic client or Claude Code](../docs/guides/anthropic-messages.md),
+  use the catalog URL as the base URL. The client calls
+  `POST .../modelcatalogs/{name}/v1/messages`, and lists the catalog's models
+  with `GET .../modelcatalogs/{name}/v1/models`.
 
 - Editors and Admins can list and call catalog models (`aigateway:modelinvoker`).
   Viewers can read catalogs but not call them, and anonymous access can't
@@ -367,9 +473,25 @@ for example
 - This needs the Grafana version and feature toggles in
   [Requirements](#requirements). Grafana Cloud doesn't store secure values for
   plugin resources yet, so catalogs with keys are refused there.
-- Catalog models can't allow [agent skills](#allow-anthropic-agent-skills)
-  or [server-side fallbacks](#allow-anthropic-server-side-fallbacks) yet, so
-  they refuse both ([#781](https://github.com/grafana/ai-sdk/issues/781)).
+
+### Allow Anthropic skills and server-side fallback in a stack catalog
+
+Set [`skills`](#allow-anthropic-agent-skills) or
+[`serverFallbacks`](#allow-anthropic-server-side-fallbacks) on an Anthropic
+model's `primary` or a `fallback` entry through the ModelCatalog API. The
+policy shapes match the operator catalog. Targets for the same provider
+instance and backend model must agree on both policies. The catalog page
+preserves them on save; to retarget an entry with a policy, use the API.
+
+Without a policy, the candidate refuses that option. An unlisted
+`<instance>/<model>` selector never inherits policies from a listed model.
+For server-side fallback, explicit IDs must not match the instance's
+blocklist, and `allowDefault: true` requires an empty blocklist, even when
+the instance serves listed models only.
+
+A custom skill uses the candidate's saved provider key and is available to
+everyone who can call that candidate, subject to the key's Anthropic workspace
+permissions. Caller-supplied container IDs remain refused.
 
 ## Settings
 
@@ -386,35 +508,61 @@ for example
 
 Grafana rejects some requests before they reach the Gateway, such as those with
 an invalid token or a body that is too large. Those errors use Grafana's error
-format, not the Gateway's.
+format, not the Gateway's. A body over 16 MiB gets `429 Too Many Requests` from
+Grafana. Clients treat a 429 as retryable, but the same body fails every time,
+so reduce it instead of retrying.
+
+When Grafana has anonymous sign-in enabled, as the development setup does, a
+request with a missing or invalid token reaches the Gateway as the anonymous
+user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 | Limit | Set by |
 |---|---|
-| Request duration, including a streamed response: 60 seconds | Grafana's plugin route timeout |
+| Plugin route deadline: 60 seconds, except for the inference operations on Grafana 13.4+ | Grafana |
+| Inference execution budget, unary and streaming: 4 minutes 30 seconds by default | Gateway (`inference_request_budget`) |
 | Request size: 16 MiB | Grafana's plugin message size |
-| Requests running at once | Grafana |
+| Concurrency for ordinary routes, where configured | Grafana; marked inference on Grafana 13.4+ bypasses these ordinary in-flight limits |
 | Process memory | The container memory limit |
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
-| 16 MiB per provider response that is not streamed, after decompression | Gateway |
-| 10 seconds for a provider to send response headers; provider redirects are not followed | Gateway |
+| 16 MiB per decoded non-streamed provider response; for Bedrock Converse and Mantle, also applies to every error response | Gateway |
+| 16 MiB per native Bedrock ConverseStream event frame | Bedrock adapter |
+| 10 seconds for a streaming provider call to receive response headers; unary calls use the inference request budget | Gateway |
+| Provider redirects are not followed | Gateway |
 | 30 seconds without activity in a stream | Gateway |
 | 64 KiB model catalog; 1,024 model IDs and aliases in total, 128 aliases and 7 fallbacks per model; 320 ASCII bytes per public model ID and alias; 2,048 bytes per `name`, `description`, `providerName`, each `provider` and `model` value and each `serverFallbacks.models` entry | Gateway, at startup |
 | The same model limits for `ModelCatalog` resources | Gateway, when a catalog is saved and each time a call uses it |
 
 ### Request duration
 
-A request ends at Grafana's route timeout, including every fallback attempt and
-a streamed response. The Gateway records a request that reaches the timeout as
-canceled in its logs and metrics. Set the plugin's termination grace period
-longer than the route timeout, so that requests in progress can finish.
+Grafana 13.4+ lets unary and streaming requests run past 60 seconds on eight
+inference operations: `POST /language-model`, `POST /v1/chat/completions`,
+`POST /v1/messages`, and `POST /v1/responses`, at namespace level and under
+`/modelcatalogs/{name}`.
+Older Grafana versions keep the 60-second route timeout for these operations.
+Other routes keep their existing host limits.
+
+The Gateway's `inference_request_budget` still bounds execution, and any
+earlier incoming deadline takes precedence. The budget starts before model
+selection and covers every fallback attempt and the stream without resetting.
+When it expires, the Gateway reports a timeout in the response or as a terminal
+event on an established stream, if the connection still allows a write.
+Grafana's timeout can reach the plugin as cancellation instead. The plugin
+counts cancellations separately from budget expiry, but filters out their
+Debug log records. See [text observability](docs/text-observability.md).
+
+Clients and proxies can impose shorter limits, and a Grafana or proxy restart
+can still end an in-progress request. Allow a termination grace period longer
+than the effective request bound plus cleanup time so in-progress requests
+can finish. Host tracer shutdown shares the final-flush window.
 
 ### Memory
 
 Each request holds its body and the provider response in memory, one event at a
 time for a streamed response. Encoding a response as JSON can need several times
-its size. Total memory grows with the number of requests running at once, which
-Grafana controls. Set `GOMEMLIMIT` to about 85–90% of the container memory
-limit, so that the Go runtime frees memory before the container runs out.
+its size. Total memory grows with the number of requests running at once.
+On Grafana 13.4+, marked inference bypasses Grafana's ordinary in-flight limits.
+Set `GOMEMLIMIT` to about 85–90% of the container memory limit, so that the Go
+runtime frees memory before the container runs out.
 
 ## Learn more
 
@@ -432,18 +580,25 @@ limit, so that the Go runtime frees memory before the container runs out.
 
 ## Develop locally
 
-From the repository root, build the plugin and start Grafana on
-<http://localhost:3000> with a development catalog:
+From the repository root, build the plugin:
 
 ```bash
 mise run build-ai-gateway-plugin
-export ANTHROPIC_API_KEY=...        # optional; needed only to call models
-pnpm --filter ./ai-gateway server
 ```
 
-Grafana runs the nightly image that the end-to-end tests use, pinned by digest
-in `docker-compose.yaml`, because the plugin needs features that only recent
-nightlies have. Set `GRAFANA_VERSION` to another tag to try it.
+Then choose which Grafana to run with the development catalog:
+
+- **OSS (default):** Run `mise run serve-ai-gateway` and open
+  <http://localhost:3000>. This uses the same pinned nightly as the end-to-end
+  tests. Set `GRAFANA_VERSION` to try another tag.
+- **Enterprise:** Set `GRAFANA_LICENSE_TOKEN` to your Grafana Enterprise license
+  in the environment, then run `mise run serve-ai-gateway-enterprise`. The task
+  reads the root URL from the license; open that URL in your browser. Use a
+  license for your local Grafana instance. Do not commit the license or put it
+  in command arguments.
+
+Both tasks use the same ports. Stop the running stack before switching.
+Set `ANTHROPIC_API_KEY` if you want to call models.
 
 Any Anthropic API key works. Create one with your own Anthropic account or
 organization; this repository does not provide one. The automated tests use a
@@ -458,7 +613,8 @@ Then work from `ai-gateway/`:
 | `provisioning/grafana.ini` or `provisioning/aigateway/models.yaml` | `docker compose restart grafana` |
 
 The Gateway refuses Grafana's anonymous sign-in. Create a service account token
-to call it:
+to call it. For Enterprise, replace `http://localhost:3000` with the licensed
+root URL without the final slash:
 
 ```bash
 grafana=http://localhost:3000

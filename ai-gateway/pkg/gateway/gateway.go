@@ -6,6 +6,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	backendapp "github.com/grafana/grafana-plugin-sdk-go/backend/app"
 	backendlog "github.com/grafana/grafana-plugin-sdk-go/backend/log"
 
 	"github.com/grafana/grafana-app-sdk/plugin"
@@ -53,12 +55,20 @@ func Run(options Options) error {
 		logger.Error("gateway plugin failed to start", "class", "startup_failure", "reason", err.Error())
 		return err
 	}
+	runOptions := []plugin.RunOption{
+		plugin.WithPluginID(composition.PluginID),
+		plugin.WithAuthenticator(gw.Authenticator()),
+		plugin.WithTarget(plugin.TargetAll),
+	}
 	if gw.Idle() {
 		logger.Info("gateway plugin lifecycle", "event", "plugin_idle", "reason", "no platform signing keys configured: serving no requests")
+		runOptions = append(runOptions, plugin.WithManageOpts(backendapp.ManageOpts{
+			HandlerMiddlewares: []backend.HandlerMiddleware{backend.HandlerMiddlewareFunc(refuseIdleV2Token)},
+		}))
 	} else {
 		logger.Info("gateway plugin lifecycle", "event", "plugin_started")
 	}
-	err = plugin.Run(gw.Provider(), plugin.WithPluginID(composition.PluginID), plugin.WithAuthenticator(gw.Authenticator()))
+	err = plugin.Run(gw.Provider(), runOptions...)
 	gw.Close()
 	logger.Info("gateway plugin lifecycle", "event", "plugin_stopped")
 	if err != nil {

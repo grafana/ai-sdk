@@ -10,9 +10,12 @@ import {
   modelFromDraft,
   modelsOf,
   providerNameError,
+  ProviderType,
   publicIDError,
   quickAddError,
   quickModel,
+  sameTarget,
+  targetForProvider,
   withModel,
   withoutModel,
   withoutProvider,
@@ -59,6 +62,35 @@ describe('components/Catalog/catalogSpec', () => {
     expect(quickAddError(spec, 'claude-haiku-4-5')).toBeUndefined();
   });
 
+  test('sets Anthropic on new Vertex primary and fallback targets, never on direct targets', () => {
+    const primary = { provider: 'vertex', publisher: 'anthropic', model: 'claude-sonnet-4-6' };
+    const fallback = targetForProvider('other-vertex', 'claude-opus-4-7', ProviderType.Vertex);
+    const model = { ...quickModel('vertex', 'claude-sonnet-4-6', ProviderType.Vertex), fallback: [fallback] };
+    const providers = { ...spec.providers, vertex: { type: 'vertex' }, 'other-vertex': { type: 'vertex' } };
+
+    expect(model.primary).toEqual(primary);
+    expect(fallback).toEqual({ provider: 'other-vertex', publisher: 'anthropic', model: 'claude-opus-4-7' });
+    expect(targetForProvider('direct', fallback.model, ProviderType.Anthropic)).toEqual({
+      provider: 'direct',
+      model: fallback.model,
+    });
+    expect(sameTarget(primary, { ...primary, publisher: 'google' })).toBe(false);
+    expect(modelErrors(modelDraft('alias', model), [], providers)).toEqual({});
+    expect(
+      modelErrors(
+        modelDraft('alias', {
+          ...model,
+          fallback: [{ ...fallback, publisher: 'Anthropic', model: 'anthropic/claude' }],
+        }),
+        [],
+        providers
+      )
+    ).toEqual({
+      'fallback.0.publisher': 'Choose the Anthropic publisher.',
+      'fallback.0.model': 'Enter the model ID without a publisher or path.',
+    });
+  });
+
   test('removes a provider together with the models it serves', () => {
     expect(withoutProvider(spec, 'claude')).toEqual({
       providers: { gpt: spec.providers.gpt, spare: spec.providers.spare },
@@ -75,8 +107,22 @@ describe('components/Catalog/catalogSpec', () => {
   });
 
   test('round-trips a stored model through its draft, keeping fields the draft does not edit', () => {
-    const stored = { ...balanced, skills: ['search'] } as Model;
-    expect(modelFromDraft(modelDraft('balanced', stored), stored)).toEqual(stored);
+    const stored: Model = {
+      ...balanced,
+      primary: { ...balanced.primary, skills: { allow: [{ type: 'anthropic', skillId: 'pptx' }] } },
+      fallback: [
+        ...(balanced.fallback ?? []),
+        { provider: 'claude', model: 'claude-backup', serverFallbacks: { models: ['claude-extra'] } },
+      ],
+    };
+    const draft = modelDraft('balanced', stored);
+    draft.description = 'Edited';
+    draft.fallback = [...draft.fallback].reverse();
+    expect(withModel(spec, 'renamed', modelFromDraft(draft, stored), 'balanced').models.renamed).toEqual({
+      ...stored,
+      description: 'Edited',
+      fallback: [...(stored.fallback ?? [])].reverse(),
+    });
   });
 
   test('defaults the display name to the ID', () => {

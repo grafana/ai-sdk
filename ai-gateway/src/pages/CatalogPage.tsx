@@ -1,9 +1,20 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { NavigationType, useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { config, PluginPage } from '@grafana/runtime';
-import { Alert, Badge, Button, ConfirmModal, LoadingPlaceholder, Stack, Text, useStyles2 } from '@grafana/ui';
+import {
+  Alert,
+  Badge,
+  Button,
+  ConfirmModal,
+  Field,
+  LoadingPlaceholder,
+  Stack,
+  Switch,
+  Text,
+  useStyles2,
+} from '@grafana/ui';
 import {
   CatalogHealth,
   catalogHealthErrorMessage,
@@ -16,7 +27,7 @@ import {
 } from '../api/modelCatalogs';
 import { CatalogEditor } from '../components/Catalog/CatalogEditor';
 import { CatalogURL } from '../components/Catalog/CatalogURL';
-import { CatalogChange } from '../components/Catalog/catalogSpec';
+import { CatalogChange, ProviderType } from '../components/Catalog/catalogSpec';
 import { NoCatalogAccess } from '../components/NoCatalogAccess/NoCatalogAccess';
 import { catalogBaseURL, gatewayEndpoint, prefixRoute, ROUTES } from '../constants';
 import { ModelCatalog } from '../generated/modelcatalog/v1alpha1/modelcatalog_object_gen';
@@ -30,11 +41,29 @@ function hasProviders(catalog?: ModelCatalog): boolean {
   return !!catalog && Object.keys(catalog.spec.providers).length > 0;
 }
 
-function countHealthProblems(health: CatalogHealth): number {
-  return [
-    ...Object.values(health.providers),
-    ...Object.values(health.models).flatMap(({ primary, fallback }) => [primary, ...fallback]),
-  ].filter((status) => status !== 'ok').length;
+function containsBedrock(catalog?: ModelCatalog): boolean {
+  return !!catalog && Object.values(catalog.spec.providers).some((provider) => provider.type === ProviderType.Bedrock);
+}
+
+function summarizeHealth(health: CatalogHealth, catalog: ModelCatalog) {
+  let problems = 0;
+  let unchecked = 0;
+  const count = (provider: string | undefined, status: string) => {
+    if (status === 'notChecked' && provider && catalog.spec.providers[provider]?.type === ProviderType.Vertex) {
+      unchecked++;
+    } else if (status !== 'ok') {
+      problems++;
+    }
+  };
+  for (const [provider, status] of Object.entries(health.providers)) {
+    count(provider, status);
+  }
+  for (const [id, { primary, fallback }] of Object.entries(health.models)) {
+    const model = catalog.spec.models[id];
+    count(model?.primary.provider, primary);
+    fallback.forEach((status, index) => count(model?.fallback?.[index]?.provider, status));
+  }
+  return { problems, unchecked };
 }
 
 /**
@@ -51,23 +80,44 @@ function CatalogView({ name }: Props) {
   const [stored, setStored] = useState<ModelCatalog>();
   const [error, setError] = useState<string>();
   const [deleting, setDeleting] = useState(false);
+  const [savingOptOut, setSavingOptOut] = useState(false);
+  const [optOutError, setOptOutError] = useState<string>();
+  const optOutID = useId();
   const [health, setHealth] = useState<CatalogHealth>();
   const [healthError, setHealthError] = useState<string>();
   const [checking, setChecking] = useState(false);
   const healthGeneration = useRef(0);
   const inFlight = useRef(false);
   const checkOnArrival = useRef(false);
+  const invalidateHealth = useCallback(() => {
+    healthGeneration.current++;
+    inFlight.current = false;
+  }, []);
   const canCheckHealth = permissions.read && permissions.checkHealth && hasProviders(stored);
-  const problems = canCheckHealth && health ? countHealthProblems(health) : undefined;
+  const summary = canCheckHealth && health && stored ? summarizeHealth(health, stored) : undefined;
 
   const save = async ({ spec, secure }: CatalogChange) => {
     if (stored) {
       setStored(await updateModelCatalog(stored, spec, secure));
-      healthGeneration.current++;
-      inFlight.current = false;
+      invalidateHealth();
       setHealth(undefined);
       setHealthError(undefined);
       setChecking(false);
+    }
+  };
+
+  const saveOptOut = async (allowed: boolean) => {
+    if (!stored || !permissions.update || savingOptOut) {
+      return;
+    }
+    setSavingOptOut(true);
+    try {
+      await save({ spec: { ...stored.spec, allowClientObservabilityOptOut: allowed }, secure: {} });
+      setOptOutError(undefined);
+    } catch (err) {
+      setOptOutError(errorMessage(err));
+    } finally {
+      setSavingOptOut(false);
     }
   };
 
@@ -123,7 +173,16 @@ function CatalogView({ name }: Props) {
         const autoCheck = checkOnArrival.current;
         checkOnArrival.current = false;
         setStored(catalog);
-        if (autoCheck && permissions.checkHealth && hasProviders(catalog)) {
+        setHealth(undefined);
+        setHealthError(undefined);
+        setChecking(false);
+        if (
+          autoCheck &&
+          permissions.checkHealth &&
+          hasProviders(catalog) &&
+          !containsBedrock(catalog) &&
+          !Object.values(catalog.spec.providers).some((provider) => provider.type === ProviderType.Vertex)
+        ) {
           void checkHealth();
         }
       },
@@ -131,8 +190,9 @@ function CatalogView({ name }: Props) {
     );
     return () => {
       current = false;
+      invalidateHealth();
     };
-  }, [checkHealth, name, permissions.checkHealth, permissions.read]);
+  }, [checkHealth, invalidateHealth, name, permissions.checkHealth, permissions.read]);
 
   const remove = async () => {
     setDeleting(false);
@@ -144,6 +204,7 @@ function CatalogView({ name }: Props) {
     }
   };
 
+  const bedrock = containsBedrock(stored);
   const canBrowse = permissions.read && permissions.update && permissions.listProviderModels;
   const body = () => {
     if (!permissions.read) {
@@ -161,17 +222,33 @@ function CatalogView({ name }: Props) {
             </Text>
             {canCheckHealth && (
               <div role="status">
-                {problems !== undefined && (
-                  <Badge
-                    color={problems === 0 ? 'darkgrey' : 'orange'}
-                    text={
-                      problems === 0 ? 'No problems found' : `${problems} ${problems === 1 ? 'problem' : 'problems'}`
-                    }
-                  />
+                {summary && (
+                  <Stack gap={1}>
+                    {(summary.problems > 0 || summary.unchecked === 0) && (
+                      <Badge
+                        color={summary.problems === 0 ? 'darkgrey' : 'orange'}
+                        text={
+                          bedrock
+                            ? summary.problems === 0
+                              ? 'Listing checks complete'
+                              : 'See listing results below'
+                            : summary.problems === 0
+                              ? 'No problems found'
+                              : `${summary.problems} ${summary.problems === 1 ? 'problem' : 'problems'}`
+                        }
+                      />
+                    )}
+                    {summary.unchecked > 0 && <Badge color="darkgrey" text={`${summary.unchecked} not checked`} />}
+                  </Stack>
                 )}
               </div>
             )}
           </Stack>
+          {bedrock && canCheckHealth && health && (
+            <Text color="secondary">
+              Listing results do not verify inference access, model capabilities, billing, or quota.
+            </Text>
+          )}
           <CatalogEditor
             spec={stored.spec}
             keys={Object.keys(stored.secure ?? {})}
@@ -235,6 +312,33 @@ function CatalogView({ name }: Props) {
             <Alert severity="warning" title="Catalog health check failed">
               {healthError}
             </Alert>
+          )}
+          {permissions.read && stored && (
+            <section aria-labelledby="catalog-observability-heading">
+              <Stack direction="column" gap={2}>
+                <Text element="h2" id="catalog-observability-heading" variant="h3">
+                  Observability
+                </Text>
+                {optOutError && (
+                  <Alert severity="error" title="The change wasn't saved" onRemove={() => setOptOutError(undefined)}>
+                    {optOutError}
+                  </Alert>
+                )}
+                <Field
+                  label="Allow clients to opt out of Gateway observability"
+                  htmlFor={optOutID}
+                  description="Let clients record model usage themselves instead of having the Gateway record it."
+                >
+                  <Switch
+                    id={optOutID}
+                    aria-label="Allow clients to opt out of Gateway observability"
+                    value={stored.spec.allowClientObservabilityOptOut ?? true}
+                    disabled={!permissions.update || savingOptOut}
+                    onChange={(event) => void saveOptOut(event.currentTarget.checked)}
+                  />
+                </Field>
+              </Stack>
+            </section>
           )}
           {body()}
         </Stack>

@@ -87,6 +87,7 @@
           "minLength": 1
         },
         "providerInstance": { "type": "string" },
+        "publisher": { "type": "string", "minLength": 1 },
         "outcome": { "enum": ["failed", "selected", "canceled"] },
         "error": { "$ref": "#/$defs/failure" }
       },

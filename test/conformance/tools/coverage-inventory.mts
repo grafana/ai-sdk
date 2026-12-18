@@ -1,12 +1,15 @@
 #!/usr/bin/env tsx
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { listProviderInputFiles } from "./fixture-inventory.mts";
+import { loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
+import { loadMessagesCase, loadMessagesExpectation } from "./gateway-messages-fixtures.mts";
+import { officialProfileRoot } from "./official-profile.mts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..", "..", "..");
@@ -94,11 +97,26 @@ function verifyReleaseCommit(root: string, release: ReturnType<typeof providerFi
   return commit;
 }
 
-function listConfigDirs(root: string): string[] {
+function listConfigDirs(root: string, errors: string[]): string[] {
   const dirs: string[] = [];
+  const inboundRoot = officialProfileRoot(root);
+  const inboundCases = ["openai-compatible", "anthropic"].map(provider => join(inboundRoot, provider, "recorded"));
   function walk(dir: string): void {
     for (const entry of readdirSync(dir)) {
       const path = join(dir, entry);
+      const inInbound = path === inboundRoot || path.startsWith(inboundRoot + sep);
+      if ((inInbound || inboundRoot.startsWith(path + sep)) && lstatSync(path).isSymbolicLink()) {
+        errors.push(`${relative(root, path)} is a symlink in the inbound acquisition path`);
+        continue;
+      }
+      if (inInbound && inboundCases.includes(dir)) {
+        dirs.push(path);
+        continue;
+      }
+      if (inInbound && !inboundCases.some(cases => cases === path || cases.startsWith(path + sep))) {
+        errors.push(`${relative(root, path)} has no recognized inbound acquisition profile`);
+        continue;
+      }
       if (!statSync(path).isDirectory()) {
         continue;
       }
@@ -278,13 +296,35 @@ export function checkProviderInventories(conformanceRoot: string, root: string):
   return errors;
 }
 
-function main(): void {
+export function checkFixtureEvidence(root: string, version: string, messagesVersion?: string) {
   const errors: string[] = [];
   const providerCounts = new Map<string, number>();
+  const inboundRoot = officialProfileRoot(root);
+  const chatCases = join(inboundRoot, "openai-compatible", "recorded");
+  const messagesCases = join(inboundRoot, "anthropic", "recorded");
   let expectedObjects = 0;
+  let inboundCount = 0;
+  let messagesInboundCount = 0;
 
-  for (const dir of listConfigDirs(conformanceRoot)) {
-    const rel = relative(conformanceRoot, dir);
+  for (const dir of listConfigDirs(root, errors)) {
+    const rel = relative(root, dir);
+    if (dir === inboundRoot || dir.startsWith(inboundRoot + sep)) {
+      try {
+        if (dirname(dir) === chatCases) {
+          inboundCount++;
+          const recording = loadChatCase({ name: `openai-compatible/recorded/${basename(dir)}`, dir, provider: "openai-compatible" }, version);
+          loadChatExpectation(recording, version);
+        } else if (dirname(dir) === messagesCases) {
+          messagesInboundCount++;
+          if (!messagesVersion) throw new Error("missing official Messages SDK audit pin");
+          const recording = loadMessagesCase({ name: `anthropic/recorded/${basename(dir)}`, dir, provider: "anthropic" }, messagesVersion);
+          loadMessagesExpectation(recording, messagesVersion);
+        } else errors.push(`${rel} has no recognized inbound acquisition profile`);
+      } catch (error) {
+        errors.push(`${rel}: ${error}`);
+      }
+      continue;
+    }
     const [provider] = rel.split("/");
     providerCounts.set(provider, (providerCounts.get(provider) ?? 0) + 1);
 
@@ -304,11 +344,21 @@ function main(): void {
     }
   }
 
+  if (!inboundCount) errors.push("no recorded inbound Chat cases");
+  if (messagesVersion && !messagesInboundCount) errors.push("no recorded inbound Messages cases");
+  return { errors, providerCounts, expectedObjects, inboundCount, messagesInboundCount };
+}
+
+function main(): void {
+  const deps = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies;
+  const { errors, providerCounts, expectedObjects, inboundCount, messagesInboundCount } = checkFixtureEvidence(conformanceRoot, deps.openai, deps["@anthropic-ai/sdk"]);
   errors.push(...checkProviderInventories(conformanceRoot, upstreamRoot()));
   for (const [provider, count] of [...providerCounts.entries()].sort()) {
     console.log(`parity coverage: ${provider} fixtures=${count}`);
   }
   console.log(`parity coverage: structured-output fixtures=${expectedObjects}`);
+  console.log(`parity coverage: mounted inbound Chat fixtures=${inboundCount}`);
+  console.log(`parity coverage: mounted inbound Messages fixtures=${messagesInboundCount}`);
 
   if (errors.length > 0) {
     for (const error of errors) {

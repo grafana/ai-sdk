@@ -1,0 +1,62 @@
+{
+  "reference": {
+    "client": "openai-node",
+    "version": "7.65.0"
+  },
+  "inputs": {
+    "config.yaml": "e04f63bf60afb85909f23d197b20b9636daaf383b22bab2ead37e40c5b04a896",
+    "input.chunks.txt": "d6b90cbd51f1cc5e0b4983379eb16f7622a390f0efb5f3a8411733305d7c086a",
+    "recorded-requests.jsonl": "6eb765000113bc52ae9abe41edbcad532f9ea524e882d0a67e9d0953de57b8ba",
+    "recorded-sdk.json": "ce99346145d4b1843f3533a3e037f708faf2d85c280f434f0fb0a3d290642cea",
+    "recording.json": "ec24ee140d48fc6bdfb089c4c17ddaea7aea5fdad5eeb75ed1fc73cfcf138a4a"
+  },
+  "capture": {
+    "id": "chatcmpl-EtAVNYEblvi8nkkOTQ7IMHqISleVQ",
+    "model": "gpt-4.1-mini-2025-04-14",
+    "created": 1796817129,
+    "choices": [
+      {
+        "index": 0,
+        "text": "Hello",
+        "tools": []
+      }
+    ],
+    "finishes": [
+      {
+        "index": 0,
+        "reason": "stop"
+      }
+    ],
+    "usage": [
+      {
+        "prompt": 14,
+        "completion": 1,
+        "total": 15
+      }
+    ],
+    "completed": true
+  },
+  "nativeRequest": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "gpt-4.1-mini",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Reply with only the word Hello."
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "store": false,
+      "max_tokens": 32
+    }
+  }
+}

@@ -5,9 +5,18 @@
 // proxy and forwards Anthropic tunnels to the fake provider.
 import { readFileSync } from 'node:fs';
 import { startNativeProviderProxy } from './native-provider-proxy.ts';
+import { bedrockAuthority, bedrockControlAuthority, startBedrock } from './native-bedrock.ts';
+
+const bedrock = await startBedrock();
 
 await startNativeProviderProxy(
-  { 'api.anthropic.com:443': 'http://fake-anthropic:8080' },
+  {
+    'api.anthropic.com:443': 'http://fake-anthropic:8080',
+    'oauth2.googleapis.com:443': 'http://fake-vertex:8080',
+    'aiplatform.googleapis.com:443': 'http://fake-vertex:8080',
+    [bedrockAuthority]: bedrock.url,
+    [bedrockControlAuthority]: bedrock.url,
+  },
   {
     cert: readFileSync('/etc/native-proxy/cert.pem'),
     key: readFileSync('/etc/native-proxy/key.pem'),

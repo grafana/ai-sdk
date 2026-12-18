@@ -26,3 +26,28 @@ The OpenAI-compatible provider SHALL report a streamed response that ends withou
 
 - **WHEN** a chunk carries `finish_reason: "stop"` before the stream closes
 - **THEN** no additional error part is emitted and the finish reason is `stop`
+
+### Requirement: Only complete SSE events supply a finish reason
+
+The Compatible provider SHALL consume UTF-8 SSE data events delimited by an empty line. It SHALL accept LF, CR and CRLF line endings, join consecutive or interleaved data fields with LF and discard pending incomplete event data at EOF. Existing finish and error handling SHALL act only on dispatched data. A CR-delimited empty line dispatches even if its CR is the last byte, unlike the pinned TypeScript reader which defers that CR until another read.
+
+#### Scenario: Final finish frame missing an empty line
+
+- **WHEN** a stream delivers complete text events followed by an incomplete event with a finish reason and usage
+- **THEN** the incomplete event SHALL contribute neither a finish reason nor usage
+- **AND** the existing missing-finish error SHALL be emitted if no previous event supplied a finish reason or error outcome
+
+### Requirement: Bound one SSE event
+
+The OpenAI-compatible provider SHALL bound one SSE event at 64 × 1024 × 1024 UTF-16 code units, counting data values and LF separators between data lines but not their field syntax. Pending non-data lines SHALL share the budget with accumulated data. The provider SHALL NOT impose a cumulative stream-size or event-count limit or expose a limit setting.
+
+#### Scenario: Events fit individually
+
+- **WHEN** the SSE data of each event is at or below the limit, including multi-line events at the exact limit
+- **THEN** the provider SHALL process the complete events normally, even when the sum of their sizes exceeds the limit
+
+#### Scenario: One event or pending line exceeds the limit
+
+- **WHEN** event data or a pending line exceeds the limit, with or without a closing delimiter
+- **THEN** the provider SHALL reject it without buffering excess data, regardless of HTTP read boundaries
+- **AND** it SHALL emit a terminal, non-retryable stream error with an identifiable size-limit cause and a finish reason of `error`, without delivering partial or subsequent events

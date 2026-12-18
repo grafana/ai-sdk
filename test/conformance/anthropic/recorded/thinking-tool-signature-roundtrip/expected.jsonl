@@ -11,7 +11,7 @@
 {"type":"tool-input-delta","toolCallId":"toolu_01GmoKhPBg7XQpSmZR2v4usf","inputTextDelta":"{\"location\": \"San Francisco"}
 {"type":"tool-input-delta","toolCallId":"toolu_01GmoKhPBg7XQpSmZR2v4usf","inputTextDelta":"\"}"}
 {"type":"tool-input-available","toolCallId":"toolu_01GmoKhPBg7XQpSmZR2v4usf","toolName":"get_weather","input":{"location":"San Francisco"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
-{"type":"tool-output-available","toolCallId":"toolu_01GmoKhPBg7XQpSmZR2v4usf","output":{"temperature":57,"conditions":"windy fog with light drizzle","wind_mph":18},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
+{"type":"tool-output-available","toolCallId":"toolu_01GmoKhPBg7XQpSmZR2v4usf","output":{"conditions":"windy fog with light drizzle","temperature":57,"wind_mph":18},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
 {"type":"finish-step"}
 {"type":"start-step"}
 {"type":"custom","kind":"anthropic.message_start","providerMetadata":{"anthropic":{"id":"msg_011CdbEyaYjvMkUKpGq7z8dF","model":"claude-sonnet-4-5-20250929","usage":{"service_tier":"standard","input_tokens":793,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":4,"inference_geo":"not_available"}}}}

@@ -41,6 +41,35 @@ Retries are disabled in these examples so callers can distinguish one client
 request from the Gateway's configured fallback attempts. Choose any client
 retry policy with the application's side effects and overall deadline in mind.
 
+## List models
+
+Use the same catalog base URL and credentials with `client.Models.List(ctx)`
+in Go or `client.models.list()` in TypeScript. With no `anthropic-version`
+header, `GET v1/models` returns the OpenAI list format:
+
+```json
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "team-model",
+      "object": "model",
+      "created": 0,
+      "owned_by": "grafana-ai-gateway"
+    }
+  ]
+}
+```
+
+The list contains configured IDs, aliases, and qualified IDs from providers
+that serve unlisted models when their inventory is available. Entries are
+sorted by ID. The route does not paginate OpenAI results or use query parameters.
+`created: 0` means the Gateway does not know the creation time, and `owned_by`
+names the Gateway, not the upstream provider. Listing is supported only on
+catalog routes and uses the same access check as catalog discovery. Listing
+errors produced by the plugin retain the route's existing Anthropic error
+format; use the HTTP status to handle them.
+
 ## Access and supported behavior
 
 Catalog Chat uses only the named catalog's models and stored provider keys.
@@ -70,7 +99,11 @@ An explicit valid stop sequence wins; an empty stop list is not accepted on
 Chat. The adapter applies Chat-specific defaults such as `store: false` and
 omitted function strictness separately to each native fallback candidate,
 without overwriting the resolved prompt or settings. These Chat defaults do
-not change ProviderWire requests.
+not change ProviderWire requests. [Operator Bedrock routes](../../ai-gateway/README.md#configure-an-operator-bedrock-model)
+use the Converse model's supported tool and output behavior. Chat sends no
+OpenAI storage or strict-output provider switches to Bedrock. Explicit
+parallel-tool settings use the supported Claude mapping where applicable.
+Use ProviderWire V4 for Bedrock-specific options and reasoning continuation.
 
 For OpenAI-compatible backends, send either `max_tokens` or
 `max_completion_tokens`. Each compatible backend receives the effective limit as
@@ -113,8 +146,9 @@ context or abort the TypeScript stream when the caller stops consuming it.
 
 Fallback can select another configured provider before the first public effect.
 There is no replay after public content has started. The platform owns request
-body admission and route deadlines; the Gateway owns native transport,
-stream idle detection and bounded draining. Structured output and tool arguments
+body admission and route deadlines; the Gateway owns the shared inference
+budget, native transport, stream idle detection and bounded draining. The
+Gateway flushes SSE headers once setup succeeds, before the first event. Structured output and tool arguments
 need retained content for final validation, so streaming is not a claim of
 constant memory consumption.
 
@@ -131,12 +165,12 @@ Chat error instead of `[DONE]`.
 
 ## Verify the client contract
 
-Run `mise run test-openai-chat-completions-adapter` from the repository root.
-The harness builds the candidate plugin and runs it through
+On Linux, run `mise run test-openai-chat-completions-adapter` from the repository
+root. The harness builds the candidate plugin and runs it through
 `test/platformhost/cmd/plugin-host`, using signed host delegation and a test
-service account. It exercises official `openai-go/v3` (the module's pinned
-version) and npm `openai@6.27.0` against deterministic local native-provider
-fixtures. These fixtures are synthetic tests, not provider recordings.
+service account. It exercises the pinned OpenAI Go v4 and JavaScript clients
+against deterministic, synthetic provider fixtures. The ordinary Gateway binary
+uses `SSL_CERT_FILE` to trust the fixture CA; it does not bypass TLS verification.
 
 The suite covers unary and streaming text, tools and continuations, native
 identity, usage, strictness/defaults, fallback, SDK errors, cancellation and
@@ -147,4 +181,4 @@ permissions and stored key use.
 
 ---
 
-[Prev: Gateway authentication](gateway-authentication.md) · [Docs index](../README.md) · [Next: Gateway architecture](../concepts/gateway-architecture.md)
+[Prev: Gateway authentication](gateway-authentication.md) · [Docs index](../README.md) · [Next: Use the OpenAI Responses API](openai-responses.md)

@@ -87,7 +87,8 @@ func TestNormalizeProviderCalls(t *testing.T) {
 		{Type: provider.PartError, APICallError: &provider.APICallError{Message: "go style", URL: "http://x"}},
 	}}
 
-	normalized := normalizeProviderCalls(t, "anthropic", calls)
+	normalized, err := normalizeProviderCalls("anthropic", calls)
+	require.NoError(t, err)
 
 	require.Len(t, normalized, 1)
 	parts := normalized[0]
@@ -103,9 +104,32 @@ func TestNormalizeProviderCalls(t *testing.T) {
 	assert.Equal(t, map[string]any{"type": "error"}, parts[9], "errors without a status are compared by position only")
 
 	t.Run("volatile timestamps are dropped for Bedrock", func(t *testing.T) {
-		bedrock := normalizeProviderCalls(t, "bedrock", calls[:1])
+		bedrock, err := normalizeProviderCalls("bedrock", calls[:1])
+		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"type": "response-metadata", "id": "msg_1", "modelId": "model"}, bedrock[0][1])
 	})
+}
+
+func TestProviderPartsStatuslessError(t *testing.T) {
+	part := provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{
+		Stream: &provider.StreamErrorDetails{
+			Origin: provider.StreamErrorProvider, Message: "busy", Type: new("rate_limit"),
+			Code: json.RawMessage(`"429"`), StatusCode: 429, IsRetryable: true, Data: json.RawMessage(`"do not project"`),
+		},
+	})}
+	actual, err := normalizeProviderCalls("openai-compatible", [][]provider.StreamPart{{part}})
+	require.NoError(t, err)
+	fields := map[string]any{"message": "busy", "type": "rate_limit", "code": "429"}
+	expected := []providerPartsCall{{{"type": "error", "error": fields}}}
+	assert.Empty(t, providerPartsMismatch(expected, actual))
+	fields["code"] = float64(429)
+	assert.Contains(t, providerPartsMismatch(expected, actual), "call 0 part 0")
+	fields["code"] = "429"
+	fields["isRetryable"] = false
+	assert.Contains(t, providerPartsMismatch(expected, actual), "call 0 part 0")
+	fields["isRetryable"] = true
+	fields["statusCode"] = float64(429)
+	assert.Empty(t, providerPartsMismatch(expected, actual))
 }
 
 func TestProviderPartsMismatch(t *testing.T) {
@@ -260,7 +284,8 @@ func TestAnthropicSyntheticStreamParts(t *testing.T) {
 			for part := range result.Stream {
 				parts = append(parts, part)
 			}
-			actual := normalizeProviderCalls(t, "anthropic", [][]provider.StreamPart{parts})
+			actual, err := normalizeProviderCalls("anthropic", [][]provider.StreamPart{parts})
+			require.NoError(t, err)
 			if mismatch := providerPartsMismatch([]providerPartsCall{expectation.Parts}, actual); mismatch != "" {
 				require.Fail(t, "provider parts differ from upstream", mismatch)
 			}

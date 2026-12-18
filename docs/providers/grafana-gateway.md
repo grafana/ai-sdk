@@ -38,8 +38,15 @@ before it sends an event: headers, the authorization value, and credential
 query parameters in the server URL.
 
 Raw events are never truncated, and their size does not end a stream. The
-Gateway does not limit the size of a provider stream; the request deadline and
-the stream idle limit bound it.
+Gateway does not limit the size of a provider stream, but the stream idle
+limit bounds gaps between provider parts.
+
+Grafana 13.4+ lets unary and streaming calls on the
+[eight inference operations](../../ai-gateway/README.md#request-duration) run
+past 60 seconds. The Gateway's `inference_request_budget` (4 minutes 30 seconds
+by default) still bounds execution. Older supported Grafana versions retain
+the 60-second route timeout. An earlier deadline still takes precedence,
+and a Grafana or proxy restart can interrupt an in-progress call.
 
 ## Authenticate the client
 
@@ -158,9 +165,10 @@ A Grafana service can send its exchanged token in `X-Access-Token` instead of
 ### Handle large catalogs
 
 Listing returns the whole catalog or an error, never part of it. The Go client
-does not limit the catalog size. The TypeScript helper's `maxBytes` can only
-lower its limit, so if a catalog is too large for it, ask your Gateway
-administrator to publish fewer models.
+reads the catalog through a fixed limit far above the Gateway's own catalog
+limits, so it accepts any catalog the Gateway serves. The TypeScript helper's
+`maxBytes` can only lower its limit, so if a catalog is too large for it, ask
+your Gateway administrator to publish fewer models.
 
 To combine the Gateway with other providers, see
 [Fallback and registry](../guides/fallback-and-registry.md).
@@ -299,8 +307,8 @@ It combines with [Gateway fallback](#configure-fallback) and
 - Routes that share a provider and model are tried once, under the one policy
   the administrator must give that provider and model in every route.
 
-Calls with [your own key](#use-your-own-provider-credentials) send
-`fallbacks` to Anthropic unchanged, without any Gateway policy; your account
+Calls with [your own key](#use-your-own-provider-credentials) to direct
+Anthropic send `fallbacks` unchanged, without any Gateway policy; your account
 pays for the fallback model, including the one Anthropic chooses for
 `"default"`. Either way, when Anthropic switches models, the execution
 overview reports the model that answered as `servedModelId`.
@@ -350,17 +358,80 @@ Read `apiKey` from your server's secret store. Other provider settings still go
 under the provider's own options, such as `openai`.
 
 - Send the key on every call, including follow-up calls in a conversation.
-- List several accounts in priority order to fall back between them. An
-  authentication failure stops the fallback.
-- Leave out `baseURL` to use the provider's own endpoint. Another endpoint
+- List several accounts in priority order. An eligible failure can advance the
+  chain before commitment; a non-retryable inference authentication failure
+  stops it.
+- For direct Anthropic and OpenAI, leave out `baseURL` to use the provider's own endpoint. Another endpoint
   must be one the operator lists in
   [`custom_endpoints`](../../ai-gateway/README.md#custom-endpoints); any other
   gets the `400` BYOK credentials error, which doesn't name the endpoint.
 - OpenAI accounts can also set `organization` and `project`.
 
 Calls with your own key do not use the Gateway's configured models or aliases.
-To see which of your accounts were tried, read the
-[execution overview](#inspect-execution-overviews-and-failures).
+To see the observed provider/model attempts in order, read the
+[execution overview](#inspect-execution-overviews-and-failures). It does not name your accounts.
+
+### Use Claude on Vertex with request credentials
+
+Select `vertex/anthropic/claude-sonnet-4-6` (or another Claude model available
+to your Google project). Use the same `vertex/anthropic/<model>` form in
+`gateway.models` for a Vertex fallback. The publisher segment must be exactly
+`anthropic`; the Gateway rejects `vertex/<model>` rather than inferring one.
+Routing controls `order` and `only` still use `vertex`.
+
+Supply `project`, `location`, and `googleCredentials` under
+`providerOptions.gateway.byok.vertex`. Publisher belongs to the selector,
+not the credential object:
+
+```ts
+providerOptions: {
+  gateway: {
+    byok: {
+      vertex: [{ project, location, googleCredentials: { clientEmail, privateKey } }],
+    },
+  },
+}
+```
+
+In Go, set `BYOK["vertex"]` to ordered `grafana.BYOKAccount` values with
+`Project`, `Location`, and `GoogleCredentials: &grafana.BYOKGoogleCredentials{ClientEmail: clientEmail, PrivateKey: privateKey}`.
+Use only the email and private key from your server's service-account secret,
+not the full key document. The Gateway exchanges the key at Google's fixed
+OAuth endpoint and sends only the resulting bearer token to the built-in Vertex
+endpoint. Vertex BYOK does not accept `baseURL`, deployment identity, operator
+credentials, or saved accounts. It does not provide model discovery.
+
+Malformed accounts, including unused accounts in the request, fail before any
+exchange. An OAuth account rejection such as `invalid_grant` can advance to the
+next candidate before inference. An ordinary non-retryable Vertex inference
+401 or 403 stops the chain. No subsequent account starts after stream
+commitment, including after an error in the selected stream.
+
+Both clients retain submitted credentials in their local `request.body` for
+unary and streaming calls. Do not log that object directly. Omit credentials
+from any copy you capture, or use credential-aware Go logger redaction.
+This local metadata is not a reflection from the Gateway.
+
+### Bring a Bedrock account
+
+On the Cloud ProviderWire route, select `bedrock/<model-id>` or
+`bedrock/<inference-profile-id-or-ARN>` and send `accessKeyId` and
+`secretAccessKey` under `providerOptions.gateway.byok.bedrock`. With the Go
+client, use the corresponding fields of `grafana.BYOKAccount`. In TypeScript,
+put the account in the array as `{ accessKeyId, secretAccessKey, region }`.
+
+`region` is optional: Grafana defaults it to `us-east-1`. The region determines
+both the HTTPS Bedrock Runtime endpoint and the SigV4 signing region. An
+explicit `baseURL` equal to that native endpoint counts as unset; another
+region, path, port or proxy is refused even if the operator lists it. AWS may
+route a cross-region inference profile beyond the endpoint's region.
+
+This Grafana request contract rejects a submitted `sessionToken`, including an
+empty or null value. This is not a statement about AWS STS or Vercel's service.
+The Gateway never substitutes ambient credentials or an operator or saved
+account. The request options and local request metadata or errors returned by
+either client may still contain the submitted credentials. Don't log those
+objects directly; use credential-aware capture.
 
 ## Route a call to other models and providers
 
@@ -453,6 +524,140 @@ reasoning effort; see the [Anthropic](anthropic.md#enable-reasoning-deliberately
 and [OpenAI](openai.md#configure-a-call) examples. Choose a model that supports
 the files, tools and settings your application needs. With fallback, include
 settings for each provider that may receive the call.
+
+For an [operator Bedrock route](#configure-an-operator-bedrock-model),
+ProviderWire V4 accepts the Bedrock `amazonBedrock` option namespace and the
+legacy `bedrock` alias. A non-null modern entry takes precedence. Supported
+settings include request metadata, guardrails, service tier and model-specific
+inference fields. Native fields cannot replace the mapped messages, tool
+ownership or selected AWS project. Reasoning signatures are opaque: replay
+them with the returned reasoning in the same conversation on a compatible
+Bedrock model. Chat Completions and Anthropic Messages do not carry that
+continuation metadata.
+
+## Configure an operator Bedrock model
+
+An operator can change the backend for an existing public alias without
+changing caller credentials or its Gateway protocol. Add these entries to the
+operator's model catalog:
+
+```yaml
+providers:
+  aws-east: { type: bedrock, region: us-east-2 }
+models:
+  balanced:
+    name: Balanced
+    aliases: [assistant]
+    primary: { provider: aws-east, model: 'us.anthropic.claude-sonnet-4-6' }
+```
+
+Set `region` explicitly on each instance. Use a Converse model ID or an
+inference profile ID or ARN. The plugin signs requests to the regional Bedrock
+Runtime endpoint using its AWS workload credential chain. Neither `apiKeyEnv`
+nor `baseURL` is supported for Bedrock; ambient bearer, region and inference
+endpoint settings do not override the instance. Give the workload
+`bedrock:InvokeModel` for unary calls and `bedrock:InvokeModelWithResponseStream`
+for streaming, scoped to the authorized models or profiles and their required
+resources. See [AWS Converse permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html).
+
+Startup checks the catalog without contacting AWS or checking invocation
+permissions. Only callers authorized for the operator catalog can discover
+and invoke these IDs and aliases with the operator's workload identity. A
+[saved stack catalog](../../ai-gateway/docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api)
+uses its own credentials instead. [Bedrock BYOK](#bring-a-bedrock-account) uses only the request credentials.
+To roll back, restore the previous target for the alias and remove the operator
+Bedrock instance when no routes use it.
+
+## Configure an operator Bedrock Mantle model
+
+Use a named instance per region. Map each public model and its aliases to a
+bare Mantle model ID (not a Converse profile ID or ARN). The same route can
+mix Mantle with other providers as primary or fallback.
+
+```yaml
+providers:
+  mantle-east-1: { type: bedrock-mantle, region: us-east-1 }
+  mantle-east-2: { type: bedrock-mantle, region: us-east-2 }
+models:
+  grafana/gpt-6-luna:
+    name: GPT-6 Luna
+    aliases: [luna]
+    primary: { provider: mantle-east-1, model: openai.gpt-6-luna }
+  grafana/gpt-oss-20b:
+    name: GPT OSS 20B
+    primary: { provider: mantle-east-2, model: openai.gpt-oss-20b }
+```
+
+The only instance settings are `type` and `region`. The SDK selects the
+regional Mantle HTTPS Responses endpoint and signs with the deployment's AWS
+workload credentials for the `bedrock-mantle` service. Ambient bearer,
+inference endpoint and region overrides do not change that choice.
+AWS [documents the IAM grants for Mantle inference](https://docs.aws.amazon.com/bedrock/latest/userguide/inference.html):
+`bedrock-mantle:CreateInference` for both unary and streaming, plus
+`bedrock-mantle:GetProject`, `bedrock-mantle:ListProjects` and
+`bedrock-mantle:ListTagsForResource` for project access. These are not the
+Bedrock Converse permissions. Allow outbound HTTPS to the regional Mantle
+endpoint. Startup and discovery do not contact AWS; verify workload permissions
+and Responses support for each model and region before serving traffic.
+
+Call listed models through ProviderWire V4 or the
+[Chat Completions subset](../guides/openai-chat-completions.md). Mantle uses
+the `openai` option and metadata namespace. The
+[Anthropic Messages subset](../guides/anthropic-messages.md) treats Mantle like
+direct OpenAI Responses, including disabling storage; Anthropic-specific
+features do not become available. Both native inbound subsets translate
+to outbound Responses, not Mantle Chat Completions or Anthropic Messages.
+There is no inbound Responses route. Only authorized operator-catalog callers
+can use these candidates; BYOK, saved stack catalogs and unlisted models
+cannot use them.
+
+Discovery and the routing summary use `bedrock-mantle`; pass that slug in
+`gateway.order` or `gateway.only`. The slug matches all Mantle instances, not
+one region or instance name. Execution attempts report
+`bedrock-mantle.responses`. Change the listed primary or fallback to switch
+providers without changing the public ID.
+
+## Configure Claude on Microsoft Foundry
+
+A named Foundry instance can be the primary or a fallback behind the same
+public ID or alias as any other operator model. Add it to the operator catalog:
+
+```yaml
+providers:
+  foundry:
+    type: azure-foundry
+    baseURL: https://my-resource.services.ai.azure.com/anthropic
+    apiKeyEnv: FOUNDRY_API_KEY
+models:
+  grafana/claude-sonnet-5-5:
+    name: Claude Sonnet 5.5
+    aliases: [assistant]
+    primary:
+      provider: foundry
+      model: claude-sonnet-5-5
+      deployment: assistant-sonnet
+```
+
+Use the Foundry HTTPS resource host or its `/anthropic` root, not the full
+`/v1/messages` route. Expose the key as the named environment variable to
+the Gateway process; do not put the key in YAML. Startup validates the
+configuration without probing Foundry. It does not verify permissions,
+deployment availability, or that the deployment matches the configured Claude
+model. Use a bare Claude ID and a deployment name that starts with an ASCII
+letter or digit, followed by letters, digits, dots, underscores, or hyphens.
+
+Call by the public ID or an alias through ProviderWire V4, Anthropic Messages,
+or OpenAI Chat Completions. For requests with routing controls, use `azure`
+in `gateway.only` and `gateway.order`, not the instance name or provider type.
+Authorized discovery lists the configured candidates without probing Azure.
+The native request sends `deployment` as its model. ProviderWire and Chat
+report the canonical Claude ID as native model identity, while Messages
+continues to report the public catalog ID.
+
+Only listed Claude targets are supported. `serveAllModels`, `modelBlocklist`,
+Anthropic `skills` and `serverFallbacks` are not supported for Foundry. Use
+Gateway fallbacks instead. Microsoft Entra identity, request BYOK, saved
+stack catalogs, and other Foundry model families are not supported.
 
 ## Structured output
 
@@ -586,7 +791,10 @@ When Anthropic [server-side fallback](#use-anthropic-server-side-fallback)
 moved the response to another model, the selected attempt also has
 `servedModelId`, the model that answered; `modelId` stays the model the
 Gateway called. A stream reports the latest such model in each finish and
-error. `gateway.routing` does not report it.
+error. `gateway.routing` does not report it. For Foundry, ProviderWire keeps
+native fallback markers as custom content and, when requested, raw stream
+events, but never derives `servedModelId` from them. The Messages and Chat
+Completions response subsets are unchanged.
 
 For configured models, the overview also has the resolved `canonicalModelId`
 and each attempt's `providerInstance`. For calls with your own key,

@@ -29,6 +29,28 @@
                             }
                         },
                         "schemas": {
+                            "AllowedSkill": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "skillId": {
+                                        "type": "string"
+                                    },
+                                    "type": {
+                                        "type": "string"
+                                    },
+                                    "versions": {
+                                        "items": {
+                                            "type": "string"
+                                        },
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "type",
+                                    "skillId"
+                                ],
+                                "type": "object"
+                            },
                             "Model": {
                                 "additionalProperties": false,
                                 "properties": {
@@ -65,7 +87,7 @@
                                     "secure": {
                                         "type": "object",
                                         "additionalProperties": {
-                                            "description": "Provider API key, keyed by the provider name",
+                                            "description": "Provider credential, keyed by the provider name",
                                             "allOf": [
                                                 {
                                                     "$ref": "#/components/schemas/com.github.grafana.grafana-app-sdk.resource.InlineSecureValue"
@@ -84,7 +106,19 @@
                             "Provider": {
                                 "additionalProperties": false,
                                 "properties": {
+                                    "apiKeyEnv": {
+                                        "type": "string"
+                                    },
+                                    "auth": {
+                                        "type": "string"
+                                    },
                                     "baseURL": {
+                                        "type": "string"
+                                    },
+                                    "credentialFile": {
+                                        "type": "string"
+                                    },
+                                    "location": {
                                         "type": "string"
                                     },
                                     "modelBlocklist": {
@@ -93,14 +127,35 @@
                                         },
                                         "type": "array"
                                     },
+                                    "project": {
+                                        "type": "string"
+                                    },
                                     "providerName": {
+                                        "type": "string"
+                                    },
+                                    "publisher": {
+                                        "type": "string"
+                                    },
+                                    "quotaProject": {
+                                        "type": "string"
+                                    },
+                                    "region": {
                                         "type": "string"
                                     },
                                     "serveAllModels": {
                                         "type": "boolean"
                                     },
+                                    "serviceAccountKeyEnv": {
+                                        "type": "string"
+                                    },
                                     "supportsStructuredOutputs": {
                                         "type": "boolean"
+                                    },
+                                    "tokenURI": {
+                                        "type": "string"
+                                    },
+                                    "token_uri": {
+                                        "type": "string"
                                     },
                                     "type": {
                                         "type": "string"
@@ -114,6 +169,36 @@
                                 ],
                                 "type": "object"
                             },
+                            "ServerFallbacks": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "allowDefault": {
+                                        "type": "boolean"
+                                    },
+                                    "models": {
+                                        "items": {
+                                            "type": "string"
+                                        },
+                                        "type": "array"
+                                    }
+                                },
+                                "type": "object"
+                            },
+                            "SkillsPolicy": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "allow": {
+                                        "items": {
+                                            "$ref": "#/components/schemas/AllowedSkill"
+                                        },
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "allow"
+                                ],
+                                "type": "object"
+                            },
                             "Target": {
                                 "additionalProperties": false,
                                 "properties": {
@@ -122,6 +207,15 @@
                                     },
                                     "provider": {
                                         "type": "string"
+                                    },
+                                    "publisher": {
+                                        "type": "string"
+                                    },
+                                    "serverFallbacks": {
+                                        "$ref": "#/components/schemas/ServerFallbacks"
+                                    },
+                                    "skills": {
+                                        "$ref": "#/components/schemas/SkillsPolicy"
                                     }
                                 },
                                 "required": [
@@ -186,6 +280,9 @@
                             "spec": {
                                 "additionalProperties": false,
                                 "properties": {
+                                    "allowClientObservabilityOptOut": {
+                                        "type": "boolean"
+                                    },
                                     "models": {
                                         "additionalProperties": {
                                             "$ref": "#/components/schemas/Model"
@@ -209,7 +306,7 @@
                         "secure": [
                             {
                                 "key": "*",
-                                "description": "Provider API key, keyed by the provider name"
+                                "description": "Provider credential, keyed by the provider name"
                             }
                         ],
                         "conversion": false,
@@ -345,7 +442,8 @@
                                     },
                                     "x-grafana-declared-authz-resource": "modelcatalogs",
                                     "x-grafana-declared-authz-subresource": "language-model",
-                                    "x-grafana-declared-authz-verb": "get"
+                                    "x-grafana-declared-authz-verb": "get",
+                                    "x-grafana-long-running": true
                                 }
                             },
                             "/v1/chat/completions": {
@@ -376,7 +474,8 @@
                                     },
                                     "x-grafana-declared-authz-resource": "modelcatalogs",
                                     "x-grafana-declared-authz-subresource": "chat-completions",
-                                    "x-grafana-declared-authz-verb": "get"
+                                    "x-grafana-declared-authz-verb": "get",
+                                    "x-grafana-long-running": true
                                 }
                             },
                             "/v1/messages": {
@@ -407,7 +506,103 @@
                                     },
                                     "x-grafana-declared-authz-resource": "modelcatalogs",
                                     "x-grafana-declared-authz-subresource": "messages",
+                                    "x-grafana-declared-authz-verb": "get",
+                                    "x-grafana-long-running": true
+                                }
+                            },
+                            "/v1/models": {
+                                "get": {
+                                    "operationId": "listModelCatalogAnthropicModels",
+                                    "parameters": [
+                                        {
+                                            "name": "anthropic-version",
+                                            "in": "header",
+                                            "description": "Selects Anthropic List Models when present; otherwise returns OpenAI List Models",
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "limit",
+                                            "in": "query",
+                                            "description": "Anthropic only: models per page, from 1 to 1000. Defaults to 20",
+                                            "schema": {
+                                                "type": "integer"
+                                            }
+                                        },
+                                        {
+                                            "name": "after_id",
+                                            "in": "query",
+                                            "description": "Anthropic only: return the page after this model ID",
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "before_id",
+                                            "in": "query",
+                                            "description": "Anthropic only: return the page before this model ID",
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "namespace",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "name",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    ],
+                                    "responses": {
+                                        "default": {
+                                            "description": "Anthropic or OpenAI List Models response for the catalog"
+                                        }
+                                    },
+                                    "x-grafana-declared-authz-resource": "modelcatalogs",
+                                    "x-grafana-declared-authz-subresource": "config",
                                     "x-grafana-declared-authz-verb": "get"
+                                }
+                            },
+                            "/v1/responses": {
+                                "post": {
+                                    "operationId": "createModelCatalogResponse",
+                                    "parameters": [
+                                        {
+                                            "name": "namespace",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "name",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    ],
+                                    "responses": {
+                                        "default": {
+                                            "description": "OpenAI Responses response for the catalog"
+                                        }
+                                    },
+                                    "x-grafana-declared-authz-resource": "modelcatalogs",
+                                    "x-grafana-declared-authz-subresource": "responses",
+                                    "x-grafana-declared-authz-verb": "get",
+                                    "x-grafana-long-running": true
                                 }
                             }
                         }
@@ -529,6 +724,71 @@
                 ],
                 "routes": {
                     "namespaced": {
+                        "/coding-agent-keys": {
+                            "get": {
+                                "operationId": "getCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Coding-agent key metadata"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "post": {
+                                "operationId": "createCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "New coding-agent key"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "delete": {
+                                "operationId": "revokeCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Revocation of the coding-agent key"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
                         "/config": {
                             "get": {
                                 "operationId": "getConfig",
@@ -566,7 +826,8 @@
                                     "default": {
                                         "description": "ProviderWire language-model response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         },
                         "/v1/chat/completions": {
@@ -586,7 +847,8 @@
                                     "default": {
                                         "description": "OpenAI Chat Completions response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         },
                         "/v1/messages": {
@@ -606,13 +868,110 @@
                                     "default": {
                                         "description": "Anthropic Messages response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
+                            }
+                        },
+                        "/v1/responses": {
+                            "post": {
+                                "operationId": "createResponse",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "OpenAI Responses response"
+                                    }
+                                },
+                                "x-grafana-long-running": true
                             }
                         }
                     }
                 },
                 "openapi": {
                     "paths": {
+                        "/namespaces/{namespace}/coding-agent-keys": {
+                            "delete": {
+                                "operationId": "revokeCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Revocation of the coding-agent key"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "get": {
+                                "operationId": "getCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Coding-agent key metadata"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "New coding-agent key"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
                         "/namespaces/{namespace}/config": {
                             "get": {
                                 "operationId": "getConfig",
@@ -670,7 +1029,8 @@
                                     "default": {
                                         "description": "ProviderWire language-model response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/modelcatalogs/{name}/available-models": {
@@ -876,7 +1236,8 @@
                                 },
                                 "x-grafana-declared-authz-resource": "modelcatalogs",
                                 "x-grafana-declared-authz-subresource": "language-model",
-                                "x-grafana-declared-authz-verb": "get"
+                                "x-grafana-declared-authz-verb": "get",
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": {
@@ -925,7 +1286,8 @@
                                 },
                                 "x-grafana-declared-authz-resource": "modelcatalogs",
                                 "x-grafana-declared-authz-subresource": "chat-completions",
-                                "x-grafana-declared-authz-verb": "get"
+                                "x-grafana-declared-authz-verb": "get",
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/modelcatalogs/{name}/v1/messages": {
@@ -974,7 +1336,139 @@
                                 },
                                 "x-grafana-declared-authz-resource": "modelcatalogs",
                                 "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get",
+                                "x-grafana-long-running": true
+                            }
+                        },
+                        "/namespaces/{namespace}/modelcatalogs/{name}/v1/models": {
+                            "get": {
+                                "operationId": "listModelCatalogAnthropicModels",
+                                "parameters": [
+                                    {
+                                        "description": "Selects Anthropic List Models when present; otherwise returns OpenAI List Models",
+                                        "in": "header",
+                                        "name": "anthropic-version",
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "description": "Anthropic only: models per page, from 1 to 1000. Defaults to 20",
+                                        "in": "query",
+                                        "name": "limit",
+                                        "schema": {
+                                            "type": "integer"
+                                        }
+                                    },
+                                    {
+                                        "description": "Anthropic only: return the page after this model ID",
+                                        "in": "query",
+                                        "name": "after_id",
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "description": "Anthropic only: return the page before this model ID",
+                                        "in": "query",
+                                        "name": "before_id",
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "name",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Anthropic or OpenAI List Models response for the catalog"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "config",
                                 "x-grafana-declared-authz-verb": "get"
+                            },
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "in": "path",
+                                    "name": "name",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ]
+                        },
+                        "/namespaces/{namespace}/modelcatalogs/{name}/v1/responses": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "in": "path",
+                                    "name": "name",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createModelCatalogResponse",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "name",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "OpenAI Responses response for the catalog"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "responses",
+                                "x-grafana-declared-authz-verb": "get",
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/v1/chat/completions": {
@@ -1004,7 +1498,8 @@
                                     "default": {
                                         "description": "OpenAI Chat Completions response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/v1/messages": {
@@ -1034,7 +1529,39 @@
                                     "default": {
                                         "description": "Anthropic Messages response"
                                     }
+                                },
+                                "x-grafana-long-running": true
+                            }
+                        },
+                        "/namespaces/{namespace}/v1/responses": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
                                 }
+                            ],
+                            "post": {
+                                "operationId": "createResponse",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "OpenAI Responses response"
+                                    }
+                                },
+                                "x-grafana-long-running": true
                             }
                         }
                     }
@@ -1125,6 +1652,12 @@
                     },
                     {
                         "kind": "ModelCatalog/chat-completions",
+                        "verbs": [
+                            "get"
+                        ]
+                    },
+                    {
+                        "kind": "ModelCatalog/responses",
                         "verbs": [
                             "get"
                         ]

@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,13 +12,13 @@ import (
 
 	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestDoGenerate_APIError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":{"message":"bad request","type":"invalid_request_error","code":"invalid"}}`))
@@ -42,7 +43,7 @@ func TestDoGenerate_APIError(t *testing.T) {
 }
 
 func TestDoStream_APIError_ReturnsErrorBeforeStream(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":{"message":"rate limited","type":"rate_limit_error"}}`))
@@ -65,7 +66,7 @@ func TestDoStream_APIError_ReturnsErrorBeforeStream(t *testing.T) {
 }
 
 func TestDoStream_NestedSSEErrorReturnsStructuredError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("X-Test-Response", "present")
 		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\"}}\n\n"))
@@ -89,22 +90,27 @@ func TestDoStream_NestedSSEErrorReturnsStructuredError(t *testing.T) {
 
 func TestDoStream_LateSSEErrorEmitsErrorAndFinish(t *testing.T) {
 	for _, tc := range []struct {
-		name, frame, metadata string
+		name, frame, tail, metadata, kind string
+		finishReason                      provider.UnifiedFinishReason
+		disposition                       provider.StreamDisposition
 	}{
 		{
 			name:     "nested error",
 			frame:    `{"type":"error","sequence_number":2,"error":{"message":"late quota error","type":"insufficient_quota","code":"insufficient_quota"}}`,
-			metadata: `{"responseId":null}`,
+			tail:     `{"type":"response.failed","sequence_number":3,"response":{"id":"resp_1","status":"failed","error":{"message":"late quota error","code":"insufficient_quota"},"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}`,
+			metadata: `{"responseId":"resp_1"}`,
+			kind:     "insufficient_quota", finishReason: provider.FinishReasonLength, disposition: provider.StreamNativeFailedFinish,
 		},
 		{
 			name:     "response.failed",
 			frame:    `{"type":"response.failed","sequence_number":2,"response":{"id":"resp_1","status":"failed","error":{"message":"late quota error","code":"insufficient_quota"}}}`,
 			metadata: `{"responseId":"resp_1"}`,
+			kind:     "response.failed", finishReason: provider.FinishReasonError, disposition: provider.StreamNativeFailedFinish,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				flusher := w.(http.Flusher)
 				_, _ = w.Write([]byte("data: " + `{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","created_at":1,"model":"gpt-4o","status":"in_progress"}}` + "\n\n"))
@@ -115,6 +121,9 @@ func TestDoStream_LateSSEErrorEmitsErrorAndFinish(t *testing.T) {
 					return
 				}
 				_, _ = w.Write([]byte("data: " + tc.frame + "\n\n"))
+				if tc.tail != "" {
+					_, _ = w.Write([]byte("data: " + tc.tail + "\n\n"))
+				}
 			}))
 			defer srv.Close()
 
@@ -143,8 +152,20 @@ func TestDoStream_LateSSEErrorEmitsErrorAndFinish(t *testing.T) {
 			assert.Equal(t, "late quota error", apiErr.Message)
 			assert.JSONEq(t, tc.frame, apiErr.ResponseBody)
 			assert.JSONEq(t, tc.frame, string(apiErr.Data))
+			require.NotNil(t, apiErr.Stream)
+			assert.Equal(t, provider.StreamErrorProvider, apiErr.Stream.Origin)
+			assert.Equal(t, new(tc.kind), apiErr.Stream.Type)
+			assert.Equal(t, json.RawMessage(`"insufficient_quota"`), apiErr.Stream.Code)
+			assert.Equal(t, http.StatusTooManyRequests, apiErr.Stream.StatusCode)
+			assert.False(t, apiErr.Stream.IsRetryable)
 			require.NotNil(t, parts[1].FinishReason)
-			assert.Equal(t, provider.FinishReasonError, parts[1].FinishReason.Unified)
+			assert.Empty(t, parts[0].Disposition)
+			assert.Equal(t, tc.disposition, parts[1].Disposition)
+			assert.Equal(t, tc.finishReason, parts[1].FinishReason.Unified)
+			if tc.tail != "" {
+				require.NotNil(t, parts[1].Usage)
+				assert.Equal(t, new(4), parts[1].Usage.InputTokens.Total)
+			}
 			assert.JSONEq(t, tc.metadata, string(parts[1].ProviderMetadata["openai"]))
 		})
 	}
@@ -152,7 +173,7 @@ func TestDoStream_LateSSEErrorEmitsErrorAndFinish(t *testing.T) {
 
 func TestDoStream_CancelWithoutConsumingReleasesResponse(t *testing.T) {
 	requestDone := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(requestDone)
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher := w.(http.Flusher)
@@ -230,7 +251,7 @@ func (*fallbackSuccessModel) DoStream(context.Context, provider.CallOptions) (*p
 }
 
 func TestDoStream_NestedSSEErrorAllowsFallback(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"rate limit reached\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\"}}\n\n"))
 	}))

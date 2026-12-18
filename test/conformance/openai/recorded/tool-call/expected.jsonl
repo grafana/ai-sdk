@@ -8,7 +8,7 @@
 {"type":"tool-input-delta","toolCallId":"call_Ps3OcVZ3uCTQjWM2NQiuGeUg","inputTextDelta":" Francisco"}
 {"type":"tool-input-delta","toolCallId":"call_Ps3OcVZ3uCTQjWM2NQiuGeUg","inputTextDelta":"\"}"}
 {"type":"tool-input-available","toolCallId":"call_Ps3OcVZ3uCTQjWM2NQiuGeUg","toolName":"get_weather","input":{"location":"San Francisco"},"providerMetadata":{"openai":{"itemId":"fc_082e3c2f9d83f7f8016a6ce0757e90819dac5429d77a58ba45"}}}
-{"type":"tool-output-available","toolCallId":"call_Ps3OcVZ3uCTQjWM2NQiuGeUg","output":{"temperature":62,"conditions":"foggy"},"providerMetadata":{"openai":{"itemId":"fc_082e3c2f9d83f7f8016a6ce0757e90819dac5429d77a58ba45"}}}
+{"type":"tool-output-available","toolCallId":"call_Ps3OcVZ3uCTQjWM2NQiuGeUg","output":{"conditions":"foggy","temperature":62},"providerMetadata":{"openai":{"itemId":"fc_082e3c2f9d83f7f8016a6ce0757e90819dac5429d77a58ba45"}}}
 {"type":"finish-step"}
 {"type":"start-step"}
 {"type":"text-start","id":"msg_0c645090d6439415016a6ce07650e081a2b0b8d2cbbb62ac06","providerMetadata":{"openai":{"itemId":"msg_0c645090d6439415016a6ce07650e081a2b0b8d2cbbb62ac06"}}}

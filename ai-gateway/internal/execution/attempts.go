@@ -117,6 +117,18 @@ func (a *attemptCapture) project(entered bool, attempts []fallback.Attempt, err 
 			overview = nil
 		}
 	}()
+	attempts = a.candidateDecisions(entered, attempts, err)
+	overview = projectExpected(a.requested, a.canonical, attempts, a.attribution, a.expected)
+	if overview != nil {
+		for i := range overview.Attempts {
+			attempt := &overview.Attempts[i]
+			attempt.Error = a.redactor.Redact(attempt.Error)
+		}
+	}
+	return overview
+}
+
+func (a *attemptCapture) candidateDecisions(entered bool, attempts []fallback.Attempt, err error) []fallback.Attempt {
 	if len(attempts) == 0 && a.attribution == attributionConfigured && len(a.expected) == 1 && entered {
 		outcome, source := fallback.AttemptSelected, error(nil)
 		if err != nil && !errors.Is(err, ErrInvalidOutput) && !isExtensionOutcome(err) {
@@ -127,14 +139,7 @@ func (a *attemptCapture) project(entered bool, attempts []fallback.Attempt, err 
 		}
 		attempts = []fallback.Attempt{{Index: 1, Outcome: outcome, SourceErr: source}}
 	}
-	overview = projectExpected(a.requested, a.canonical, attempts, a.attribution, a.expected)
-	if overview != nil {
-		for i := range overview.Attempts {
-			attempt := &overview.Attempts[i]
-			attempt.Error = a.redactor.Redact(attempt.Error)
-		}
-	}
-	return overview
+	return attempts
 }
 
 // serve records the model that served the selected output. It updates the
@@ -149,12 +154,13 @@ func (a *attemptCapture) serve(model string) {
 
 func (a *attemptCapture) applyServed() { markServed(a.overview, a.served) }
 
-// markServed records served on overview's selected attempt, when there is one.
+// markServed records served on the selected attempt, except for Foundry, where
+// native Anthropic fallback markers do not determine Gateway identity.
 func markServed(overview *Overview, served string) {
 	if overview == nil || served == "" {
 		return
 	}
-	if last := &overview.Attempts[len(overview.Attempts)-1]; last.Outcome == fallback.AttemptSelected {
+	if last := &overview.Attempts[len(overview.Attempts)-1]; last.Outcome == fallback.AttemptSelected && last.Provider != "azure" {
 		last.ServedModelID = served
 	}
 }

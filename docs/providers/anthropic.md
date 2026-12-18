@@ -24,6 +24,15 @@ Pass the model to [Generate text from Go](../getting-started/backend-only.md) or
 appear on the first model call. Create the model once and reuse its underlying
 HTTP resources across requests.
 
+For application-managed bearer authentication, construct the direct model
+with [`NewWithAuthTokenFunc`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/anthropic#NewWithAuthTokenFunc).
+The callback receives the request context on each attempt, including retries.
+An error or empty token stops the attempt before sending the request. This
+constructor supplies `Authorization` and omits `X-Api-Key` on the request it
+builds. It does not use environment or SDK federation credentials or enable
+an OAuth beta automatically. Raw SDK middleware and custom HTTP clients are
+caller-owned; either can still modify the request before sending it.
+
 ## Configure call headers
 
 Use `aisdk.WithHeaders` for request-scoped headers. Ordinary call headers override
@@ -73,15 +82,36 @@ construct the key document yourself with the fixed Google token endpoint rather
 than accepting a tenant-controlled URL. Pass a custom client with `WithHTTPClient`,
 not `WithRequestOptions`, so Vertex can layer authorization onto it. See the
 [package reference](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/anthropic#NewVertexWithCredentials)
-for the key requirements and context lifetime. For key-based authentication,
-use a constructor context that stays valid while the model is in use. Cancel it
-to stop token exchange when retiring the model. ADC preserves the deployment
+for the key requirements and context lifetime. ADC preserves the deployment
 quota project for inference even when you supply an HTTP client; explicit-key
 inference does not inherit it.
 
-Use the model IDs supported by the selected Anthropic or Vertex endpoint. The
-package exposes model-ID helpers for discovery; availability still depends on
-your account and region.
+Keep the constructor context valid while the model is in use. With an explicit
+key, or with ADC and `WithHTTPClient`, each model has its own token cache and can
+run one exchange at a time. Canceling a call waiting for a token does not send
+inference or interrupt another call's wait. The exchange can finish after all
+waiters leave. A 30-second exchange deadline and constructor cancellation bound
+waiting and the token HTTP requests made through the supplied client. Metadata
+credentials use a Google-owned client: a timed-out metadata lookup can still
+occupy the model's exchange slot until it returns. ADC without `WithHTTPClient`
+keeps the SDK's default transport and synchronous token lookup.
+
+For the managed token path, use `errors.Is(err, anthropic.ErrVertexTokenSource)`
+to distinguish token-source failures and the exchange deadline from constructor
+errors, call or model cancellation, and inference errors. The SDK preserves
+the native cause for trusted diagnostics. Gateway code must replace marked
+errors before recording attempts or exposing errors to callers; the cause may
+contain credential-provider details.
+
+Both Vertex constructors resolve known aliases to their curated Vertex IDs.
+For example, `claude-sonnet-4-5` resolves to `claude-sonnet-4-5@20250929`.
+They send all other model IDs unchanged, including bare IDs and IDs with an
+explicit version.
+
+If you relied on an implicit `@latest` suffix for an unfamiliar Vertex ID, add
+`@latest` explicitly to keep targeting the same version alias. Direct Anthropic
+requests are unchanged. The SDK's model lists are advisory; model availability
+still depends on your account and region.
 
 To use native output on Vertex, your Google Cloud organization must allow the
 `structured_outputs` feature in `constraints/vertexai.allowedPartnerModelFeatures`; see
@@ -125,6 +155,30 @@ choice all fail at the API. The provider rewrites them instead: root reasoning
 `none` sends `between_tools` thinking, the model's lowest setting, and a forced
 tool choice is sent as `auto` with an `unsupported` warning. Tell the model in
 the prompt to call the tool, and check the result for the tool call.
+
+Claude Opus 5.5, Fable 5.1, and Fable 5.2 also reject disabled and budget-based
+thinking and forced tool choice. They do not support sampling parameters. Use
+effort instead of a thinking budget; portable reasoning `none` uses low effort
+rather than disabling thinking.
+
+### Computer toolset
+
+On the direct Anthropic API, declare `anthropic.computer_toolset_20260801` as a
+provider tool with an application-chosen name. In its `configs` argument you
+can disable individual members with `enabled: false` or defer loading them with
+`deferLoading: true`. Tool calls use your application name and identify the
+provider-selected member in the input's `action` field. Use automatic tool
+choice with the toolset.
+
+The provider translates tool calls and results but does not operate a computer.
+Your application controls whether and how it executes each action. Use the
+tool's `ValidateInput` hook for action-specific argument checks before
+execution. Toolset acceptance on Vertex and Foundry has not been verified.
+The Bedrock Converse adapter does not support this toolset.
+
+When using `aisdk.CloseUnresolvedToolCalls` to continue a turn, keep the toolset
+declaration on the next request. If you remove it, pass the call's Anthropic
+`toolsetName` metadata in the generated tool result's provider options.
 
 Anthropic-specific options also cover effort, beta features, remote MCP servers,
 containers, task budgets, and tool streaming. Enable only options supported by

@@ -158,6 +158,7 @@ const (
 
 // StepResult contains per-step data from the StreamText orchestration loop.
 // StepNumber is the zero-based index in the recorded steps for this call.
+// ToolResults lists final results, not tool errors, denials, or preliminary outputs.
 type StepResult struct {
 	StepNumber            int               `json:"stepNumber"`
 	StepType              StepType          `json:"stepType"`
@@ -284,8 +285,9 @@ type PrepareStepState struct {
 	Steps      []StepResult
 	StepNumber int
 	Model      provider.LanguageModel
-	// Messages contains the provider messages for the current step. PrepareStep
-	// message overrides carry forward to later steps.
+	// Messages is a shallow copy of the current provider message slice.
+	// To change message entries, return a Messages override. Overrides carry
+	// forward to later steps.
 	Messages []provider.Message
 	// InitialMessages contains the original input messages before configured
 	// system messages and approval-generated tool results are added.
@@ -302,10 +304,11 @@ type PrepareStepFunc func(PrepareStepState) (*PrepareStepResult, error)
 
 // PrepareStepResult contains per-step overrides from PrepareStep.
 type PrepareStepResult struct {
-	Model            provider.LanguageModel
-	System           []SystemModelMessage
-	ToolChoice       *provider.ToolChoice
-	ActiveTools      []string
+	Model       provider.LanguageModel
+	System      []SystemModelMessage
+	ToolChoice  *provider.ToolChoice
+	ActiveTools []string
+	// Messages, when non-nil, replaces the whole step prompt, including System.
 	Messages         []provider.Message
 	ProviderOptions  provider.ProviderOptions
 	Context          any

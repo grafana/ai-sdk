@@ -160,8 +160,8 @@ Streaming SHALL preserve represented native identity and sequential text-block s
 
 #### Scenario: Native response metadata and text block state policy
 - **WHEN** the activated Gateway enforces this contract
-- **THEN** After public start, the state machine SHALL accept response-metadata and finish parts under the sequential response segment rules, sequential text blocks, independent tool events under gateway-streaming-function-tools, supported reasoning/sources/custom under their capabilities and non-terminal provider errors. Response metadata SHALL copy representable native ResponseID, ModelID and Timestamp at registered id, modelId and timestamp fields. Nonempty native strings SHALL remain unchanged; optional empty Go strings and zero timestamps SHALL be omitted as documented unrepresentable-presence adaptations. A nonzero timestamp SHALL encode a validated UTC RFC3339Nano instant. A provider metadata part with no identity SHALL contain only its type. The runtime SHALL NOT synthesize missing metadata or substitute requested/canonical route identity. Provider identity, headers and opaque metadata remain outside this scoped identity change.
-- **AND** Configured canonical identity SHALL remain authoritative for configured resolution and operator logical metrics, separately from returned identity. BYOK selection and observation SHALL instead follow the request-scoped identity and bounded-cardinality rules in gateway-text-observability, without catalog lookup or response-derived logical identity. Each text-start ID SHALL remain nonempty, valid UTF-8 and unique within its response segment, opening the only active text block. Deltas/ends SHALL use its active ID and required empty deltas SHALL survive. Provider errors SHALL not change text/segment state. Reasoning, source, custom and tool output SHALL NOT prevent a later response-metadata part once no block is open. New native identity strings and timestamps SHALL be validated before any write.
+- **THEN** After public start, the state machine SHALL accept response-metadata and finish parts under the sequential response segment rules, sequential or superseded text blocks, independent tool events under gateway-streaming-function-tools, supported reasoning/sources/custom under their capabilities and non-terminal provider errors. Response metadata SHALL copy representable native ResponseID, ModelID and Timestamp at registered id, modelId and timestamp fields. Nonempty native strings SHALL remain unchanged; optional empty Go strings and zero timestamps SHALL be omitted as documented unrepresentable-presence adaptations. A nonzero timestamp SHALL encode a validated UTC RFC3339Nano instant. A provider metadata part with no identity SHALL contain only its type. The runtime SHALL NOT synthesize missing metadata or substitute requested/canonical route identity. Provider identity, headers and opaque metadata remain outside this scoped identity change.
+- **AND** Configured canonical identity SHALL remain authoritative for configured resolution and operator logical metrics, separately from returned identity. BYOK selection and observation SHALL instead follow the request-scoped identity and bounded-cardinality rules in gateway-text-observability, without catalog lookup or response-derived logical identity. Each text-start ID SHALL remain nonempty, valid UTF-8 and unique within its response segment, opening the active text block, retiring an open one. Deltas/ends SHALL use its active ID and required empty deltas SHALL survive. Provider errors SHALL not change text/segment state. Reasoning, source, custom and tool output SHALL NOT prevent a later response-metadata part once no block is open. New native identity strings and timestamps SHALL be validated before any write.
 
 #### Scenario: Native metadata precedes output
 - **WHEN** a configured provider emits native response identity different from requested alias and canonical route before payload output
@@ -188,8 +188,17 @@ Each text-start, text-delta and text-end SHALL preserve supported opaque provide
 - **THEN** all events SHALL be emitted in order and empty delta strings SHALL remain present
 
 #### Scenario: Text lifecycle is invalid
-- **WHEN** a text ID is empty, invalid UTF-8, reused within its segment, mismatched, opened while another text block is active, or ended without an active matching block
+- **WHEN** a text ID is empty, invalid UTF-8, reused within its segment, mismatched with the active block (including a retired block's ID), or ended without an active matching block
 - **THEN** the handler SHALL cancel provider work and attempt at most one synthetic terminal internal error
+
+#### Scenario: Superseded text is forwarded
+- **WHEN** a provider emits a text start with an unused ID while another text block is open, whatever the provider, and then deltas and an end for the new block before a valid finish
+- **THEN** every part SHALL be written in provider order, including both starts and without a synthesized end for the earlier block, and the response SHALL end at clean EOF
+- **AND** the retired ID SHALL remain reserved for its segment and SHALL be free again in a later segment
+
+#### Scenario: Superseded text stays strict
+- **WHEN** a retired block receives a delta or end, a retired or ended ID is reused within its segment, a superseding start has an empty ID, or a finish, response metadata, reasoning, tool-input or preview rule is broken after a retirement
+- **THEN** the part SHALL NOT be written, even where a direct provider stream would carry it, provider work SHALL be canceled and at most one synthetic terminal internal error SHALL be attempted
 
 #### Scenario: Metadata placement is invalid
 - **WHEN** metadata arrives while a text, reasoning or tool-input block is open or a tool preview series lacks its final result
@@ -219,7 +228,7 @@ Nonempty native strings SHALL remain unchanged; optional empty Go strings and ze
 
 ### Requirement: Canonical telemetry and sequential text lifecycle
 
-Canonical identity SHALL remain authoritative for resolution and operator logical metrics, separately from returned identity. Each text-start ID SHALL remain nonempty, valid UTF-8 and unique within its response segment, opening the only active text block. Deltas/ends SHALL use its active ID and required empty deltas SHALL survive. Provider errors SHALL not change text/segment state. Reasoning, source, custom and tool output SHALL follow the sequential response segment rules.
+Canonical identity SHALL remain authoritative for resolution and operator logical metrics, separately from returned identity. Each text-start ID SHALL remain nonempty, valid UTF-8 and unique within its response segment, opening the active text block, retiring an open one. Deltas/ends SHALL use its active ID and required empty deltas SHALL survive. Provider errors SHALL not change text/segment state. Reasoning, source, custom and tool output SHALL follow the sequential response segment rules.
 
 #### Scenario: Canonical telemetry and sequential text lifecycle
 - **WHEN** a provider error interleaves with a text block whose ID differs from native model identity
@@ -396,14 +405,14 @@ Each frame SHALL be completely encoded before any of its bytes are written.
 - **THEN** provider work SHALL be canceled with no subsequent write, while complete-frame encoding before write and the prohibition of event fields/DONE SHALL remain effective
 
 ### Requirement: Cancellation and timeouts
-The request context's deadline SHALL cover selection, setup, attempts and streaming without resets, and the handler SHALL add no total deadline of its own. Idle timeout SHALL follow represented provider parts; cancellation and timeout SHALL retain terminal authority, bounded cleanup and writer-failure behavior, including after a written finish.
+The earlier of the incoming deadline and the shared Gateway budget SHALL bound selection, setup, attempts and streaming without resets. Idle timeout SHALL follow represented provider parts; cancellation and timeout SHALL retain terminal authority, bounded cleanup and writer-failure behavior, including after a written finish.
 
 #### Scenario: Streaming deadline and terminal policy
 - **WHEN** selection or streaming encounters cancellation, timeout or competing terminal conditions
-- **THEN** The request context's deadline SHALL cover selection/construction, logical `DoStream` setup, all credential attempts and stream consumption.
+- **THEN** The execution context's deadline SHALL cover selection/construction, logical `DoStream` setup, all credential attempts and stream consumption.
 - **AND** Logical invocation, credential attempts and stream establishment SHALL NOT reset or extend the request deadline.
-- **AND** Expiry of the request context's deadline SHALL be a timeout, and cancellation of the request context SHALL be a cancellation.
-- **AND** Selection and setup SHALL run synchronously under the request context; a selection or stream returned after it ended SHALL be discarded under gateway-execution-runtime.
+- **AND** Expiry of the execution context's deadline SHALL be a timeout, and cancellation of the request context SHALL be a cancellation.
+- **AND** Selection and setup SHALL run synchronously under the execution context; a selection or stream returned after it ended SHALL be discarded under gateway-execution-runtime.
 - **AND** After stream commitment, the configured idle timeout SHALL restart after each accepted provider part is successfully represented, including a consumed start and a written provider error.
 - **AND** Request cancellation, request deadline expiry, or idle timeout SHALL cancel selection/provider work before the corresponding safe terminal response or event is written.
 - **AND** A valid finish written before another terminal outcome SHALL remain written and SHALL NOT be retracted; a later request cancellation, request deadline expiry or idle timeout SHALL still produce its corresponding safe terminal event after it.
@@ -413,6 +422,7 @@ The request context's deadline SHALL cover selection, setup, attempts and stream
 #### Scenario: Terminal conditions race
 - **WHEN** provider output, request cancellation, the request deadline or the idle timeout become ready concurrently before terminal output
 - **THEN** the handler SHALL produce at most one applicable bounded terminal outcome and SHALL not leak or clean up the stream twice
+- **AND** if the runtime observes deadline expiry before returning a ready provider part, it SHALL report the timeout without returning that part, even if it is a finish
 
 #### Scenario: Selection exhausts streaming time
 - **WHEN** selection returns only after the request deadline expired
@@ -441,7 +451,7 @@ The request context's deadline SHALL cover selection, setup, attempts and stream
 
 #### Scenario: Stream without a request deadline
 - **WHEN** the request context carries no deadline and the provider keeps emitting parts within the idle duration
-- **THEN** the stream SHALL continue until provider close, caller cancellation or an idle timeout
+- **THEN** the stream SHALL continue until provider close, caller cancellation, an idle timeout, or Gateway budget expiry
 
 ### Requirement: Streaming terminal authority and scheduler race boundary
 

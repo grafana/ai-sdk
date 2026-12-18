@@ -35,7 +35,7 @@ func TestSonnet55Capabilities(t *testing.T) {
 
 	sonnet5 := getModelCapabilities("claude-sonnet-5")
 	assert.False(t, sonnet5.rejectsThinkingDisabled)
-	assert.False(t, sonnet5.rejectsBudgetThinking)
+	assert.True(t, sonnet5.rejectsBudgetThinking)
 	assert.False(t, sonnet5.rejectsForcedToolUse)
 	assert.False(t, sonnet5.supportsBetweenToolsThinking)
 }
@@ -123,6 +123,22 @@ func TestSonnet55ExplicitThinkingIsNormalized(t *testing.T) {
 			assertThinkingJSON(t, p.Thinking, tc.wantThinking)
 			assert.Equal(t, tc.wantEffort, string(p.OutputConfig.Effort))
 			assert.ElementsMatch(t, tc.wantFeatures, warningFeatures(warnings))
+		})
+	}
+}
+
+func TestSonnet55ReasoningDerivedEffortIsCappedForBetweenTools(t *testing.T) {
+	for _, reasoning := range []provider.ReasoningEffort{provider.ReasoningXHigh, provider.ReasoningMax} {
+		t.Run(string(reasoning), func(t *testing.T) {
+			thinking := ThinkingConfig{Type: ThinkingBetweenTools}
+			p, _, warnings, _, err := buildParams("claude-sonnet-5-5", provider.CallOptions{
+				Reasoning:       reasoning,
+				ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Thinking: &thinking}),
+			}, false)
+			require.NoError(t, err)
+			assertThinkingJSON(t, p.Thinking, `{"type":"between_tools"}`)
+			assert.Equal(t, "high", string(p.OutputConfig.Effort))
+			assert.Equal(t, []string{"providerOptions.anthropic.effort"}, warningFeatures(warnings))
 		})
 	}
 }

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 )
 
 // Option configures an OpenAI Responses model instance at construction time.
@@ -238,7 +238,8 @@ const (
 // OpenAIToolOptions carries per-tool OpenAI options attached to a
 // provider.Tool via ProviderOptions["openai"].
 type OpenAIToolOptions struct {
-	// OmitFromRequestTools omits a history-loaded function definition from requests while keeping it active locally.
+	// OmitFromRequestTools excludes a history-loaded function from the top-level
+	// tools array. The SDK still validates arguments and can execute the function locally.
 	OmitFromRequestTools bool `json:"omitFromRequestTools,omitempty"`
 	// Async controls whether the tool may run asynchronously; nil leaves it unspecified.
 	Async *bool `json:"async,omitempty"`
@@ -279,7 +280,7 @@ type OpenAIToolCaller struct {
 
 // OpenAIPartOptions carries per-content-part and system-message OpenAI options
 // used for round-tripping item references, reasoning, approvals, image detail,
-// prompt cache breakpoints and positioned reasoning effort updates.
+// prompt cache breakpoints, replaying additional tool definitions, and positioned reasoning effort updates.
 type OpenAIPartOptions struct {
 	// ItemID is the OpenAI output item id used to emit item references.
 	ItemID string `json:"itemId,omitempty"`
@@ -303,6 +304,10 @@ type OpenAIPartOptions struct {
 	Caller *OpenAIToolCaller `json:"caller,omitempty"`
 	// Phase is the message phase ("commentary","final_answer").
 	Phase string `json:"phase,omitempty"`
+	// AdditionalTools selects registered definitions to load immediately after an
+	// ordinary function result. Definitions in history are validated but not sent.
+	// A nil slice is absent; an empty slice suppresses fallback to openai.
+	AdditionalTools []OpenAIAdditionalTool `json:"additionalTools,omitzero"`
 	// ReasoningEffortUpdate, on a system message with empty content, emits a
 	// configuration update at that position in the Responses input. Unsupported
 	// updates fail the request instead of being omitted.

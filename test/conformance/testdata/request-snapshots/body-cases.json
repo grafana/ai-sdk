@@ -1,0 +1,220 @@
+[
+  {
+    "name": "trailing non-JSON bytes",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "invalid": "{\"model\":\"test\"} trailing text"
+  },
+  {
+    "name": "trailing second JSON value",
+    "provider": "openai",
+    "path": "/v1/responses",
+    "invalid": "{} []"
+  },
+  {
+    "name": "tool output with trailing text",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":42}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"42 trailing text\"}]}]}",
+    "match": false
+  },
+  {
+    "name": "JSON-looking plaintext is not a number",
+    "provider": "openai",
+    "path": "/v1/responses",
+    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":42}]}",
+    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"42\"}]}",
+    "match": false
+  },
+  {
+    "name": "JSON-looking plaintext is not an object",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":{\"ok\":true}}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"{\\\"ok\\\":true}\"}]}]}",
+    "match": false
+  },
+  {
+    "name": "Anthropic bare text is scalar shorthand only for comparison",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"hello\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
+    "match": false,
+    "compareMatch": true
+  },
+  {
+    "name": "tool result text metadata",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}]}]}",
+    "match": false
+  },
+  {
+    "name": "application tools order",
+    "provider": "bedrock",
+    "path": "/model/test/converse-stream",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"toolResult\":{\"toolUseId\":\"x\",\"content\":[{\"json\":{\"tools\":[{\"name\":\"a\"},{\"name\":\"b\"}]}}]}}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"toolResult\":{\"toolUseId\":\"x\",\"content\":[{\"json\":{\"tools\":[{\"name\":\"b\"},{\"name\":\"a\"}]}}]}}]}]}",
+    "match": false
+  },
+  {
+    "name": "application discriminator lookalike",
+    "provider": "bedrock",
+    "path": "/model/test/converse",
+    "expected": "{\"messages\":[{\"content\":[{\"toolResult\":{\"content\":[{\"json\":{\"type\":\"web_search_result\"}}]}}]}]}",
+    "actual": "{\"messages\":[{\"content\":[{\"toolResult\":{\"content\":[{\"json\":{\"type\":\"web_search_result\",\"page_age\":null}}]}}]}]}",
+    "match": false
+  },
+  {
+    "name": "JSON object order",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"model\":\"test\",\"metadata\":{\"a\":1,\"b\":2}}",
+    "actual": " \r\n { \"metadata\": { \"b\": 2, \"a\": 1 }, \"model\": \"test\" } \t",
+    "match": true
+  },
+  {
+    "name": "Anthropic declaration order remains significant",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"tools\":[{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"b\",\"input_schema\":{\"type\":\"object\"}}]}",
+    "actual": "{\"tools\":[{\"name\":\"b\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}}]}",
+    "match": false
+  },
+  {
+    "name": "Bedrock declaration order remains significant",
+    "provider": "bedrock",
+    "path": "/model/test/converse",
+    "expected": "{\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"a\"}},{\"toolSpec\":{\"name\":\"b\"}}]}}",
+    "actual": "{\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"b\"}},{\"toolSpec\":{\"name\":\"a\"}}]}}",
+    "match": false
+  },
+  {
+    "name": "serialized JSON member order remains significant",
+    "provider": "openai",
+    "path": "/v1/responses",
+    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
+    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":[1,2],\\\"a\\\":1}\"}]}",
+    "match": false
+  },
+  {
+    "name": "non-JSON outer whitespace",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "invalid": "{} "
+  },
+  {
+    "name": "Anthropic tool result lookalike in tool arguments",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"input\":{\"type\":\"tool_result\",\"content\":\"hello\"}}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"input\":{\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}]}]}",
+    "match": false
+  },
+  {
+    "name": "Anthropic tool result text plus extra block",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"hello\",\"tool_use_id\":\"x\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"},{\"type\":\"text\",\"text\":\"\"}],\"tool_use_id\":\"x\"}]}]}",
+    "match": false
+  },
+  {
+    "name": "saved Anthropic hosted search age retains null",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"web_search_tool_result\",\"content\":[{\"type\":\"web_search_result\",\"title\":\"x\",\"page_age\":null}]}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"web_search_tool_result\",\"content\":[{\"type\":\"web_search_result\",\"title\":\"x\"}]}]}]}",
+    "match": false,
+    "compareMatch": true
+  },
+  {
+    "name": "Anthropic scalar shorthand does not reformat plaintext",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"{\\\"a\\\":1,\\\"b\\\":2}\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"b\\\":2,\\\"a\\\":1}\"}]}]}]}",
+    "match": false
+  },
+  {
+    "name": "Anthropic hosted search age string remains significant",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"web_search_tool_result\",\"content\":[{\"type\":\"web_search_result\",\"title\":\"x\",\"page_age\":\"yesterday\"}]}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"web_search_tool_result\",\"content\":[{\"type\":\"web_search_result\",\"title\":\"x\"}]}]}]}",
+    "match": false,
+    "compareMatch": false
+  },
+  {
+    "name": "Anthropic missing content is not explicit null",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"user\"}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":null}]}",
+    "match": false
+  },
+  {
+    "name": "Anthropic shorthand is not used for another provider",
+    "provider": "openai",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"hello\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
+    "match": false,
+    "compareMatch": false
+  },
+  {
+    "name": "Anthropic shorthand is not used for lower-case method",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"hello\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
+    "match": false,
+    "compareMatch": false,
+    "method": "post"
+  },
+  {
+    "name": "Anthropic shorthand is not used for a dot-segment path",
+    "provider": "anthropic",
+    "path": "/v1/unused/../messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"hello\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
+    "match": false,
+    "compareMatch": false
+  },
+  {
+    "name": "Anthropic shorthand is not used for a dot-segment absolute path",
+    "provider": "anthropic",
+    "path": "https://example.test/v1/unused/../messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"hello\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
+    "match": false,
+    "compareMatch": false
+  },
+  {
+    "name": "golden line with trailing junk",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "invalidSnapshot": "{\"method\":\"POST\",\"path\":\"/v1/messages\",\"body\":{}} extra\n"
+  },
+  {
+    "name": "golden line with second JSON value",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "invalidSnapshot": "{\"method\":\"POST\",\"path\":\"/v1/messages\",\"body\":{}} {}\n"
+  },
+  {
+    "name": "golden line with non-JSON whitespace",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "invalidSnapshot": "{\"method\":\"POST\",\"path\":\"/v1/messages\",\"body\":{}} \n"
+  },
+  {
+    "name": "blank golden record between snapshots",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "invalidSnapshot": "{\"method\":\"POST\",\"path\":\"/v1/messages\",\"body\":{}}\n\n{\"method\":\"POST\",\"path\":\"/v1/messages\",\"body\":{}}\n"
+  }
+]

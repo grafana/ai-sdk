@@ -7,6 +7,7 @@ const PREFIX = `/apis/${API_GROUP}/${API_VERSION}/namespaces/default`;
 const CATALOGS = `${PREFIX}/modelcatalogs`;
 const SENTINEL = 'e2e-catalog-sentinel-key';
 const KEY_DIGEST_LENGTH = 12;
+const ANTHROPIC_MODEL_LIST_HEADERS = { 'aNtHrOpIc-VeRsIoN': '2023-06-01' };
 const PROMPT = { prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], maxOutputTokens: 16 };
 
 let sequence = 0;
@@ -58,6 +59,10 @@ function callCatalogChat(request: APIRequestContext, name: string, stream: boole
       ...(stream ? { stream_options: { include_usage: true } } : {}),
     },
   });
+}
+
+function listCatalogModels(request: APIRequestContext, name: string, query = '', headers?: Record<string, string>) {
+  return request.get(`${CATALOGS}/${name}/v1/models${query}`, { headers, maxRedirects: 0 });
 }
 
 async function replyText(response: APIResponse, streaming: boolean): Promise<string> {
@@ -116,6 +121,12 @@ test.describe('ModelCatalog routes', () => {
     const config = await accounts.Editor.get(`${CATALOGS}/${name}/config`);
     expect(config.status(), await config.text()).toBe(200);
     expect(await config.json()).toEqual({ models: [] });
+    const models = await listCatalogModels(accounts.Editor, name);
+    expect(models.status(), await models.text()).toBe(200);
+    expect(await models.json()).toEqual({ object: 'list', data: [] });
+    const anthropicModels = await listCatalogModels(accounts.Editor, name, '', ANTHROPIC_MODEL_LIST_HEADERS);
+    expect(anthropicModels.status(), await anthropicModels.text()).toBe(200);
+    expect(await anthropicModels.json()).toEqual({ data: [], first_id: null, has_more: false, last_id: null });
     for (const streaming of [false, true]) {
       const invocation = await callCatalog(accounts.Editor, name, 'team-model', streaming);
       expect(invocation.status(), await invocation.text()).toBe(404);
@@ -127,7 +138,7 @@ test.describe('ModelCatalog routes', () => {
   });
 
   test('the invoker role is registered and bound to Editor', async ({ accounts }) => {
-    const routeActions = ['language-model', 'config', 'chat-completions'].map(
+    const routeActions = ['language-model', 'config', 'chat-completions', 'responses'].map(
       (route) => `${API_GROUP}/modelcatalogs/${route}:get`
     );
     for (const role of ROLES) {
@@ -177,6 +188,61 @@ test.describe('ModelCatalog routes', () => {
         expect(await replyText(response, streaming)).toBe(nativeReply(key, 'claude-native'));
       }
     }
+  });
+
+  test('Editors and Admins list both model formats and Viewers are refused', async ({ accounts }) => {
+    const name = uniqueName();
+    expect(
+      (await accounts.Admin.post(CATALOGS, { data: catalog(name, 'claude-native', `${SENTINEL}-models`) })).status()
+    ).toBe(201);
+
+    await expectStatus(await listCatalogModels(accounts.Viewer, name), 403, 'Forbidden');
+    await expectStatus(
+      await listCatalogModels(accounts.Viewer, name, '', ANTHROPIC_MODEL_LIST_HEADERS),
+      403,
+      'Forbidden'
+    );
+
+    for (const role of ['Editor', 'Admin'] as const) {
+      const openAI = await listCatalogModels(accounts[role], name, '?limit=1');
+      const openAIBody = await openAI.text();
+      expect(openAI.status(), openAIBody).toBe(200);
+      expect(openAI.headers()['vary']).toMatch(/\banthropic-version\b/i);
+      expect(JSON.parse(openAIBody)).toEqual({
+        object: 'list',
+        data: ['team', 'team-model'].map((id) => ({ id, object: 'model', created: 0, owned_by: 'grafana-ai-gateway' })),
+      });
+
+      const response = await listCatalogModels(accounts[role], name, '?limit=1000', ANTHROPIC_MODEL_LIST_HEADERS);
+      const body = await response.text();
+      expect(response.status(), body).toBe(200);
+      expect(response.headers()['content-type']).toContain('application/json');
+      expect(response.headers()['location']).toBeUndefined();
+      expect(body).not.toContain(SENTINEL);
+      expect(JSON.parse(body)).toMatchObject({
+        data: [
+          { id: 'team', type: 'model', display_name: 'team' },
+          { id: 'team-model', type: 'model', display_name: 'Team model' },
+        ],
+        first_id: 'team',
+        has_more: false,
+        last_id: 'team-model',
+      });
+
+      const first = await listCatalogModels(accounts[role], name, '?limit=1', ANTHROPIC_MODEL_LIST_HEADERS);
+      expect(await first.json()).toMatchObject({ data: [{ id: 'team' }], has_more: true, last_id: 'team' });
+      const next = await listCatalogModels(
+        accounts[role],
+        name,
+        '?limit=1&after_id=team',
+        ANTHROPIC_MODEL_LIST_HEADERS
+      );
+      expect(await next.json()).toMatchObject({ data: [{ id: 'team-model' }], has_more: false });
+    }
+
+    const invalid = await listCatalogModels(accounts.Editor, name, '?limit=0', ANTHROPIC_MODEL_LIST_HEADERS);
+    expect(invalid.status()).toBe(400);
+    expect((await invalid.json()).error.type).toBe('invalid_request_error');
   });
 
   test('catalog Chat uses the decrypted key and the model-invoker grant', async ({ accounts }) => {
@@ -235,6 +301,7 @@ test.describe('ModelCatalog routes', () => {
     await expectStatus(await accounts.Editor.get(`${CATALOGS}/e2e-routes-missing/config`), 404, 'NotFound');
     await expectStatus(await callCatalog(accounts.Editor, 'e2e-routes-missing', 'team', false), 404, 'NotFound');
     await expectStatus(await callCatalogChat(accounts.Editor, 'e2e-routes-missing', false), 404, 'NotFound');
+    await expectStatus(await listCatalogModels(accounts.Editor, 'e2e-routes-missing'), 404, 'NotFound');
   });
 
   test('a stored catalog leaves the namespace routes unchanged', async ({ accounts, page }) => {

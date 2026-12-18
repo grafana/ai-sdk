@@ -4,6 +4,7 @@ import { API_GROUP } from './constants';
 /** CatalogActions are the Grafana RBAC actions on ModelCatalog resources. */
 export const CatalogActions = {
   Read: `${API_GROUP}/modelcatalogs:get`,
+  Invoke: `${API_GROUP}/modelcatalogs/messages:get`,
   CheckHealth: `${API_GROUP}/modelcatalogs/health:get`,
   ListProviderModels: `${API_GROUP}/modelcatalogs/available-models:get`,
   Create: `${API_GROUP}/modelcatalogs:create`,
@@ -14,6 +15,7 @@ export const CatalogActions = {
 /** CatalogPermissions says which catalog actions the signed-in user holds. */
 export interface CatalogPermissions {
   read: boolean;
+  invoke: boolean;
   checkHealth: boolean;
   listProviderModels: boolean;
   create: boolean;
@@ -28,6 +30,7 @@ export interface CatalogPermissions {
 export function catalogPermissions(): CatalogPermissions {
   return {
     read: hasPermission(CatalogActions.Read),
+    invoke: hasPermission(CatalogActions.Invoke),
     checkHealth: hasPermission(CatalogActions.CheckHealth),
     listProviderModels: hasPermission(CatalogActions.ListProviderModels),
     create: hasPermission(CatalogActions.Create),

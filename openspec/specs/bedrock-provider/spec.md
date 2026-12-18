@@ -78,22 +78,28 @@ The provider SHALL expose a single constructor `New(modelID string, opts ...Opti
 
 ### Requirement: AWS authentication
 
-Without a bearer token, the provider SHALL SigV4-sign outbound POST requests with bodies using configured `aws.CredentialsProvider` credentials or the AWS SDK v2 default chain. Bodyless or non-POST requests MUST be unsigned. Per request, `WithSigningService` SHALL override host inference: `bedrock-mantle.<region>.api.aws` selects `bedrock-mantle`; other hosts select `bedrock`. Service resolution MUST NOT affect bearer authentication.
+Without a bearer token, or when explicitly configured for SigV4 only, the provider SHALL SigV4-sign outbound POST requests with bodies using configured `aws.CredentialsProvider` credentials or the AWS SDK v2 default chain. Bodyless or non-POST requests MUST be unsigned. Per request, `WithSigningService` SHALL override host inference: `bedrock-mantle.<region>.api.aws` selects `bedrock-mantle`; other hosts select `bedrock`. Service resolution MUST NOT affect bearer authentication.
 
 #### Scenario: Default credential chain
 
-- **WHEN** the consumer constructs the provider without `WithCredentials` or `WithBearerToken`
+- **WHEN** the consumer constructs the provider without `WithCredentials` or `WithBearerToken` and no bearer token is selected
 - **THEN** the provider uses AWS SDK v2's default credential resolution (env vars, shared config, EC2/IRSA, etc.) at request time
 
 #### Scenario: Explicit credentials provider
 
-- **WHEN** the consumer passes `WithCredentials(cp)` where `cp` is an `aws.CredentialsProvider`
+- **WHEN** the consumer passes `WithCredentials(cp)` where `cp` is an `aws.CredentialsProvider` and SigV4 is selected
 - **THEN** the provider signs requests using credentials returned by `cp.Retrieve(ctx)` for the configured region
 
 #### Scenario: Bearer token via environment
 
-- **WHEN** the env var `AWS_BEARER_TOKEN_BEDROCK` is set and `WithBearerToken` is not used
+- **WHEN** the env var `AWS_BEARER_TOKEN_BEDROCK` is set and neither `WithBearerToken` nor SigV4-only mode is used
 - **THEN** the provider sends `Authorization: Bearer <env value>` and skips SigV4
+
+#### Scenario: Explicit SigV4 is not displaced by bearer credentials
+
+- **WHEN** a consumer opts into SigV4-only mode and bearer credentials are present, whether ambient or explicitly supplied
+- **THEN** the provider uses SigV4 independent of bearer settings or constructor option order
+- **AND** if the signing credentials are unavailable, it fails without trying bearer authentication
 
 #### Scenario: SigV4 service and region
 
@@ -330,12 +336,17 @@ When a non-streaming Converse response reports `stopReason: guardrail_intervened
 
 ### Requirement: Top-level Converse provider option pass-through
 
-The provider SHALL pass additional raw `amazonBedrock` properties to the Converse request top level. Absent/null `amazonBedrock` SHALL fall back to legacy `bedrock`; non-null modern options SHALL take complete precedence without merging. `reasoningConfig`, `additionalModelRequestFields`, `serviceTier`, `structuredOutputMode`, and `requestMetadata` SHALL be excluded from direct pass-through so specialized conversion remains authoritative.
+The provider SHALL pass unmatched `amazonBedrock` properties to the Converse request top level without changing their names or interpreting their values. Absent/null `amazonBedrock` SHALL fall back to legacy `bedrock`; non-null modern options SHALL take complete precedence without merging. `reasoningConfig`, `additionalModelRequestFields`, `serviceTier`, `structuredOutputMode`, and `requestMetadata` SHALL be excluded from direct pass-through so specialized conversion remains authoritative.
 
 #### Scenario: Guardrail configuration pass-through
 
 - **WHEN** raw `amazonBedrock` provider options include `guardrailConfig` with identifier, version, trace, and stream processing mode fields
 - **THEN** the request body includes the unchanged `guardrailConfig` object at the top level
+
+#### Scenario: Forwarded known options
+
+- **WHEN** a caller supplies supported call-level `anthropicBeta` or `cachePoint` options
+- **THEN** the request includes their typed values under their canonical top-level names
 
 #### Scenario: Legacy namespace pass-through
 
@@ -899,7 +910,7 @@ The provider's `Provider()` method SHALL return `"amazon-bedrock"`. Its `ModelID
 
 ### Requirement: Converse Claude models that reject forced tool use
 
-For Anthropic Bedrock IDs containing `claude-sonnet-5-5`, required choice SHALL become auto; named choice SHALL become auto with only the named tool; each SHALL warn unsupported `toolChoice`. JSON schema responses SHALL use native output in `auto` when the schema is representable, and otherwise the system JSON instruction instead of the forced JSON tool, including in `jsonTool` mode.
+For Anthropic Bedrock IDs for Claude Sonnet 5.5, Opus 5.5, Fable 5.1 and Fable 5.2, required choice SHALL become auto; named choice SHALL become auto with only the named tool; each SHALL warn unsupported `toolChoice`. JSON schema responses SHALL use native output in `auto` when the model supports native output and the schema is representable. Otherwise, including in `jsonTool` mode, the provider SHALL use the system JSON instruction instead of the forced JSON tool.
 
 #### Scenario: Required tool choice on Sonnet 5.5
 
@@ -916,6 +927,12 @@ For Anthropic Bedrock IDs containing `claude-sonnet-5-5`, required choice SHALL 
 
 - **WHEN** `global.anthropic.claude-sonnet-5-5` receives a JSON schema response with no caller tools and `structuredOutputMode` `jsonTool`
 - **THEN** the JSON schema instruction SHALL be injected into the system prompt and no `json` tool or forced tool choice SHALL be sent
+
+#### Scenario: JSON response on regional Opus 5.5 and Fable 5.1 or 5.2
+
+- **WHEN** regional Claude Opus 5.5, Fable 5.1 or Fable 5.2 receives a representable JSON response schema in auto mode
+- **THEN** Opus 5.5 SHALL use native output, and Fable 5.1 and Fable 5.2 SHALL use the system JSON instruction without a synthetic tool
+- **AND** in jsonTool mode all three SHALL use the system JSON instruction
 
 #### Scenario: between_tools effort limit
 
@@ -973,10 +990,10 @@ When deriving adaptive effort without an explicit effort override, the provider 
 - **WHEN** portable reasoning is `xhigh` without explicit effort on Claude Opus 4.7 or Claude Sonnet 4.6
 - **THEN** Opus 4.7 SHALL receive `xhigh` without a warning, and Sonnet 4.6 SHALL receive `high` with a compatibility warning
 
-#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 retain the existing mapping
+#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 effort mapping
 
 - **WHEN** portable reasoning is `xhigh` on Claude Fable 5.1, Fable 5.2 or Opus 5.5 without explicit effort
-- **THEN** Converse SHALL retain the existing mapping to `max` with a compatibility warning
+- **THEN** Converse SHALL send `xhigh` without a mapping warning
 
 ### Requirement: Converse explicit reasoning configuration merge
 
@@ -1030,15 +1047,10 @@ Portable `none` and explicit disabled config SHALL send `thinking: {type: "disab
 
 #### Scenario: Adaptive fallback from disabled thinking
 
-- **WHEN** base Claude Fable 5, including regional or versioned Bedrock IDs, is called with portable `none` or explicit `reasoningConfig.type = disabled`
+- **WHEN** Claude Fable 5, Fable 5.1, Fable 5.2 or Opus 5.5, including regional or versioned Bedrock IDs, is called with portable `none` or explicit `reasoningConfig.type = disabled`
 - **THEN** the request SHALL use adaptive thinking
 - **AND** for portable `none`, it SHALL preserve explicit provider effort or pass-through `output_config.effort` if present, preferring provider effort; otherwise it SHALL default to `low`
 - **AND** for explicit disabled thinking, it SHALL NOT invent a default effort
-
-#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 retain disabled-field omission
-
-- **WHEN** Claude Fable 5.1, Fable 5.2 or Opus 5.5 is called with portable `none` or explicit `reasoningConfig.type = disabled`
-- **THEN** Converse SHALL omit the generated thinking object without applying a new warning or effort cap
 
 #### Scenario: Incompatible effort is capped at high
 
@@ -1180,7 +1192,7 @@ Bedrock Converse prompt-conversion errors whose registered upstream counterpart 
 
 ### Requirement: Converse request metadata
 
-The provider SHALL expose optional string-to-string request metadata as `BedrockOptions.RequestMetadata` and accept equivalent raw options. Both Converse APIs SHALL send it at the request top level, with nil omitted and empty maps retained. Selected raw metadata SHALL be validated before HTTP without exposing its contents in errors. Existing namespace precedence and duplicate raw member last-value semantics SHALL be preserved.
+The provider SHALL expose optional string-to-string request metadata as `BedrockOptions.RequestMetadata` and accept equivalent raw options. Both Converse APIs SHALL send it at the request top level as `requestMetadata`, with nil omitted and empty maps retained. Selected raw metadata SHALL be validated before HTTP without exposing its contents in errors. Application metadata keys SHALL be preserved as supplied.
 
 #### Scenario: Typed and raw string metadata
 
@@ -1207,9 +1219,8 @@ The provider SHALL expose optional string-to-string request metadata as `Bedrock
 
 #### Scenario: Ordinary JSON member matching
 
-- **WHEN** raw metadata uses a case-insensitive struct-field spelling or duplicate members
-- **THEN** decoding follows ordinary encoding/json struct-field matching, and the last duplicate field or record entry wins
-- **AND** valid typed metadata uses canonical requestMetadata spelling when emitted
+- **WHEN** a caller supplies a canonical raw `requestMetadata` object or serializes typed options with metadata
+- **THEN** the option field is named `requestMetadata`, and ordinary JSON decoding preserves the application keys inside the map
 
 #### Scenario: SDK does not add service limits
 

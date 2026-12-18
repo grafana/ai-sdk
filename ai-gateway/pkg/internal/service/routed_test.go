@@ -181,7 +181,7 @@ func TestRoutedSelection_AttemptBound(t *testing.T) {
 	}{{config.MaxProviderAttempts, nil}, {config.MaxProviderAttempts + 1, execution.ErrRoutingAttemptBound}} {
 		t.Run(fmt.Sprint(tc.count), func(t *testing.T) {
 			server := &nativeServer{failing: map[string]bool{translationCompatHost: true}}
-			created, err := BuildCatalog(file, providers, server.client(), identityModelFactory)
+			created, err := BuildCatalog(t.Context(), file, providers, server.client(), identityModelFactory)
 			require.NoError(t, err)
 			gateway := fmt.Sprintf(`{"models":[%s]}`, strings.Join(fallbacks[:tc.count-1], ","))
 			overview, err := routedCall(t, NewSelector(created, nil, nil), "route-0", gateway, provider.CallOptions{})
@@ -253,7 +253,7 @@ func routedSkillsCatalog(t *testing.T, client *http.Client) *Catalog {
 		"busy":   {Type: "anthropic", APIKey: "configured-busy", BaseURL: "https://" + routedBusyHost},
 		"shared": {Type: "anthropic", APIKey: "configured-shared", BaseURL: "https://" + routedSkillsHost},
 	}
-	created, err := BuildCatalog(file, providers, client, identityModelFactory)
+	created, err := BuildCatalog(t.Context(), file, providers, client, identityModelFactory)
 	require.NoError(t, err)
 	return created
 }
@@ -772,7 +772,7 @@ func TestRoutedSelection_ServerFallbackPolicy(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, streaming), func(t *testing.T) {
 				backend := &serverFallbackBackend{}
-				created, err := BuildCatalog(file, providers, backend.client(), identityModelFactory)
+				created, err := BuildCatalog(t.Context(), file, providers, backend.client(), identityModelFactory)
 				require.NoError(t, err)
 				response, overview := serveConfigured(t, NewSelector(created, nil, nil), tc.model, body(tc.fallbackModel), streaming)
 				require.Equal(t, tc.status, response.Code, response.Body.String())

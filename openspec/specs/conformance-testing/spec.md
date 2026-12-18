@@ -7,15 +7,15 @@ Define provider conformance fixture formats, provider-independent core UI lifecy
 ## Requirements
 
 ### Requirement: Fixture format
-Streaming provider response fixtures SHALL use `.chunks.txt` files with one JSON object per provider event, without SSE framing (`data:`, `event:`, blank lines). The replay server SHALL add transport framing at serve time. The same streaming fixture format SHALL be used for both upstream and recorded fixtures.
+Upstream and legacy streaming fixtures SHALL use `.chunks.txt` files with one JSON object per provider event and no wire framing. Replay SHALL add transport framing without altering the fixture files. New HTTP SSE captures SHALL use the verbatim SSE format.
 
 #### Scenario: Single-step fixture
 - **WHEN** a streaming test case has one provider response
-- **THEN** the fixture is stored as `input.chunks.txt` in the test case directory
+- **THEN** the fixture is stored as `input.chunks.txt` or `input.sse` in the test case directory
 
 #### Scenario: Multi-step fixture
 - **WHEN** a test case involves multiple `DoStream` calls (multi-step tool calling)
-- **THEN** each step's provider response is stored as `input-1.chunks.txt`, `input-2.chunks.txt`, etc. in the test case directory
+- **THEN** each step's provider response is stored in a contiguous numbered sequence, using the same suffix throughout
 
 #### Scenario: Fixture line format
 - **WHEN** a `.chunks.txt` fixture is read
@@ -23,7 +23,7 @@ Streaming provider response fixtures SHALL use `.chunks.txt` files with one JSON
 
 ### Requirement: Fixture categories
 
-The system SHALL support provider `upstream/` fixtures copied from Vercel AI SDK and locally controlled `recorded/` fixtures captured from real APIs or deterministically derived from captured payloads for transport failures that cannot be recorded reliably. Both SHALL share fixture format and `config.yaml` schema. `record.mts` SHALL operate only on `recorded/`; `generate.mts` SHALL operate on both.
+The system SHALL support provider `upstream/` fixtures copied from Vercel AI SDK and locally controlled `recorded/` fixtures captured from real APIs or deterministically derived from captured payloads for transport failures that cannot be recorded reliably. Both SHALL share the `config.yaml` schema. `record.mts` SHALL operate only on `recorded/`; `generate.mts` SHALL operate on both.
 
 #### Scenario: Upstream fixture
 - **WHEN** a fixture is copied from the Vercel AI SDK
@@ -197,15 +197,15 @@ Each provider-backed case SHALL contain `expected-requests.jsonl` capturing upst
 
 ### Requirement: TypeScript recording tool
 
-The system SHALL provide `test/conformance/tools/record.mts` to capture real API fixtures only in `recorded/`. It SHALL read `config.yaml`, proxy between upstream TypeScript SDK and the real API, run configured `streamText`, and save raw responses as `input-N.chunks.txt` and UIMessageChunk output as `expected.jsonl` in the case directory.
+The system SHALL provide `test/conformance/tools/record.mts` to capture real API fixtures only in `recorded/`. It SHALL read `config.yaml`, proxy between upstream TypeScript SDK and the real API, run configured `streamText`, and save responses in the provider fixture format and UIMessageChunk output as `expected.jsonl` in the case directory.
 
 #### Scenario: Recording a single-step test case
 - **WHEN** the recording tool runs a config with `maxSteps: 1`
-- **THEN** it captures one provider response as `input.chunks.txt` and the UIMessageChunk sequence as `expected.jsonl`
+- **THEN** it captures one provider response as `input.sse` (SSE) or `input.chunks.txt` (Bedrock) and the UIMessageChunk sequence as `expected.jsonl`
 
 #### Scenario: Recording a multi-step test case
 - **WHEN** the recording tool runs a config with tools and `maxSteps` > 1
-- **THEN** it captures each provider response in order as `input-1.chunks.txt`, `input-2.chunks.txt`, etc., and the full UIMessageChunk sequence as `expected.jsonl`
+- **THEN** it captures each provider response in order as `input-1.sse`, `input-2.sse`, etc. (or `.chunks.txt` for Bedrock), and the full UIMessageChunk sequence as `expected.jsonl`
 
 #### Scenario: Recording handles API errors
 - **WHEN** a provider API call fails during recording (auth error, rate limit, network error)
@@ -216,7 +216,7 @@ The system SHALL provide `test/conformance/tools/record.mts` to capture real API
 - **THEN** only the named test case is recorded
 
 ### Requirement: TypeScript generation tool
-`test/conformance/tools/generate.mts` SHALL regenerate expectations from existing `upstream/` and `recorded/` fixtures without live API calls. For streaming cases it SHALL read `config.yaml` and `input-*.chunks.txt`, serve the input through a local test server, run the upstream TypeScript SDK pipeline, and write the resulting UIMessageChunk sequence to `expected.jsonl`.
+`test/conformance/tools/generate.mts` SHALL regenerate expectations from existing `upstream/` and `recorded/` fixtures without live API calls. For streaming cases it SHALL read `config.yaml` and the response fixture files, serve the input through a local test server, run the upstream TypeScript SDK pipeline, and write the resulting UIMessageChunk sequence to `expected.jsonl`.
 
 #### Scenario: Regenerating expected output
 - **WHEN** the generation tool runs for a streaming test case with existing fixtures
@@ -244,15 +244,15 @@ The TypeScript conformance generation and recording tools SHALL capture provider
 
 ### Requirement: Go replay server
 
-The Go replay server in `test/conformance/runner.go` SHALL use `httptest.Server` to serve the fixture in the provider's transport format. For SSE streams, Go and TypeScript replay SHALL use `Content-Type: text/event-stream` and frame each event as `event: <type>\ndata: <json>\n\n`, taking the event type from its JSON `type`.
+The Go replay server in `test/conformance/runner.go` SHALL use `httptest.Server` to serve the fixture in the provider's transport format. For SSE streams, Go and TypeScript replay SHALL use `Content-Type: text/event-stream` and frame each legacy JSONL event as `event: <type>\ndata: <json>\n\n`, taking the event type from its JSON `type`.
 
 #### Scenario: Single-step SSE replay
 - **WHEN** the replay server receives a request for a single-step SSE streaming test case
-- **THEN** it serves `input.chunks.txt` with SSE framing and `Content-Type: text/event-stream`
+- **THEN** it serves `input.sse` verbatim or `input.chunks.txt` with SSE framing, both as `text/event-stream`
 
 #### Scenario: Multi-step replay
 - **WHEN** the replay server receives sequential requests for a multi-step test case
-- **THEN** it serves `input-1.chunks.txt` for the first request, `input-2.chunks.txt` for the second, etc.
+- **THEN** it serves input 1 for the first request, input 2 for the second, etc.
 
 #### Scenario: SSE framing
 - **WHEN** the replay server serves a fixture line `{"type":"message_start",...}`
@@ -264,7 +264,7 @@ The Go replay server in `test/conformance/runner.go` SHALL use `httptest.Server`
 
 ### Requirement: Replay request sequencing
 
-For multi-step cases, the replay server SHALL be stateful: serve `input-1.chunks.txt` for the first request, `input-2.chunks.txt` for the second, and so on. It SHALL return an HTTP error when fixtures are exhausted.
+For multi-step cases, the replay server SHALL serve numbered fixtures in request order. It SHALL return an HTTP error when fixtures are exhausted.
 
 #### Scenario: Replay request sequencing
 - **WHEN** a third request arrives when a case contains only two numbered input files
@@ -277,7 +277,7 @@ The Go runner SHALL validate the complete input layout for each discovered provi
 
 #### Scenario: Valid input layout
 - **WHEN** a case declares its replay operation
-- **THEN** unary replay SHALL use only `input.response.json` and streaming replay SHALL use `input.chunks.txt` alone or a contiguous numbered sequence starting at 1
+- **THEN** unary replay SHALL use only `input.response.json` and streaming replay SHALL use one unnumbered file or a contiguous sequence starting at 1, all using the same fixture format
 
 #### Scenario: Unserved response
 - **WHEN** replay uses only the first two responses of a three-input fixture
@@ -286,6 +286,12 @@ The Go runner SHALL validate the complete input layout for each discovered provi
 #### Scenario: Ambiguous or incomplete input layout
 - **WHEN** a fixture mixes input layouts or leaves a gap in its numbered inputs
 - **THEN** the runner SHALL reject the fixture before replay
+
+#### Scenario: Incomplete or overlapping TypeScript replay requests
+- **WHEN** a request arrives at an active TypeScript replay session
+- **THEN** the session counts it before reading its body
+- **AND** an overlapping request cannot consume a fixture response ahead of an unfinished body
+- **AND** incomplete requests, requests outside the active session, replay errors, and unserved responses fail validation before direct generation writes goldens or the comparison accepts the result
 
 ### Requirement: Go conformance test runner
 
@@ -348,19 +354,19 @@ The Go conformance runner SHALL capture actual Go provider requests during repla
 - **THEN** the request comparison fails with a path mismatch and the request index
 
 ### Requirement: Order-insensitive JSON object comparison
-Request body comparison SHALL ignore JSON object field ordering by comparing decoded JSON values instead of raw request body bytes. The comparison SHALL preserve exact ordering for JSON arrays and for the sequence of request snapshots in `expected-requests.jsonl`, except tool declaration arrays SHALL be normalized by tool identity before comparison.
+Body comparison SHALL ignore JSON object field ordering and otherwise preserve fields, wire value types, array ordering and request sequence. Only declared provider request comparison rules may relax this equality.
 
 #### Scenario: Same object fields in different order
 - **WHEN** the expected and actual request bodies contain the same JSON object fields with the same values but in different serialized order
 - **THEN** the request input assertion passes
 
 #### Scenario: Ordered array differs
-- **WHEN** the expected and actual request bodies contain an array with the same elements in different order
+- **WHEN** the expected and actual request bodies differ only in the order of an application array, even one named `tools`
 - **THEN** the request input assertion fails
 
 #### Scenario: Tool declaration array differs only by order
-- **WHEN** the expected and actual request bodies contain a `tools` array with the same tool declarations in different order
-- **THEN** the request input assertion passes
+- **WHEN** the expected and actual provider request envelopes contain the same tool declarations in different order
+- **THEN** the request input assertion fails
 
 #### Scenario: Multi-step request order differs
 - **WHEN** the Go provider sends semantically matching requests in a different step order than the expected request snapshots
@@ -512,6 +518,12 @@ The replay server SHALL support a Bedrock framing mode that serves fixture lines
 - **WHEN** the replay server is in Bedrock mode for a multi-step case with `input-1.chunks.txt` and `input-2.chunks.txt`
 - **THEN** sequential requests receive the corresponding fixture as separate event-stream binary responses
 
+#### Scenario: Malformed Bedrock fixture fails before replay
+
+- **WHEN** a Bedrock streaming fixture contains an invalid, truncated, oversized, or unrepresentable fixture line
+- **THEN** the replay reader SHALL report the fixture path and line before serving any response for the case, without skipping or repairing the input
+- **AND** Go replay SHALL reject lines exceeding its JSON decoder's nesting limit; the TypeScript reader and recorder do not duplicate that limit
+
 #### Scenario: Anthropic replay unaffected
 
 - **WHEN** the replay server is in Anthropic SSE mode
@@ -549,6 +561,12 @@ The TypeScript tools (`record.mts`, `generate.mts`) SHALL operate on Bedrock fix
 
 - **WHEN** the recorder runs with `--provider bedrock --scenario simple-text`
 - **THEN** it captures the raw event-stream JSON chunks as `input.chunks.txt` and the UIMessageChunk output as `expected.jsonl` under `test/conformance/bedrock/recorded/simple-text/`
+
+#### Scenario: Invalid or unrepresentable Bedrock capture
+
+- **WHEN** a Bedrock response includes a malformed or truncated binary frame, a bad CRC, or a frame that cannot be represented by the event-only JSONL format
+- **THEN** the recorder SHALL report the scenario, response step and frame location, and SHALL NOT replace any recording files for the case
+- **AND** it SHALL validate lines with the TypeScript replay reader before replacing recording files, preserving valid payload text except for insignificant line-break whitespace needed to fit JSONL
 
 #### Scenario: Generate Bedrock expected output
 
@@ -1028,6 +1046,184 @@ Scenarios that no recorded or upstream fixture exhibits MAY be covered by synthe
 - **WHEN** the generation workflow runs against a new registered baseline
 - **THEN** synthetic case expectations SHALL be regenerated from the upstream packages declared by that baseline
 
+### Requirement: Full gateway provider conformance matrix
+
+The conformance harness SHALL discover the entire existing provider fixture corpus and create a gateway execution row for each fixture with both the registered upstream `@ai-sdk/gateway` client and the Go `providers/grafana` client. The default run SHALL NOT filter cases by supported providers or capabilities, skip unsupported cases, or convert incompatibilities into expected passes. Provider-independent `ui/` mock-model cases SHALL remain in the direct suite and outside the gateway provider inventory.
+
+#### Scenario: Full inventory
+- **WHEN** the default gateway suite discovers N provider fixtures
+- **THEN** its report contains exactly 2N uniquely identified fixture/client rows
+- **AND** every discovered provider and both fixture categories are represented
+
+#### Scenario: A new fixture or provider appears
+- **WHEN** a provider fixture is added to the existing corpus
+- **THEN** both client rows are included automatically
+- **AND** missing execution wiring produces a harness setup failure rather than silent omission
+
+#### Scenario: Local selective execution
+- **WHEN** a contributor selects a scenario or client for reproduction
+- **THEN** the report identifies the selected scope
+- **AND** the filtered result is not represented as a full matrix result
+
+### Requirement: Gateway execution preserves scenario semantics
+
+Gateway streaming scenarios SHALL execute the calling SDK's high-level text streaming and UI conversion pipeline using the fixture's existing inputs and options. Local tools and multi-step orchestration SHALL remain in the calling SDK. Existing unary fixtures SHALL execute the corresponding client model generation operation. The harness SHALL NOT strip options, bypass high-level defaults, substitute another backend protocol, or alter scenario behavior to accommodate gateway limitations.
+
+#### Scenario: High-level default is rejected
+- **WHEN** upstream text streaming sends an automatic tool choice and the gateway rejects it
+- **THEN** the TypeScript gateway row fails with the rejection evidence
+- **AND** the harness does not remove the tool choice or replace the call with low-level streaming
+
+#### Scenario: Multi-step tool execution
+- **WHEN** a fixture configures local tool results and multiple model steps
+- **THEN** each calling SDK executes its configured tool loop
+- **AND** successive gateway backend requests consume the fixture's recorded responses in order
+
+#### Scenario: Unary fixture
+- **WHEN** a fixture declares the existing generate operation
+- **THEN** both gateway client rows exercise generation rather than substituting streaming
+- **AND** applicable unary and request expectations are checked
+
+### Requirement: Gateway replay runs the plugin package in one Grafana stack
+
+Gateway conformance SHALL target the candidate plugin package loaded by one Grafana instance at the pinned plugin end-to-end image and reached at the Grafana App Platform route with a service account token. Plugin settings SHALL use the plugin's Grafana settings section and the repository's development feature toggles. The harness SHALL disable plugin preinstallation and update checks and SHALL NOT import the gateway implementation into reusable SDK or conformance modules.
+
+#### Scenario: Offline plugin execution
+- **WHEN** gateway conformance runs without provider credentials
+- **THEN** clients call the plugin route through Grafana and the plugin calls only configured replay backends for model operations
+- **AND** production provider conversion and ProviderWire handling execute without fabricated provider input files
+
+#### Scenario: Plugin uses the same-revision package
+- **WHEN** the harness runs without an explicit plugin directory
+- **THEN** it builds the plugin package from the checkout with the repository's plugin build task
+- **AND** the report records the package source revision and the backend's module inventory
+
+#### Scenario: One stack serves every row
+- **WHEN** the full matrix runs
+- **THEN** a single Grafana stack serves all admitted rows after at most one boot per rejected provider type
+- **AND** the catalog has one provider instance and replay server per provider type and one public model per provider and backend model, so its size does not grow with the number of fixtures
+
+#### Scenario: Catalog mirrors the direct provider setup
+- **WHEN** the harness generates the gateway catalog
+- **THEN** each provider instance enables the provider settings the direct baseline uses to construct that provider, such as structured outputs for the OpenAI-compatible provider
+- **AND** each public model admits exactly the union of Anthropic server-side fallback models and container skills that its fixtures request, and nothing else
+
+### Requirement: Independent bounded gateway attempts
+
+The harness SHALL isolate replay counters, request capture and tool mock state between fixture/client attempts by running rows one at a time and binding each provider's replay server to the active row's fixture for that row only. A replay request received while no row is active, including a late request from a finished row, SHALL be refused and SHALL fail the run with the provider and previous row recorded. It SHALL bound startup, readiness, execution, and teardown and release owned containers, listeners, processes and staging files on success, failure, timeout, and cancellation, including after ambiguous container creation failures. A provider setup failure or scenario failure SHALL NOT terminate unrelated rows. A provider unavailable before client invocation SHALL remain a failed row with explicit setup-stage evidence, not a claimed client execution.
+
+#### Scenario: Missing backend support
+- **WHEN** the plugin exits at startup with an explicit unsupported-type reason for a configured provider instance
+- **THEN** every row of that provider fails at provider setup with the logged reason recorded
+- **AND** the report states that client invocation did not occur
+- **AND** the stack boots again without that provider so other provider scenarios continue
+
+#### Scenario: Startup cause is not explicit
+- **WHEN** Grafana exits before readiness without an explicit provider-configuration rejection
+- **THEN** the run fails as an unclassified harness startup failure and every row is reported as not executed
+- **AND** the report retains container state, bounded logs and the attempted catalog
+- **AND** it does not infer provider incompatibility from an opaque process failure
+
+#### Scenario: Stack stops during the run
+- **WHEN** Grafana or the plugin stops responding after a failed row
+- **THEN** remaining rows are reported as not executed due to the stopped stack
+
+#### Scenario: Separate client replay state
+- **WHEN** both clients run the same multi-step fixture
+- **THEN** each starts with the first provider response and fresh tool results
+- **AND** requests from one attempt cannot consume another attempt's responses
+
+#### Scenario: Request outside its row
+- **WHEN** a replay server receives a request after its row finished or before the next row starts
+- **THEN** the request is refused without consuming a fixture response
+- **AND** the run fails with a harness error naming the provider and the previous row
+
+#### Scenario: Scenario timeout
+- **WHEN** a client or stream exceeds its execution deadline
+- **THEN** that row fails with its stage and available evidence
+- **AND** owned resources are cleaned up and subsequent attempts continue
+
+### Requirement: Shared upstream conformance oracle
+
+Both gateway clients SHALL be checked against the existing direct upstream expectations for UI chunks, backend provider requests, provider stream parts observed at the client model boundary, and applicable structured-output, usage, and unary artifacts. Gateway replay SHALL NOT write fixture inputs or expectations. Comparisons SHALL preserve the established direct conformance normalization rules and SHALL NOT introduce gateway-specific suppression to obtain passing results. Agreement between the two gateway clients alone SHALL NOT establish conformance. Intentional gateway differences SHALL remain reported discrepancies unless a separate reviewed contract change defines an equivalence.
+
+#### Scenario: Provider request differs despite matching text
+- **WHEN** emitted UI chunks match but the gateway changes a behavior-affecting backend request field
+- **THEN** the row fails with a request diff identifying the request and field
+
+#### Scenario: Both clients share a defect
+- **WHEN** both gateway clients produce the same output but it differs from the direct upstream expectation
+- **THEN** both rows fail against that expectation
+
+#### Scenario: Early rejection prevents backend requests
+- **WHEN** a gateway call fails before reaching the replay server
+- **THEN** the report retains the call error and missing expected backend requests
+- **AND** assertions that could not execute are not reported as passing
+
+#### Scenario: Registered gateway execution overview
+- **WHEN** a gateway unary result or streamed finish part carries the plugin's top-level `providerMetadata.gateway.execution` overview
+- **THEN** the gateway lane removes that key and the `gateway.routing` summary the plugin publishes with it before comparing the unary artifact or provider parts, under the equivalence registered in `upstream.yaml`
+- **AND** a `gateway.routing` value without an execution overview remains compared
+- **AND** other gateway keys, native provider metadata, content, and other parts remain compared exactly, and the direct suite applies no such removal
+
+#### Scenario: Existing normalization remains valid
+- **WHEN** outputs differ only in an already permitted direct conformance equivalence, such as adjacent locally executed tool output order
+- **THEN** both gateway client comparisons apply the same existing equivalence
+- **AND** unrelated chunk ordering and fields remain significant
+
+### Requirement: Complete gateway failure reporting
+
+The gateway suite SHALL produce a machine-readable report and human-readable summary with stable fixture/client identities, execution stages, outcomes, assertion diffs, and diagnostic artifact references. It SHALL reconcile results with the discovered inventory and distinguish compatibility failures, provider setup failures, and harness/infrastructure failures. It SHALL exit nonzero for any failing or unexecuted row, missing or duplicate result, empty default inventory, or infrastructure failure. Diagnostics SHALL redact credentials and bound captured logs.
+
+#### Scenario: Multiple independent failures
+- **WHEN** several scenarios fail for different reasons
+- **THEN** the suite attempts all independently runnable rows without fail-fast
+- **AND** reports totals and per-provider/per-client results with available diffs
+- **AND** replay, comparator, and log diagnostics SHALL be retained without replacing an earlier primary row failure stage
+
+#### Scenario: Global infrastructure failure
+- **WHEN** stack startup infrastructure or the runner fails before all rows can execute
+- **THEN** the report identifies the infrastructure failure and affected unexecuted rows
+- **AND** the command exits nonzero without claiming provider compatibility results for those rows
+
+#### Scenario: Missing result
+- **WHEN** a discovered fixture/client pair has no result record
+- **THEN** inventory reconciliation fails the run as incomplete
+
+### Requirement: Shared selected Gateway row execution
+
+A Gateway conformance runner SHALL accept selected rows without selecting them again. It SHALL preserve each row's identity and attribute client execution only to the spawn of the row's SDK driver. It SHALL reconcile the results with the selection and retain the primary failure stage and available diagnostics.
+
+#### Scenario: Setup or comparison runs without an SDK client
+
+- **WHEN** a row is skipped, rejected, or cannot start its client
+- **THEN** its result does not count a client invocation and cannot pass
+- **AND** later independently runnable rows continue
+
+#### Scenario: Row or aggregate evidence cannot be saved
+
+- **WHEN** a row's evidence write fails
+- **THEN** the result records the failure without referencing unavailable evidence
+- **AND** when aggregate reporting fails, the run cannot report completion successfully
+
+### Requirement: Required gateway conformance for merging
+
+The repository SHALL provide `mise run test-conformance-gateway` and an independent gateway CI job that runs the full two-client provider matrix. The existing required `conformance-test` status SHALL succeed only when both direct conformance and gateway conformance succeed. The direct conformance job SHALL run independently and retain its own failing status. Gateway conformance SHALL NOT be a prerequisite of plugin package validation or retention. The gateway job SHALL use the same pinned Grafana image as the plugin end-to-end tests. CI SHALL publish available summaries and diagnostics after failures.
+
+#### Scenario: Direct conformance passes and gateway conformance fails
+- **WHEN** the required direct suite passes and gateway rows fail
+- **THEN** the gateway check is visibly unsuccessful with its report available
+- **AND** the required `conformance-test` status fails, blocking merging but not independently blocking plugin package validation
+
+#### Scenario: Gateway failure is not disguised
+- **WHEN** the gateway suite exits nonzero
+- **THEN** final CI status preserves that failure after diagnostic collection
+- **AND** expected-failure annotations, ignored exit codes, and continue-on-error do not convert the check to success
+
+#### Scenario: Direct regression remains blocking
+- **WHEN** an existing direct conformance scenario regresses
+- **THEN** the existing required check fails regardless of the gateway result
+
 ### Requirement: Unary provider-result golden
 
 For Anthropic, Bedrock, OpenAI Responses and OpenAI-compatible Chat Completions, unary replay SHALL serve unchanged `input.response.json` as `application/json`. The registered `doGenerate` SHALL produce `expected-generate.json` offline. Go `DoGenerate` SHALL match ordered content, finish reason, usage, all provider metadata namespaces and warnings. The runner SHALL compare the single captured request with `expected-requests.jsonl`.
@@ -1060,3 +1256,298 @@ For Anthropic, Bedrock, OpenAI Responses and OpenAI-compatible Chat Completions,
 #### Scenario: Live recorder refuses unary cases
 - **WHEN** the recorder is pointed at a fixture with `operation: generate`
 - **THEN** it rejects the operation without making a live request
+
+### Requirement: Complete request JSON
+The harness SHALL decode exactly one JSON value from each nonempty request body and each saved snapshot line.
+
+#### Scenario: Trailing content is not a request
+- **WHEN** otherwise valid JSON is followed by non-whitespace bytes or a second JSON value in the request body or snapshot line
+- **THEN** decoding fails
+
+### Requirement: Provider request comparison rules
+Tool results SHALL retain their wire shapes in captured and stored snapshots. Comparison MAY relax equality only for the two specified Anthropic Messages fields on POST requests. It SHALL NOT parse JSON encoded inside strings.
+
+#### Scenario: Missing hosted web search result age
+- **WHEN** the only difference is null versus absent `page_age` inside an Anthropic Messages assistant hosted web search result
+- **THEN** the request input assertion passes
+
+#### Scenario: Tool result shape or metadata differs
+- **WHEN** a tool-result string is replaced by a JSON value or a text block loses metadata
+- **THEN** the request input assertion fails
+
+#### Scenario: Bare Anthropic text block and shorthand
+- **WHEN** an Anthropic Messages user `tool_result` has either a scalar string or exactly one block with only `type: text` and the identical `text`
+- **THEN** the request input assertion passes without changing either stored representation
+
+#### Scenario: JSON-looking text is opaque
+- **WHEN** a tool-result string changes even if the old and new strings encode the same JSON object
+- **THEN** the request input assertion fails
+
+### Requirement: Offline Vertex Gateway replay
+
+The Gateway conformance checks SHALL also replay the shared Claude on Vertex
+differential inputs through the mounted operator Vertex route. This check SHALL
+cover both public Gateway clients and report separately from the discovered
+provider matrix. It SHALL NOT use live credentials or imply Vertex recording
+provenance.
+
+#### Scenario: Unary and streaming Vertex fixture replay
+- **WHEN** each Gateway client sends the unary and streaming scenarios
+- **THEN** the offline replay asserts the service-account exchange, bearer authentication, and native operation target and request body
+- **AND** both client results match the pinned direct SDK for structured tool output, ordered stream parts, finish reason, and usage
+
+### Requirement: Offline Claude on Vertex differential
+
+Required conformance tests SHALL run the public Go and pinned TypeScript Claude on Vertex constructors with no network inference or external credentials. The outbound capture SHALL preserve the SDKs' actual route construction and compare the HTTP method, regional origin, escaped path, query, auth mode without credential values, and complete JSON request. A reused Anthropic Messages response SHALL be identified as shared protocol input, not as a Vertex recording or proof of live acceptance.
+
+#### Scenario: Unary and streaming managed requests
+- **WHEN** each SDK replays unary and streaming Anthropic Messages input through its Vertex constructor
+- **THEN** the differential verifies the distinct predict actions, the model in the path and not the body, Vertex version, messages and stream fields
+- **AND** it compares meaningful unary output, ordered stream parts, finish reason and final usage
+
+#### Scenario: Negative controls
+- **WHEN** the captured target falls back to direct Anthropic or selects the wrong predict action, or one replay loses a stream delta or final usage
+- **THEN** the same comparisons reject the corresponding route or output mismatch
+
+### Requirement: Verbatim SSE recording
+
+New HTTP SSE recordings SHALL save the original response body in `input.sse` or contiguous `input-N.sse` files. Go and TypeScript SHALL replay these bytes verbatim as `text/event-stream`. Legacy JSONL fixtures and Bedrock storage remain unchanged.
+
+#### Scenario: Recording eligibility
+
+- **WHEN** an identity SSE HTTP response completes, no SDK step fails or is interrupted, and the body ends with an LF-terminated blank line
+- **AND** when `assertOutputValue` is enabled, the pinned SDK produces a non-null parsed output
+- **THEN** the recorder stores the response bytes without rewriting event names, data, or delimiters
+- **ELSE** the recorder reports failure without replacing existing fixtures
+
+### Requirement: Recorded mounted inbound API conformance
+
+Matching-dialect inbound conformance SHALL retain an authentic acquisition
+separately from expectations generated by replay through a pinned official
+SDK. The mounted lane SHALL compare observed SDK behavior and native HTTP
+independently, without modifying fixture inputs or expectations.
+
+#### Scenario: Record official Chat text
+
+- **WHEN** a contributor explicitly records a fresh unary or streaming Chat text or structured result
+- **THEN** the official Node SDK sends the declared bounded request to the authorized backend through the shared recorder
+- **AND** the recorder stages the original unary JSON or ordered stream data, redacted observed native request, SDK outcome and provenance together
+- **AND** invalid or incomplete acquisition does not publish evidence
+
+#### Scenario: Prepare live recording without credentials
+
+- **WHEN** the live recording command starts
+- **THEN** it uses the installed pinned runtime and dependencies without an install step
+- **AND** missing prerequisites fail before provider I/O and identify the credential-free setup command
+
+#### Scenario: Record tool continuations
+
+- **WHEN** the declared Chat acquisition includes streamed tool exchanges
+- **THEN** each tool turn must pass validation before the next native request may be sent
+- **AND** the next request uses observed tool names, arguments and call IDs and actual deterministic local results
+- **AND** reordered results and receipt-dependent calls preserve their observed associations
+- **AND** each actual native request is checked before forwarding and every response and SDK outcome is captured in order
+
+#### Scenario: Generate independently
+
+- **WHEN** the generator reads the original input without live credentials
+- **THEN** the pinned official SDK calls replay directly and the generated projection agrees with the acquired SDK outcome
+- **AND** continuations are driven from actual SDK tool calls, not prebuilt request history or expected results
+- **AND** the expectation binds the capture and request to the SDK pin and input digests
+- **AND** acquisition files are not modified
+
+#### Scenario: Compare mounted replay
+
+- **WHEN** both official Chat clients run the recorded case through the mounted platform test host
+- **THEN** the harness compares SDK outcome and the actual translated native request against the independent expectation
+- **AND** it checks the native credential by role before redaction
+- **AND** a missing, stale, incomplete, extra or uninvoked required witness fails the selected run
+- **AND** a filtered run does not claim full Gateway or live-provider evidence
+
+#### Scenario: Select an independent lane
+
+- **WHEN** a contributor selects a lane or one canonical row
+- **THEN** only the named lane's inventory is discovered
+- **AND** those selected rows are executed and reconciled in the same report
+- **AND** selectors that do not name a lane or row still require the full inventory
+
+#### Scenario: Independent checks
+
+- **WHEN** mounted evidence is available
+- **THEN** direct and required ProviderWire parity and legacy Chat tests remain independent
+
+### Requirement: Required recorded Chat replay
+
+The Gateway CI worker SHALL verify the independent direct SDK expectations for the recorded Chat and Messages profiles and run one complete offline mounted inbound replay on the candidate checkout. Its result SHALL contribute to required conformance without replacing the direct, ProviderWire, or standalone Chat checks.
+
+#### Scenario: Required source candidates
+
+- **WHEN** CI validates a source pull request, a merge group, or a push to the default branch
+- **THEN** it checks every discovered recorded Chat and Messages expectation and runs the full mounted inbound lane once without external provider credentials
+- **AND** missing or stale expectations, failed replay, or an absent report prevent required conformance from passing
+- **AND** a filtered run does not satisfy the required check
+
+#### Scenario: Narrative-only exemption
+
+- **WHEN** the classifier confirms a narrative-only pull request
+- **THEN** CI skips recorded inbound work
+- **AND** failed or unknown classification does not bypass required replay
+
+### Requirement: Official recorded Messages profiles
+
+The inbound harness SHALL audit recorded Messages cases independently of Chat.
+Acquisition SHALL use the pinned official SDK on the explicit compatibility
+API version. Missing, stale or partial evidence SHALL fail verification.
+
+#### Scenario: Text and history
+
+- **WHEN** a declared Messages request uses string content or explicit text blocks
+- **THEN** acquisition and direct replay SHALL preserve the declared shape and ordered history
+- **AND** mounted native comparison SHALL report equivalent string-to-block conversion or coalescing of contiguous plain-text turns of the same role without accepting any changed text, order or metadata
+
+#### Scenario: Native tool negotiation
+
+- **WHEN** an applicable Messages case declares client function tools on a model that requires a beta header in the native provider profile
+- **THEN** the official SDK SHALL send that header explicitly and the recorder SHALL verify and preserve the observed value
+- **AND** mounted replay SHALL compare the header and the tool declarations without deleting either from the evidence
+- **AND** a text-only case SHALL NOT send the tool beta
+
+#### Scenario: Unary and streamed tool responses
+
+- **WHEN** a declared case includes a unary request or numbered streamed client-tool exchanges
+- **THEN** the recorder SHALL retain the complete native JSON entity or each ordered response respectively
+- **AND** each continuation SHALL use actual SDK-observed assistant calls and IDs with their validated fixture-owned local results
+- **AND** every materialized request SHALL be guarded before outbound I/O, including appended tool results
+
+#### Scenario: Separate acquisition and proof
+
+- **WHEN** a profile has no complete live acquisition or a case fails replay
+- **THEN** the harness SHALL report the missing or mismatched evidence and SHALL NOT call an offline control a live or mounted pass
+
+### Requirement: Portable isolated Gateway replay
+
+Gateway conformance SHALL use the same fixture and comparison workflow on native Linux Docker and macOS Docker Desktop. Grafana and replay SHALL share a run-owned internal Docker network. No test container SHALL publish a port or receive a Docker control socket. Host access to Grafana SHALL be loopback-only. The test SHALL NOT require live provider credentials or send model requests to live providers.
+
+#### Scenario: Same offline command across Docker hosts
+- **WHEN** either host runs ordinary and signed Bedrock streaming fixtures
+- **THEN** both public clients use the same fixture inputs and direct expectations
+- **AND** Bedrock replay still validates the regional scoped signature and dummy session credentials over verified TLS
+
+#### Scenario: Standalone and combined selection
+- **WHEN** either Gateway command selects ProviderWire rows
+- **THEN** it passes the selected rows to the same packaged Grafana runtime and honors the same platform selection
+- **AND** the combined command keeps inbound replay and its race-enabled test host independent
+
+### Requirement: Gateway matrix attributes the mounted backend
+
+Reports SHALL identify the actual Grafana image digest and Linux platform, corresponding mounted plugin executable and digest, plugin source revision and backend module inventory, client versions, registered upstream baseline, and every stack boot.
+
+#### Scenario: Image platform differs from the host
+- **WHEN** the selected Grafana image architecture differs from the orchestrating host architecture
+- **THEN** the harness identifies and validates the packaged Linux backend for the selected image architecture
+- **AND** it fails before client invocation if the corresponding backend is missing or mismatched
+
+### Requirement: Gateway row phase timing
+
+Packaged ProviderWire and recorded inbound conformance SHALL record phase durations as additive monotonic milliseconds in their existing row evidence. Timing SHALL NOT affect invocation, outcomes, comparisons, teardown, report summaries, or public evidence.
+
+#### Scenario: Packaged replay row
+- **WHEN** a packaged row reaches replay activation, SDK child execution, replay deactivation, comparison, or Docker log collection
+- **THEN** its evidence records each observed duration separately
+- **AND** SDK child duration covers observed process spawn through command settlement, not SDK CPU time
+
+#### Scenario: Recorded inbound row
+- **WHEN** an inbound row closes a ready host, tears down replay, or compares evidence
+- **THEN** its evidence records each of these operations that ran separately
+- **AND** cleanup internal to a failed host startup is not reported as a separate teardown
+- **AND** if any SDK children spawned, their elapsed times are summed within the existing client workflow duration, not added to it
+
+#### Scenario: Partial execution
+- **WHEN** a row fails or is canceled
+- **THEN** the existing row evidence retains the phase durations added by this requirement for operations that ran and settled, including failed operations
+- **AND** a skipped phase or child that never spawned has no duration, rather than an inferred zero
+
+### Requirement: Offline Gateway compatibility evidence preview
+
+The repository SHALL provide an opt-in preview that projects one existing recorded inbound or standalone ProviderWire conformance report to versioned JSON and Markdown. The preview SHALL identify its scope and describe execution evidence, not product support.
+
+#### Scenario: Project a scoped attempt
+
+- **WHEN** a contributor previews one Gateway report
+- **THEN** the preview shows recognized row identities, client pins where evidenced, row outcomes, invocation and matching evidence counts
+- **AND** it distinguishes an uninvoked selected row from a failed comparison or a combination outside the inventory
+- **AND** it does not infer a refusal or capability from outcomes or diagnostics
+
+#### Scenario: Do not overstate a run
+
+- **WHEN** selection is filtered, evidence is partial, a row was not invoked, the tested checkout was dirty, or source, pin or provenance cannot be verified
+- **THEN** the preview does not claim a complete pass and makes the limitation visible
+- **AND** caller-supplied CI metadata is separate from report facts and binds only the supplied attempt
+
+#### Scenario: Match passing row evidence
+
+- **WHEN** the preview checks a passing row
+- **THEN** its native request count matches the fixture replay inputs
+- **AND** an inbound row has one captured SDK exchange and one successful native credential-role check per request, with an affirmative aggregate credential result
+- **AND** a standalone ProviderWire row's replay route identifies the same row and provider
+- **AND** missing or contradictory evidence prevents a complete pass without changing the recorded outcome of the row
+
+#### Scenario: Safe preview data
+
+- **WHEN** the source evidence contains logs, payloads, arbitrary labels or unsafe paths
+- **THEN** the preview does not include those values
+- **AND** a local row evidence link is emitted only for a matching safe sibling artifact
+- **AND** previewing the report does not contact CI or change any existing gate or publication behavior
+
+### Requirement: Recorded Responses replay
+
+The conformance runner SHALL support explicitly selected current official Go and Node SDK replay of genuine native Responses events through the authenticated public Gateway namespace route. It SHALL report independently observed direct and mounted SDK evidence and native requests without modifying existing recordings or changing the default ProviderWire and inbound inventories. Normal candidate-source CI SHALL separately require the registered offline Responses inventory.
+
+#### Scenario: Observe a supported mounted stream
+
+- **WHEN** a recorded text, stateless tool continuation, or structured output row is selected
+- **THEN** the runner SHALL check native method, path, request body, and credential separation
+- **AND** it SHALL independently check SDK-observed interim deltas, ordered item/content lifecycle, identity correlation, terminal status, and usage
+- **AND** a tool continuation SHALL use the preceding SDK-observed call and verify the corresponding native tool result
+
+#### Scenario: Reject before native execution
+
+- **WHEN** the runner probes the public route without authentication, with an authenticated non-POST method, or with disallowed storage
+- **THEN** it SHALL confirm the corresponding 401, 405, or 400 refusal and no native request
+
+#### Scenario: Require the registered Responses inventory on candidate source
+
+- **WHEN** CI tests a pull request, a main push, or a merge-group candidate, except a pull request positively classified as documentation-only
+- **THEN** required conformance CI SHALL separately run the registered recorded Responses inventory through a race-built platform test host and plugin with scoped loopback TLS trust
+- **AND** it SHALL require the exact nonempty set of unique registered row IDs, successful direct and mounted SDK invocations, valid corresponding native requests, and zero native calls for the refusals
+- **AND** it SHALL publish sanitized evidence attributable to the tested candidate, run and attempt, including row IDs, fixture digests, and per-leg evidence
+- **AND** it SHALL NOT change the separately required packaged ProviderWire or recorded inbound Chat and Messages checks or give their plugin builds the Responses test trust
+
+#### Scenario: Selected evidence cannot be skipped
+
+- **WHEN** a selected row does not run, cannot consume or match the expected native inputs, or the run, evidence validation, publication, or cleanup fails
+- **THEN** the required Responses check SHALL NOT pass
+- **AND** when execution can publish diagnostics, they SHALL be bounded and shall not include raw SDK, native, or process output
+
+### Requirement: Recorded Responses successful stream breadth
+
+The mounted Responses replay SHALL compare direct and mounted successful streams with both pinned official SDKs for distinct supported families in the legacy tape set. It SHALL preserve the original inputs and existing selected text, single-tool and strict-object cases.
+
+#### Scenario: Sibling calls and dependent turns
+
+- **WHEN** a recording contains multiple calls in one turn or a chain of dependent calls
+- **THEN** the comparison SHALL check each item's ordered lifecycle and argument fragments with their item and call identities
+- **AND** each SDK-observed call SHALL receive its corresponding recorded application result in the correct continuation
+- **AND** the replay SHALL check the actual request issued by each SDK, then verify each native request against its separately recorded history and backend credential role
+
+#### Scenario: Reasoning and structured outputs
+
+- **WHEN** a recording contains reasoning together with text or tool items, or returns a distinct declared structured format
+- **THEN** the comparison SHALL check reasoning summaries, item order, text and completed usage, accounting for the codec's omission of encrypted reasoning and its omission of reasoning items from the native continuation
+- **AND** structured text SHALL satisfy the recorded native format, including array and choice wrappers and schema-less JSON objects
+- **AND** saved evidence SHALL redact opaque encrypted reasoning without relaxing the runtime request comparison
+
+#### Scenario: Missing or misassociated stream evidence
+
+- **WHEN** a comparison has a lost or reordered fragment, or a continuation binds an output to the wrong recorded call
+- **THEN** the comparison SHALL fail even if a terminal answer is present.

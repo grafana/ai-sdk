@@ -154,6 +154,49 @@ func TestJSONAttr_CredentialFieldRedaction(t *testing.T) {
 	}
 }
 
+func TestCapture_BedrockBYOKAccessKeyIsScoped(t *testing.T) {
+	for _, tc := range []struct{ name, open, close, outer string }{
+		{"array", "[", "]", "providerOptions"},
+		{"mixed-case array", "[", "]", "ProviderOptions"},
+		{"rejected object", "", "", "ProviderOptions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mode := range []string{"generate", "stream"} {
+				t.Run(mode, func(t *testing.T) {
+					options := `{"BYOK":{"bedrock":` + tc.open + `{"AccessKeyID":"options-private-id","secretAccessKey":"options-private-secret","region":"us-east-2"}` + tc.close + `}}`
+					body := `{"` + tc.outer + `":{"gateway":{"byok":{"bedrock":` + tc.open + `{"accessKeyId":"body-private-id","SecretAccessKey":"body-private-secret"}` + tc.close + `}},"opaque":{"accessKeyId":"body-application-value"}}}`
+					call := provider.CallOptions{ProviderOptions: provider.ProviderOptions{
+						"gateway": provider.RawProviderOption{Raw: json.RawMessage(options)},
+						"opaque":  provider.RawProviderOption{Raw: json.RawMessage(`{"accessKeyId":"options-application-value"}`)},
+					}}
+					failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "safe failure", StatusCode: 400, RequestBodyValues: json.RawMessage(body)})
+					handler := newTestHandler()
+					model := Wrap(&mockModel{
+						generateFunc: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) { return nil, failure },
+						streamFunc:   func(context.Context, provider.CallOptions) (*provider.StreamResult, error) { return nil, failure },
+					}, Options{Logger: slog.New(handler), Capture: CaptureOptions{ProviderOptions: true, RequestBody: true, MaxJSONBytes: 8192}})
+					var err error
+					if mode == "stream" {
+						_, err = model.DoStream(t.Context(), call)
+					} else {
+						_, err = model.DoGenerate(t.Context(), call)
+					}
+					require.ErrorIs(t, err, failure)
+					captured := handler.JSON(t)
+					for _, marker := range []string{"options-private-id", "options-private-secret", "body-private-id", "body-private-secret"} {
+						assert.NotContains(t, captured, marker)
+					}
+					assert.Contains(t, captured, `"accessKeyId":"options-application-value"`)
+					assert.Contains(t, captured, `"accessKeyId":"body-application-value"`)
+					assert.Contains(t, captured, `"region":"us-east-2"`)
+					assert.Equal(t, json.RawMessage(options), call.ProviderOptions["gateway"].(provider.RawProviderOption).Raw)
+					assert.Equal(t, json.RawMessage(body), failure.RequestBodyValues)
+				})
+			}
+		})
+	}
+}
+
 func TestCapture_BYOKPreservesOrdinaryData(t *testing.T) {
 	capture := CaptureOptions{ToolOutputs: true, ProviderOptions: true, MaxJSONBytes: 8192}
 	attrs := streamPartCaptureAttrs(provider.StreamPart{

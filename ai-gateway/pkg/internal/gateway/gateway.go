@@ -18,20 +18,24 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/grafana-app-sdk/app"
-	"github.com/grafana/grafana-app-sdk/plugin"
 	"github.com/grafana/grafana-app-sdk/simple"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 
 	anthropicmessages "github.com/grafana/ai-sdk/ai-gateway/anthropic/messages"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/openai/chatcompletions"
+	"github.com/grafana/ai-sdk/ai-gateway/openai/responses"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension/tenanttype"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/discovery"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/extensionhost"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
 	modelcatalogv1alpha1 "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/service"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/stackcatalog"
@@ -48,7 +52,7 @@ const PluginID = "grafana-aigateway-app"
 const finalFlushBudget = time.Second
 
 // insecureSkipAuthenticationEnabled is the value with which the plugin host
-// enables plugin.EnvVarInsecureSkipAuthentication.
+// enables pluginauth.EnvVarInsecureSkipAuthentication.
 const insecureSkipAuthenticationEnabled = "true"
 
 // Options supplies the plugin host environment, process-wide sinks and the
@@ -76,6 +80,7 @@ type Gateway struct {
 	definitions   []extension.Definition
 	logger        *slog.Logger
 	endpoints     outbound.CustomEndpoints
+	stopProviders context.CancelFunc
 	// access is decided once, when the first app is built.
 	access     sync.Once
 	apiAccess  bool
@@ -134,16 +139,20 @@ func New(options Options) (*Gateway, error) {
 	if err := plan.ResolveSecrets(lookupEnv); err != nil {
 		return nil, err
 	}
-	sinks, err := newSinks(settings, options, agentSecret, plan)
+	keyIssuer := newCodingAgentIssuer(settings.Access.Mode, lookupEnv, options.Logger)
+	sinks, err := newSinks(settings, options, agentSecret, plan, keyIssuer)
 	if err != nil {
 		return nil, err
 	}
-	handler, err := newRouteHandler(settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger)
+	providerLifetime, stopProviders := context.WithCancel(context.Background())
+	keysHandler := newCodingAgentKeys(keyIssuer, options.Logger)
+	handler, err := newRouteHandler(providerLifetime, settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger, keysHandler)
 	if err != nil {
-		sinks.close()
+		stopProviders()
+		sinks.close(options.Logger)
 		return nil, err
 	}
-	return &Gateway{handler: handler, authenticator: authenticator, sinks: sinks, definitions: options.Extensions, logger: options.Logger, endpoints: settings.Endpoints}, nil
+	return &Gateway{handler: handler, authenticator: authenticator, sinks: sinks, definitions: options.Extensions, logger: options.Logger, endpoints: settings.Endpoints, stopProviders: stopProviders}, nil
 }
 
 // operatorCatalog parses and validates the operator catalog and resolves its
@@ -164,6 +173,9 @@ func operatorCatalog(settings config.Settings, lookupEnv config.LookupEnv) (conf
 	if err != nil {
 		return config.File{}, nil, err
 	}
+	if err := validateUnreferencedVertexKeys(file, providers); err != nil {
+		return config.File{}, nil, err
+	}
 	return file, providers, nil
 }
 
@@ -176,7 +188,11 @@ func validateProviderEndpoints(file config.File) error {
 		if err != nil {
 			return fmt.Errorf("gateway: validating provider %q endpoint: %w", name, err)
 		}
-		provider.BaseURL = parsed.String()
+		endpoint := parsed.String()
+		if err := nativemodel.ValidateEndpointScheme(provider.Type, endpoint); err != nil {
+			return fmt.Errorf("gateway: providers.%s.baseURL %w", name, err)
+		}
+		provider.BaseURL = endpoint
 		file.Providers[name] = provider
 	}
 	return nil
@@ -188,6 +204,9 @@ func configuredSecrets(providers map[string]config.ResolvedProvider, agentSecret
 	secrets := make([]string, 0, len(providers)+1)
 	for _, provider := range providers {
 		secrets = append(secrets, provider.APIKey)
+		if vertex := provider.Vertex; vertex != nil && vertex.Auth == config.VertexServiceAccount {
+			secrets = append(secrets, vertex.ServiceAccountKey, vertex.PrivateKey)
+		}
 	}
 	if agentSecret != "" {
 		secrets = append(secrets, agentSecret)
@@ -202,9 +221,10 @@ type sinks struct {
 	agent      *service.AgentObservabilityRuntime
 	attempts   *service.PhysicalAttemptSink
 	extensions *extensionhost.Host
+	customer   *customertelemetry.OTLPDelivery
 }
 
-func newSinks(settings config.Settings, options Options, agentSecret string, plan *extensionhost.Plan) (sinks, error) {
+func newSinks(settings config.Settings, options Options, agentSecret string, plan *extensionhost.Plan, keyIssuer codingagentkeys.Issuer) (sinks, error) {
 	telemetry, err := service.NewTelemetry(options.Logger, service.TelemetryOptions{Registerer: options.Registerer})
 	if err != nil {
 		return sinks{}, err
@@ -224,31 +244,37 @@ func newSinks(settings config.Settings, options Options, agentSecret string, pla
 	if err != nil {
 		return sinks{}, err
 	}
-	return sinks{telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry), extensions: extensions}, nil
+	return sinks{
+		telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry),
+		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission, keyIssuer),
+	}, nil
 }
 
 // close flushes the sinks and closes the extensions concurrently for at most
 // the final flush budget.
-func (s sinks) close() {
+func (s sinks) close(logger *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), finalFlushBudget)
 	defer cancel()
 	var closing sync.WaitGroup
 	closing.Go(func() { s.attempts.Close(ctx) })
 	closing.Go(func() { s.agent.Close(ctx) })
 	closing.Go(func() { s.extensions.Close(ctx) })
+	if s.customer != nil {
+		closing.Go(func() { reportCustomerClose(logger, s.customer.Close(ctx)) })
+	}
 	closing.Wait()
 }
 
-func newRouteHandler(settings config.Settings, file config.File, providers map[string]config.ResolvedProvider, secrets []string, sinks sinks, logger *slog.Logger) (http.Handler, error) {
+func newRouteHandler(providerLifetime context.Context, settings config.Settings, file config.File, providers map[string]config.ResolvedProvider, secrets []string, sinks sinks, logger *slog.Logger, keysHandler http.Handler) (http.Handler, error) {
 	nativeClient, err := outbound.NewModelClient(config.ProviderResponseHeaderTimeout, config.ProviderResponseBytes)
 	if err != nil {
 		return nil, err
 	}
-	observers, err := service.NewModelObservers(sinks.telemetry, logger, sinks.agent, execution.DefaultLimits.StreamDrainDuration)
+	catalog, err := service.BuildCatalog(providerLifetime, file, providers, nativeClient, service.ConfiguredIdentity, sinks.attempts)
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := service.BuildCatalog(file, providers, nativeClient, service.ConfiguredIdentity, sinks.attempts)
+	observers, err := service.NewModelObservers(sinks.telemetry, logger, sinks.agent, sinks.customer, execution.DefaultLimits.StreamDrainDuration, catalog.IsListed)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +282,14 @@ func newRouteHandler(settings config.Settings, file config.File, providers map[s
 	if settings.Access.Mode == gatewayauth.AccessModeCloud {
 		byokOptions = &service.BYOKOptions{Client: nativeClient, Endpoints: settings.Endpoints, Factory: service.BYOKIdentity}
 	}
-	runtime, err := execution.New(execution.Config{Selector: service.NewSelector(catalog, byokOptions, &service.StackCatalogOptions{Client: nativeClient, Endpoints: settings.Endpoints}), Compose: composeModel(sinks.extensions, observers), Limits: execution.DefaultLimits, ConfiguredAPIKeys: secrets})
+	runtime, err := execution.New(execution.Config{
+		Selector:           service.NewSelector(catalog, byokOptions, &service.StackCatalogOptions{Client: nativeClient, Endpoints: settings.Endpoints}),
+		Compose:            composeModel(sinks.extensions, observers),
+		Limits:             execution.DefaultLimits,
+		ConfiguredAPIKeys:  secrets,
+		RequestBudget:      settings.InferenceRequestBudget,
+		ObserveTermination: sinks.telemetry.ObserveInferenceTermination,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -268,20 +301,31 @@ func newRouteHandler(settings config.Settings, file config.File, providers map[s
 	if err != nil {
 		return nil, err
 	}
+	openAIResponses, err := responses.New(runtime)
+	if err != nil {
+		return nil, err
+	}
 	messages, err := anthropicmessages.New(runtime)
 	if err != nil {
 		return nil, err
 	}
 	probeTransport := outbound.NewProbeTransport(config.ProviderResponseHeaderTimeout)
 	listings := service.NewCatalogHealthChecker(probeTransport, settings.Endpoints)
-	discoveryHandler := discovery.New(catalog, service.NewStackCatalogLister(probeTransport, settings.Endpoints), providerv4.DiscoveryProjection{}, providerv4.NewHostErrorWriter())
-	return newHandler(settings.Access, sinks.telemetry, productionRoutes(discoveryHandler, language, chat, messages, catalogHealth(listings), catalogAvailableModels(listings)))
+	stackLister := service.NewStackCatalogLister(probeTransport, settings.Endpoints)
+	discoveryHandler := discovery.New(catalog.DiscoveryLister(probeTransport), stackLister, providerv4.DiscoveryProjection{}, providerv4.NewHostErrorWriter())
+	anthropicModels, err := anthropicmessages.NewModels(stackLister)
+	if err != nil {
+		return nil, err
+	}
+	routes := productionRoutes(discoveryHandler, language, chat, messages, openAIResponses, catalogHealth(listings), catalogAvailableModels(listings), anthropicModels)
+	return newHandler(settings.Access, sinks.telemetry, append(routes, codingAgentKeyRoutes(keysHandler)...))
 }
 
 // composeModel composes each call's model: the logical observers outside the
 // extension pipeline, which is outside the selected model.
 func composeModel(extensions *extensionhost.Host, observers *service.ModelObservers) execution.ModelComposer {
 	return func(selected execution.Selection) (provider.LanguageModel, error) {
+		selected.Model = inferenceModel{LanguageModel: selected.Model}
 		model, err := extensions.Compose(selected)
 		if err != nil {
 			return nil, err
@@ -291,11 +335,19 @@ func composeModel(extensions *extensionhost.Host, observers *service.ModelObserv
 	}
 }
 
+type inferenceModel struct {
+	provider.LanguageModel
+}
+
+func (m inferenceModel) DoGenerate(ctx context.Context, options provider.CallOptions) (*provider.GenerateResult, error) {
+	return m.LanguageModel.DoGenerate(outbound.WithUnaryRequest(ctx), options)
+}
+
 // newIdle returns the idle Gateway. It refuses to start when unverified
 // requests are requested instead, since the plugin host would then serve them.
 func newIdle(lookupEnv config.LookupEnv, definitions []extension.Definition) (*Gateway, error) {
-	if skip, _ := lookupEnv(plugin.EnvVarInsecureSkipAuthentication); skip == insecureSkipAuthenticationEnabled {
-		return nil, fmt.Errorf("config: set %s or %s to verify platform tokens; %s is not supported", plugin.EnvVarGrafanaJWKSURL, plugin.EnvVarGrafanaJWKS, plugin.EnvVarInsecureSkipAuthentication)
+	if skip, _ := lookupEnv(pluginauth.EnvVarInsecureSkipAuthentication); skip == insecureSkipAuthenticationEnabled {
+		return nil, fmt.Errorf("config: set %s or %s to verify platform tokens; %s is not supported", pluginauth.EnvVarGrafanaJWKSURL, pluginauth.EnvVarGrafanaJWKS, pluginauth.EnvVarInsecureSkipAuthentication)
 	}
 	return &Gateway{definitions: definitions}, nil
 }
@@ -377,5 +429,6 @@ func (g *Gateway) Close() {
 	if g.Idle() {
 		return
 	}
-	g.sinks.close()
+	g.stopProviders()
+	g.sinks.close(g.logger)
 }

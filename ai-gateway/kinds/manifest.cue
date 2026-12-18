@@ -33,6 +33,7 @@ manifest: {
 				{kind: "ModelCatalog/messages", verbs: ["get"]},
 				{kind: "ModelCatalog/config", verbs: ["get"]},
 				{kind: "ModelCatalog/chat-completions", verbs: ["get"]},
+				{kind: "ModelCatalog/responses", verbs: ["get"]},
 			]
 		}
 		"aigateway:middlewarereader": {
@@ -63,15 +64,46 @@ v1alpha1: {
 		}
 		"/namespaces/{namespace}/v1/chat/completions": post: {
 			operationId: "createChatCompletion"
+			"x-grafana-long-running": true
 			responses: default: description: "OpenAI Chat Completions response"
+		}
+		"/namespaces/{namespace}/v1/responses": post: {
+			operationId: "createResponse"
+			"x-grafana-long-running": true
+			responses: default: description: "OpenAI Responses response"
 		}
 		"/namespaces/{namespace}/v1/messages": post: {
 			operationId: "createAnthropicMessage"
+			"x-grafana-long-running": true
 			responses: default: description: "Anthropic Messages response"
 		}
 		"/namespaces/{namespace}/language-model": post: {
 			operationId: "createLanguageModel"
+			"x-grafana-long-running": true
 			responses: default: description: "ProviderWire language-model response"
+		}
+		"/namespaces/{namespace}/coding-agent-keys": {
+			get: {
+				operationId:                            "getCodingAgentKey"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				responses: default: description: "Coding-agent key metadata"
+			}
+			post: {
+				operationId:                            "createCodingAgentKey"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				responses: default: description: "New coding-agent key"
+			}
+			delete: {
+				operationId:                            "revokeCodingAgentKey"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				responses: default: description: "Revocation of the coding-agent key"
+			}
 		}
 		"/namespaces/{namespace}/modelcatalogs/{name}/config": get: {
 			operationId:                            "getModelCatalogConfig"
@@ -85,7 +117,36 @@ v1alpha1: {
 			"x-grafana-declared-authz-resource":    "modelcatalogs"
 			"x-grafana-declared-authz-subresource": "messages"
 			"x-grafana-declared-authz-verb":        "get"
+			"x-grafana-long-running":              true
 			responses: default: description: "Anthropic Messages response for the catalog"
+		}
+		"/namespaces/{namespace}/modelcatalogs/{name}/v1/models": get: {
+			operationId:                            "listModelCatalogAnthropicModels"
+			"x-grafana-declared-authz-resource":    "modelcatalogs"
+			"x-grafana-declared-authz-subresource": "config"
+			"x-grafana-declared-authz-verb":        "get"
+			parameters: [{
+				name:        "anthropic-version"
+				in:          "header"
+				description: "Selects Anthropic List Models when present; otherwise returns OpenAI List Models"
+				schema:      {type: "string"}
+			}, {
+				name:        "limit"
+				in:          "query"
+				description: "Anthropic only: models per page, from 1 to 1000. Defaults to 20"
+				schema:      {type: "integer"}
+			}, {
+				name:        "after_id"
+				in:          "query"
+				description: "Anthropic only: return the page after this model ID"
+				schema:      {type: "string"}
+			}, {
+				name:        "before_id"
+				in:          "query"
+				description: "Anthropic only: return the page before this model ID"
+				schema:      {type: "string"}
+			}]
+			responses: default: description: "Anthropic or OpenAI List Models response for the catalog"
 		}
 		"/namespaces/{namespace}/modelcatalogs/{name}/available-models": post: {
 			operationId:                            "listModelCatalogProviderModels"
@@ -113,6 +174,7 @@ v1alpha1: {
 			"x-grafana-declared-authz-resource":    "modelcatalogs"
 			"x-grafana-declared-authz-subresource": "language-model"
 			"x-grafana-declared-authz-verb":        "get"
+			"x-grafana-long-running":              true
 			responses: default: description: "ProviderWire language-model response for the catalog"
 		}
 		"/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": post: {
@@ -120,7 +182,16 @@ v1alpha1: {
 			"x-grafana-declared-authz-resource":    "modelcatalogs"
 			"x-grafana-declared-authz-subresource": "chat-completions"
 			"x-grafana-declared-authz-verb":        "get"
+			"x-grafana-long-running":              true
 			responses: default: description: "OpenAI Chat Completions response for the catalog"
+		}
+		"/namespaces/{namespace}/modelcatalogs/{name}/v1/responses": post: {
+			operationId:                            "createModelCatalogResponse"
+			"x-grafana-declared-authz-resource":    "modelcatalogs"
+			"x-grafana-declared-authz-subresource": "responses"
+			"x-grafana-declared-authz-verb":        "get"
+			"x-grafana-long-running":              true
+			responses: default: description: "OpenAI Responses response for the catalog"
 		}
 	}
 }

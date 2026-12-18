@@ -13,6 +13,10 @@ jest.mock('../../api/modelCatalogs', () => ({
   getModelCatalog: jest.fn(),
 }));
 
+jest.mock('../../api/codingAgentKeys', () => ({
+  getCodingAgentKey: jest.fn().mockResolvedValue(null),
+}));
+
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
   config: { appUrl: 'https://grafana.example/', namespace: 'stacks-123' },
@@ -70,6 +74,7 @@ describe('Components/App', () => {
     ['/catalogs', () => screen.findByText('No model catalogs yet')],
     ['/catalogs/edit/team', () => screen.findByRole('listitem', { name: 'balanced' })],
     ['/catalogs/new', () => screen.findByRole('textbox', { name: /^Catalog name/ })],
+    ['/connect-coding-agent', () => screen.findByRole('heading', { name: 'Choose your agent' })],
   ])(
     'renders the catalog page at %s',
     async (path, find) => {

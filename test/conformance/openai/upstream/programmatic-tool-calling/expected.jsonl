@@ -6,13 +6,13 @@
 {"type":"tool-input-start","toolCallId":"call_VgDSZztLociNcutQZWkC2fmL","toolName":"getInventory"}
 {"type":"tool-input-delta","toolCallId":"call_VgDSZztLociNcutQZWkC2fmL","inputTextDelta":"{\"sku\":\"sku_123\"}"}
 {"type":"tool-input-available","toolCallId":"call_VgDSZztLociNcutQZWkC2fmL","toolName":"getInventory","input":{"sku":"sku_123"},"providerMetadata":{"openai":{"itemId":"fc_0bac52ec5f239d30016a61460099bc8192a9ebe7381b9efd87","caller":{"type":"program","callerId":"call_voPdoCqf8APY4DMpam3bdmxq"}}}}
-{"type":"tool-output-available","toolCallId":"call_VgDSZztLociNcutQZWkC2fmL","output":{"sku":"sku_123","availableUnits":42},"providerMetadata":{"openai":{"itemId":"fc_0bac52ec5f239d30016a61460099bc8192a9ebe7381b9efd87","caller":{"type":"program","callerId":"call_voPdoCqf8APY4DMpam3bdmxq"}}}}
+{"type":"tool-output-available","toolCallId":"call_VgDSZztLociNcutQZWkC2fmL","output":{"availableUnits":42,"sku":"sku_123"},"providerMetadata":{"openai":{"itemId":"fc_0bac52ec5f239d30016a61460099bc8192a9ebe7381b9efd87","caller":{"type":"program","callerId":"call_voPdoCqf8APY4DMpam3bdmxq"}}}}
 {"type":"finish-step"}
 {"type":"start-step"}
 {"type":"tool-input-start","toolCallId":"call_8GZvm5Bs4q0YSJIFH8hZeIcp","toolName":"getDemand"}
 {"type":"tool-input-delta","toolCallId":"call_8GZvm5Bs4q0YSJIFH8hZeIcp","inputTextDelta":"{\"sku\":\"sku_123\"}"}
 {"type":"tool-input-available","toolCallId":"call_8GZvm5Bs4q0YSJIFH8hZeIcp","toolName":"getDemand","input":{"sku":"sku_123"},"providerMetadata":{"openai":{"itemId":"fc_0bac52ec5f239d30016a6146031b5081928dcd2cd4ed0747ff","caller":{"type":"program","callerId":"call_voPdoCqf8APY4DMpam3bdmxq"}}}}
-{"type":"tool-output-available","toolCallId":"call_8GZvm5Bs4q0YSJIFH8hZeIcp","output":{"sku":"sku_123","requestedUnits":31},"providerMetadata":{"openai":{"itemId":"fc_0bac52ec5f239d30016a6146031b5081928dcd2cd4ed0747ff","caller":{"type":"program","callerId":"call_voPdoCqf8APY4DMpam3bdmxq"}}}}
+{"type":"tool-output-available","toolCallId":"call_8GZvm5Bs4q0YSJIFH8hZeIcp","output":{"requestedUnits":31,"sku":"sku_123"},"providerMetadata":{"openai":{"itemId":"fc_0bac52ec5f239d30016a6146031b5081928dcd2cd4ed0747ff","caller":{"type":"program","callerId":"call_voPdoCqf8APY4DMpam3bdmxq"}}}}
 {"type":"finish-step"}
 {"type":"start-step"}
 {"type":"tool-output-available","toolCallId":"call_voPdoCqf8APY4DMpam3bdmxq","output":{"result":"{\"inventory\":{\"availableUnits\":42,\"sku\":\"sku_123\"},\"demand\":{\"requestedUnits\":31,\"sku\":\"sku_123\"}}","status":"completed"},"providerExecuted":true,"providerMetadata":{"openai":{"itemId":"cmo_0bac52ec5f239d30016a614605889881929f4b52f614383886"}}}

@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { Field, SecretInput } from '@grafana/ui';
+import { Field, SecretInput, Text } from '@grafana/ui';
+import { bedrockCredentialWriteError } from '../../api/modelCatalogs';
+import { useBedrockCredentialFields } from './useBedrockCredentialFields';
 import { FormModal } from './FormModal';
 import { useFieldErrors } from './useFieldErrors';
-import { CatalogChange, fieldErrors, keyChange, keyError, providerTypeLabel } from './catalogSpec';
+import { CatalogChange, fieldErrors, keyChange, keyError, providerTypeLabel, ProviderType } from './catalogSpec';
 import { Spec } from '../../generated/modelcatalog/v1alpha1/types.spec.gen';
 
 interface Props {
@@ -13,7 +15,39 @@ interface Props {
 }
 
 /** ReplaceKeyModal replaces a provider's API key. Only the new key is sent. */
-export function ReplaceKeyModal({ spec, provider, onSave, onDismiss }: Props) {
+export function ReplaceKeyModal(props: Props) {
+  return props.spec.providers[props.provider].type === ProviderType.Bedrock ? (
+    <RotateBedrockModal {...props} />
+  ) : (
+    <ReplaceScalarKeyModal {...props} />
+  );
+}
+
+function RotateBedrockModal({ spec, provider, onSave, onDismiss }: Props) {
+  const credential = useBedrockCredentialFields();
+  const submit = async () => {
+    const bundle = credential.submit();
+    if (bundle !== undefined) {
+      await onSave({ spec, secure: keyChange(provider, bundle) });
+    }
+  };
+  return (
+    <FormModal
+      title={`Rotate the ${provider} credential`}
+      submitLabel="Rotate credential"
+      onSubmit={submit}
+      onDismiss={onDismiss}
+      formatError={bedrockCredentialWriteError}
+    >
+      <Text color="secondary">
+        Replace the whole saved credential. Leave the token blank for credentials without a session token.
+      </Text>
+      {credential.fields}
+    </FormModal>
+  );
+}
+
+function ReplaceScalarKeyModal({ spec, provider, onSave, onDismiss }: Props) {
   const [key, setKey] = useState('');
   const checks = useFieldErrors(fieldErrors({ key: keyError(key) }), { key });
   const error = checks.errors.key;

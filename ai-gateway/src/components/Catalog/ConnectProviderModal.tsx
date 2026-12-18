@@ -1,7 +1,8 @@
 import React from 'react';
 import { FormModal } from './FormModal';
 import { useProviderFields } from './useProviderFields';
-import { CatalogChange, keyChange, withProvider } from './catalogSpec';
+import { bedrockCredentialWriteError } from '../../api/modelCatalogs';
+import { CatalogChange, keyChange, ProviderType, withProvider } from './catalogSpec';
 import { Spec } from '../../generated/modelcatalog/v1alpha1/types.spec.gen';
 
 interface Props {
@@ -16,10 +17,17 @@ export function ConnectProviderModal({ spec, onSave, onDismiss }: Props) {
   const submit = async () => {
     const account = provider.submit();
     if (account) {
-      await onSave({
-        spec: withProvider(spec, account.name, account.provider),
-        secure: keyChange(account.name, account.key),
-      });
+      try {
+        await onSave({
+          spec: withProvider(spec, account.name, account.provider),
+          secure: keyChange(account.name, account.key),
+        });
+      } catch (error) {
+        if (account.provider.type === ProviderType.Bedrock) {
+          throw new Error(bedrockCredentialWriteError(error));
+        }
+        throw error;
+      }
     }
   };
 

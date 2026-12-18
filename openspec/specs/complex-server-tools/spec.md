@@ -96,64 +96,35 @@ The Anthropic provider SHALL support the following bash provider-defined tool ID
 - **THEN** it produces a tool with `type: "bash_20250124"` and `name: "bash"`
 - **AND** returns beta `"computer-use-2025-01-24"`
 
-### Requirement: Code execution delta rewriting in streaming
+### Requirement: Code execution preview and completed input
 
-For server_tool_use names bash_code_execution/text_editor_code_execution, the adapter SHALL replace the opening `{` of the first nonempty input_json_delta with `{"type": "<providerToolName>",` using the original wire name. blockState SHALL track firstDelta bool/providerToolName string per block, skip zero-length deltas to find the first, and set firstDelta=false after rewriting. Emitted names SHALL map through code_execution, not the subtype wire name, matching upstream.
+Bash and text editor wire names SHALL map through `code_execution` and supply
+the default input `type`. Generic `code_execution` SHALL add the default
+`programmatic-tool-call` type for a complete JSON object with a top-level `code`
+member and no `type`. An explicit `type`, including null, takes precedence under
+ordinary last-key-wins decoding.
 
-#### Scenario: First non-empty delta rewritten for bash_code_execution
+#### Scenario: Known early preview discriminator
 
-- **WHEN** a `server_tool_use` block starts with wire name `bash_code_execution`
-- **AND** the first non-empty `input_json_delta` arrives with value `{"code": "ls -la"}`
-- **THEN** the delta is rewritten to `{"type": "bash_code_execution","code": "ls -la"}`
-- **AND** the emitted `PartToolInputStart` and `PartToolCall` use `mapping.toCustomToolName("code_execution")` as the tool name
+- **WHEN** a bash or text editor block streams an object, or a generic block's first nonempty fragment starts with the ordinary `{"code":` prefix after leading whitespace
+- **THEN** the adapter emits the default discriminator with the initial preview and streams subsequent input incrementally
 
-#### Scenario: First non-empty delta rewritten for text_editor_code_execution
+#### Scenario: Ambiguous generic preview
 
-- **WHEN** a `server_tool_use` block starts with wire name `text_editor_code_execution`
-- **AND** the first non-empty `input_json_delta` arrives with value `{"command": "view", "path": "/tmp"}`
-- **THEN** the delta is rewritten to `{"type": "text_editor_code_execution","command": "view", "path": "/tmp"}`
+- **WHEN** the generic code key is split, escaped, or follows another member
+- **THEN** the adapter forwards the fragments unchanged and may add a default only to the final call after decoding the complete object
+- **AND** final projection preserves other argument bytes and does not repair malformed input
 
-#### Scenario: Empty deltas skipped before first rewrite
+### Requirement: Non-streaming programmatic tool call type injection
 
-- **WHEN** a `server_tool_use` block starts with wire name `bash_code_execution`
-- **AND** the first `input_json_delta` has an empty string value
-- **AND** the second `input_json_delta` has value `{"code": "echo hi"}`
-- **THEN** only the second delta is rewritten with the type injection
-- **AND** the empty delta is not emitted as `PartToolInputDelta`
+For unary server_tool_use with wire name `code_execution`, the provider SHALL
+inject `"type":"programmatic-tool-call"` if the input object contains `code`
+but not `type`.
 
-#### Scenario: Subsequent deltas not rewritten
+#### Scenario: Unary input has code but no type
 
-- **WHEN** a `server_tool_use` block with wire name `bash_code_execution` has already received its first non-empty delta
-- **AND** another `input_json_delta` arrives
-- **THEN** it is emitted as-is without rewriting
-
-### Requirement: Programmatic tool call type injection
-
-For server_tool_use wire name code_execution, the provider SHALL inspect accumulated JSON at streaming content_block_stop or the full unary input. If code exists but type does not, it SHALL inject "type":"programmatic-tool-call" so downstream consumers can identify API {code:...} calls.
-
-#### Scenario: Streaming programmatic tool call injection
-
-- **WHEN** a `content_block_stop` event arrives for a `server_tool_use` block with wire name `code_execution`
-- **AND** the accumulated input JSON is `{"code": "print('hello')"}`
-- **THEN** the emitted `PartToolCall` input is `{"type":"programmatic-tool-call","code":"print('hello')"}`
-
-#### Scenario: Streaming code_execution with existing type field
-
-- **WHEN** a `content_block_stop` event arrives for a `server_tool_use` block with wire name `code_execution`
-- **AND** the accumulated input JSON is `{"type": "bash", "code": "ls"}`
-- **THEN** the emitted `PartToolCall` input is unchanged (no injection)
-
-#### Scenario: Non-streaming programmatic tool call injection
-
-- **WHEN** `convertResponse` encounters a `server_tool_use` block with name `code_execution`
-- **AND** the input object has a `code` field but no `type` field
-- **THEN** the serialized input includes `"type": "programmatic-tool-call"` merged with the original input
-
-#### Scenario: Streaming code_execution with malformed JSON
-
-- **WHEN** a `content_block_stop` event arrives for a `server_tool_use` block with wire name `code_execution`
-- **AND** the accumulated input JSON is malformed
-- **THEN** the input is emitted as-is without injection (error silently ignored)
+- **WHEN** a unary `code_execution` tool has a `code` member but no `type`
+- **THEN** the call contains the original input with `"type":"programmatic-tool-call"` added
 
 ### Requirement: Non-streaming input wrapping for code execution sub-tools
 

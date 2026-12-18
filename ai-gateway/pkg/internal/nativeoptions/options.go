@@ -43,15 +43,26 @@ func (m Model) DoStream(ctx context.Context, options provider.CallOptions) (*pro
 // It refuses, before native I/O, server-side fallbacks and container options
 // the policy does not admit and invalid MCP configuration or history.
 func Anthropic(policy AnthropicPolicy) func(provider.CallOptions) error {
-	return func(options provider.CallOptions) error { return validateAnthropic(policy, options) }
+	return func(options provider.CallOptions) error { return validateAnthropic(policy, options, true) }
 }
 
-func validateAnthropic(policy AnthropicPolicy, options provider.CallOptions) error {
+// Vertex protects the configured Google account while leaving unsupported
+// server-side fallback options to the Vertex adapter's warning path.
+func Vertex(options provider.CallOptions) error {
+	for name := range options.Headers {
+		if strings.EqualFold(name, "X-Goog-Api-Key") || strings.EqualFold(name, "X-Goog-User-Project") {
+			return catalog.ErrUnsupportedRequest
+		}
+	}
+	return validateAnthropic(AnthropicPolicy{}, options, false)
+}
+
+func validateAnthropic(policy AnthropicPolicy, options provider.CallOptions, checkFallbackPolicy bool) error {
 	call, _, err := provider.ResolveOption[anthropicprovider.AnthropicOptions](options.ProviderOptions, "anthropic")
 	if err != nil {
 		return catalog.ErrUnsupportedRequest
 	}
-	if !policy.Fallbacks.admits(call.Fallbacks) {
+	if checkFallbackPolicy && !policy.Fallbacks.admits(call.Fallbacks) {
 		return catalog.ErrUnsupportedRequest
 	}
 	if err := policy.validateContainer(call.Container); err != nil {

@@ -443,24 +443,38 @@ func TestToolSearch_CustomRanking(t *testing.T) {
 				return tc.rank, tc.err
 			}))}
 			calls := 0
+			var nextPrompt []provider.Message
 			model := &mockModel{streamFunc: func(_ context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
 				assert.Equal(t, []string{"search"}, toolNames(opts.Tools))
 				calls++
 				if calls == 1 {
 					return &provider.StreamResult{Stream: toolCallStreamParts("search", `{"query":"weather"}`)}, nil
 				}
+				nextPrompt = opts.Prompt
 				return &provider.StreamResult{Stream: textStreamParts("done")}, nil
 			}}
 			result, err := GenerateText(t.Context(), model, WithTools(registry), WithStopWhen(StepCountIs(2)))
 			require.NoError(t, err)
 			require.Equal(t, 2, calls)
 			step := result.Steps[0]
-			require.Len(t, step.ToolResults, 1)
 			if tc.err == nil {
+				require.Len(t, step.ToolResults, 1)
 				assert.JSONEq(t, `{"tools":[]}`, string(step.ToolResults[0].Output))
-			} else {
-				assert.True(t, step.ToolResults[0].IsError)
-				assert.ErrorIs(t, step.ToolResults[0].Error, rankErr)
+				return
+			}
+			assert.Empty(t, step.ToolResults)
+			require.Len(t, step.Content, 2)
+			switch toolErr := step.Content[1].(type) {
+			case ToolErrorContent:
+				assert.Equal(t, "c1", toolErr.ToolCallID)
+				err, ok := toolErr.Error.(error)
+				require.True(t, ok, "expected ranker error, got %T", toolErr.Error)
+				assert.ErrorIs(t, err, rankErr)
+				assert.Equal(t, map[string]*provider.ToolResultOutput{
+					"c1": {Type: provider.ToolOutputErrorText, Text: err.Error()},
+				}, promptToolOutputs(nextPrompt))
+			default:
+				require.IsType(t, ToolErrorContent{}, toolErr)
 			}
 		})
 	}

@@ -49,8 +49,8 @@ func TestParse_ConvertsTheSpec(t *testing.T) {
 				Fallback:    []config.Primary{{Provider: "openai", Model: "gpt-5"}},
 			},
 		},
-	}, file.File)
-	assert.False(t, file.AllowsUnlistedModel("openai", "unlisted"))
+	}, file)
+	assert.False(t, file.AllowsStackUnlistedModel("openai", "", "unlisted"))
 }
 
 func TestParse_NativeDefaultCountsAsUnset(t *testing.T) {
@@ -64,7 +64,7 @@ func TestParse_NativeDefaultCountsAsUnset(t *testing.T) {
 
 func testEndpoints(t *testing.T) outbound.CustomEndpoints {
 	t.Helper()
-	endpoints, err := outbound.ParseCustomEndpoints("https://anthropic-proxy.example.com,https://llm.example.com/v1,http://10.20.0.5:8080")
+	endpoints, err := outbound.ParseCustomEndpoints("https://anthropic-proxy.example.com,https://llm.example.com/v1,http://10.20.0.5:8080,http://127.0.0.1:8080")
 	require.NoError(t, err)
 	return endpoints
 }
@@ -72,8 +72,8 @@ func testEndpoints(t *testing.T) outbound.CustomEndpoints {
 func TestParse_ListedEndpoints(t *testing.T) {
 	spec := testSpec()
 	spec.Providers["anthropic"] = v1alpha1.Provider{Type: "anthropic", BaseURL: pointer("HTTPS://Anthropic-Proxy.example.com/team")}
-	spec.Providers["local"] = v1alpha1.Provider{Type: "openai-compatible", BaseURL: pointer("https://llm.example.com/v1/"), ProviderName: pointer("acme"), SupportsStructuredOutputs: pointer(true), UseMaxCompletionTokens: pointer(true)}
-	spec.Providers["openai"] = v1alpha1.Provider{Type: "openai", BaseURL: pointer("http://10.20.0.5:8080/v1")}
+	spec.Providers["local"] = v1alpha1.Provider{Type: "openai-compatible", BaseURL: pointer("http://10.20.0.5:8080/v1"), ProviderName: pointer("acme"), SupportsStructuredOutputs: pointer(true), UseMaxCompletionTokens: pointer(true)}
+	spec.Providers["openai"] = v1alpha1.Provider{Type: "openai", BaseURL: pointer("https://llm.example.com/v1/")}
 	model := spec.Models["balanced"]
 	model.Fallback = append(model.Fallback, v1alpha1.Target{Provider: "local", Model: "llama"})
 	spec.Models["balanced"] = model
@@ -81,15 +81,16 @@ func TestParse_ListedEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]config.Provider{
 		"anthropic": {Type: "anthropic", BaseURL: "https://Anthropic-Proxy.example.com/team"},
-		"local":     {Type: "openai-compatible", BaseURL: "https://llm.example.com/v1/", ProviderName: "acme", SupportsStructuredOutputs: true, UseMaxCompletionTokens: true},
-		"openai":    {Type: "openai", BaseURL: "http://10.20.0.5:8080/v1"},
+		"local":     {Type: "openai-compatible", BaseURL: "http://10.20.0.5:8080/v1", ProviderName: "acme", SupportsStructuredOutputs: true, UseMaxCompletionTokens: true},
+		"openai":    {Type: "openai", BaseURL: "https://llm.example.com/v1/"},
 	}, file.Providers)
 }
 
 func TestParse_RefusesEndpoints(t *testing.T) {
 	const (
-		form     = "modelcatalog: providers.openai.baseURL must be an absolute URL without userinfo, query, fragment, dot segments or encoded separators"
-		unlisted = "modelcatalog: providers.openai.baseURL is not a listed custom endpoint"
+		form      = "modelcatalog: providers.openai.baseURL must be an absolute URL without userinfo, query, fragment, dot segments or encoded separators"
+		unlisted  = "modelcatalog: providers.openai.baseURL is not a listed custom endpoint"
+		httpsOnly = "modelcatalog: providers.openai.baseURL must use HTTPS for native OpenAI"
 	)
 	for raw, want := range map[string]string{
 		"ftp://llm.example.com":                       form,
@@ -104,6 +105,8 @@ func TestParse_RefusesEndpoints(t *testing.T) {
 		"https://private-llm.example.com/v1":          unlisted,
 		"https://llm.example.com/v10":                 unlisted,
 		"http://llm.example.com/v1":                   unlisted,
+		"http://10.20.0.5:8080/v1":                    httpsOnly,
+		"http://127.0.0.1:8080/v1":                    httpsOnly,
 		"https://llm.example.com:443/v1":              unlisted,
 		"https://10.20.0.5:8080":                      unlisted,
 		"https://api.openai.com/v2":                   unlisted,
@@ -151,7 +154,7 @@ func TestParse_Refuses(t *testing.T) {
 		{name: "provider name too long", mutate: withProvider(strings.Repeat("a", 64), v1alpha1.Provider{Type: "anthropic"}), wantErr: invalidName},
 		{name: "compatible type without an endpoint", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai-compatible"}), wantErr: "config: providers.openai.baseURL is required for openai-compatible providers"},
 		{name: "compatible type with an empty endpoint", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai-compatible", BaseURL: &empty}), wantErr: "config: providers.openai.baseURL is required for openai-compatible providers"},
-		{name: "unknown type", mutate: withProvider("openai", v1alpha1.Provider{Type: "bedrock"}), wantErr: "modelcatalog: providers.openai.type must be anthropic, openai or openai-compatible"},
+		{name: "unknown type", mutate: withProvider("openai", v1alpha1.Provider{Type: "unknown"}), wantErr: "modelcatalog: providers.openai.type must be anthropic, bedrock, openai, openai-compatible or vertex"},
 		{name: "provider name on a native type", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai", ProviderName: pointer("acme")}), wantErr: "config: providers.openai.providerName is only supported for openai-compatible providers"},
 		{name: "structured outputs on a native type", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai", SupportsStructuredOutputs: pointer(true)}), wantErr: "config: providers.openai.supportsStructuredOutputs is only supported for openai-compatible providers"},
 		{name: "completion token field on a native type", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai", UseMaxCompletionTokens: pointer(true)}), wantErr: "config: providers.openai.useMaxCompletionTokens is only supported for openai-compatible providers"},

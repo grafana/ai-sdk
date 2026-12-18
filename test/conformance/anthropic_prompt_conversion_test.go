@@ -67,7 +67,6 @@ func decodeExpectedRequest(t *testing.T, raw json.RawMessage) RequestSnapshot {
 	dec.UseNumber()
 	var snapshot RequestSnapshot
 	require.NoError(t, dec.Decode(&snapshot))
-	snapshot.Body = normalizeJSONValue("", snapshot.Body)
 	return snapshot
 }
 

@@ -3,8 +3,9 @@ name: Build & Test
 on:
   push:
     branches: [main]
-    tags: ['ai-gateway/v*']
   pull_request:
+  merge_group:
+    types: [checks_requested]
 
 permissions: {}
 
@@ -33,14 +34,20 @@ jobs:
 
   ci:
     runs-on: ubuntu-latest
-    needs: [build-test, lint]
+    needs: [build-test, lint, plugin-build, gateway-test]
     if: ${{ always() }}
     steps:
-      - name: Require build, tests, and lint
+      - name: Require build, tests, lint, and Gateway checks
         env:
           BUILD_TEST_RESULT: ${{ needs.build-test.result }}
           LINT_RESULT: ${{ needs.lint.result }}
-        run: test "$BUILD_TEST_RESULT" = success && test "$LINT_RESULT" = success
+          PLUGIN_BUILD_RESULT: ${{ needs.plugin-build.result }}
+          GATEWAY_TEST_RESULT: ${{ needs.gateway-test.result }}
+        run: >-
+          test "$BUILD_TEST_RESULT" = success &&
+          test "$LINT_RESULT" = success &&
+          test "$PLUGIN_BUILD_RESULT" = success &&
+          test "$GATEWAY_TEST_RESULT" = success
 
   build-test:
     needs: changes
@@ -57,16 +64,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           version: "2026.5.4"
           experimental: true
 
       - uses: ./.github/actions/cache-go
         id: go-cache
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - name: Check formatting
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
@@ -125,20 +131,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           version: "2026.5.4"
           experimental: true
 
       - uses: ./.github/actions/cache-go
         id: go-cache
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - name: Restore lint analysis seed
         id: lint-cache
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/golangci-lint
@@ -173,16 +178,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           version: "2026.5.4"
           experimental: true
 
       - uses: ./.github/actions/cache-go
         id: go-cache
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           build-flavor: race
 
@@ -193,11 +197,15 @@ jobs:
         run: mise run test-race
 
       - uses: ./.github/actions/restore-pnpm-store
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - name: Official Gateway Chat Completions command contracts
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run test-openai-chat-completions-adapter
+
+      - name: Official Gateway Responses codec and route contracts
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise run test-openai-responses-codec
 
       - name: Save Go build seed
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && steps.go-cache.outputs.build-hit != 'true' }}
@@ -215,9 +223,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           version: "2026.5.4"
           experimental: true
 
@@ -239,22 +246,21 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           version: "2026.5.4"
           experimental: true
 
       - uses: ./.github/actions/cache-go
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - name: Test module policy fixtures
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run test-module-policy
 
       - uses: ./.github/actions/restore-pnpm-store
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - name: Test CI source and artifact gates
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
@@ -287,18 +293,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           version: "2026.5.4"
           experimental: true
 
       - uses: ./.github/actions/cache-go
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - uses: ./.github/actions/restore-pnpm-store
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - name: Validate parity baseline
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
@@ -345,15 +350,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           version: "2026.5.4"
           experimental: true
 
       - uses: ./.github/actions/cache-go
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - name: Resolve pnpm store path
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
@@ -361,9 +365,8 @@ jobs:
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
           path: ${{ steps.pnpm-store.outputs.path }}
           key: ${{ runner.os }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
@@ -389,15 +392,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           version: "2026.5.4"
           experimental: true
 
       - uses: ./.github/actions/cache-go
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - name: Gateway tests
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
@@ -421,10 +423,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           version: "2026.5.4"
           experimental: true
 
@@ -436,7 +437,7 @@ jobs:
 
       - uses: ./.github/actions/cache-go
         id: go-cache
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           build-flavor: plugin
 
@@ -446,9 +447,8 @@ jobs:
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
           path: ${{ steps.pnpm-store.outputs.path }}
           key: ${{ runner.os }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
@@ -458,7 +458,7 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: |
           mise deps install --only test
-          pnpm --filter ./ai-gateway generate:kinds
+          bash ai-gateway/scripts/verify-generated-manifest.sh
           test -z "$(git status --porcelain --untracked-files=all -- ai-gateway)"
 
       - name: Frontend checks
@@ -490,9 +490,8 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
 
@@ -512,21 +511,21 @@ jobs:
       - name: Plugin test host suites
         if: >-
           ${{ github.event_name == 'push' &&
-              (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ai-gateway/v')) &&
+              github.ref == 'refs/heads/main' &&
               github.repository == 'grafana/ai-sdk' }}
         run: mise run test-ai-gateway-command
 
       - name: Archive candidate plugin package
         if: >-
           ${{ github.event_name == 'push' &&
-              (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ai-gateway/v')) &&
+              github.ref == 'refs/heads/main' &&
               github.repository == 'grafana/ai-sdk' }}
         run: tar -C ai-gateway/dist -cf "$RUNNER_TEMP/plugin-candidate.tar" .
 
       - name: Keep candidate plugin package
         if: >-
           ${{ github.event_name == 'push' &&
-              (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ai-gateway/v')) &&
+              github.ref == 'refs/heads/main' &&
               github.repository == 'grafana/ai-sdk' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -550,7 +549,7 @@ jobs:
       - name: Download candidate plugin package
         if: >-
           ${{ github.event_name == 'push' &&
-              (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ai-gateway/v')) &&
+              github.ref == 'refs/heads/main' &&
               github.repository == 'grafana/ai-sdk' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -560,7 +559,7 @@ jobs:
       - name: Restore candidate plugin package
         if: >-
           ${{ github.event_name == 'push' &&
-              (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ai-gateway/v')) &&
+              github.ref == 'refs/heads/main' &&
               github.repository == 'grafana/ai-sdk' }}
         run: |
           mkdir -p ai-gateway/dist
@@ -569,7 +568,7 @@ jobs:
       - name: Keep validated plugin package
         if: >-
           ${{ github.event_name == 'push' &&
-              (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ai-gateway/v')) &&
+              github.ref == 'refs/heads/main' &&
               github.repository == 'grafana/ai-sdk' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -577,7 +576,7 @@ jobs:
           path: ai-gateway/dist
           if-no-files-found: error
 
-  conformance-test:
+  direct-conformance-test:
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -592,15 +591,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
           version: "2026.5.4"
           experimental: true
 
       - uses: ./.github/actions/cache-go
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - name: Resolve pnpm store path
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
@@ -608,27 +606,32 @@ jobs:
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
-          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
           path: ${{ steps.pnpm-store.outputs.path }}
           key: ${{ runner.os }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-
+
+      - name: Install direct conformance dependencies
+        id: direct-test-deps
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise deps install --only test
 
       - name: Conformance tests
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         id: conformance
         run: |
           set +e
-          mise run test-conformance 2>&1 | tee conformance-output.txt
+          mise run test-conformance 2>&1 | tee "$RUNNER_TEMP/conformance-output.txt"
           echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Conformance test summary
         if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (always() && steps.conformance.outcome != 'skipped') }}
         run: |
-          PASS=$(grep -c -e "--- PASS:.*/" conformance-output.txt 2>/dev/null || true)
-          FAIL=$(grep -c -e "--- FAIL:.*/" conformance-output.txt 2>/dev/null || true)
+          log="$RUNNER_TEMP/conformance-output.txt"
+          PASS=$(grep -c -e "--- PASS:.*/" "$log" 2>/dev/null || true)
+          FAIL=$(grep -c -e "--- FAIL:.*/" "$log" 2>/dev/null || true)
           PASS=${PASS:-0}
           FAIL=${FAIL:-0}
           echo "## Conformance Tests" >> "$GITHUB_STEP_SUMMARY"
@@ -637,7 +640,145 @@ jobs:
           if [ "$FAIL" -gt 0 ]; then
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            grep -e "--- FAIL:.*/" conformance-output.txt >> "$GITHUB_STEP_SUMMARY" || true
+            grep -e "--- FAIL:.*/" "$log" >> "$GITHUB_STEP_SUMMARY" || true
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "${{ steps.conformance.outputs.exit_code }}"
+
+      - name: Verify and replay the required recorded Responses inventory
+        id: recorded-responses
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        working-directory: test/conformance/tools
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/recorded-responses-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir "$evidence"
+          exec node --import tsx gateway-responses-ci.mts "$evidence/evidence.json"
+
+      - name: Upload required recorded Responses evidence
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-recorded-responses-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/recorded-responses-${{ github.run_id }}-${{ github.run_attempt }}/evidence.json
+          if-no-files-found: error
+          retention-days: 14
+
+  gateway-conformance-test:
+    name: Gateway conformance
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Report documentation-only selection
+        if: ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
+        run: echo "Narrative documentation only; documentation lint remains required."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        with:
+          cache: true
+          version: "2026.5.4"
+          experimental: true
+
+      - uses: ./.github/actions/cache-go
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+
+      - uses: ./.github/actions/restore-pnpm-store
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+
+      - name: Install Gateway conformance dependencies
+        id: gateway-test-deps
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise deps install --only test
+
+      - name: Gateway conformance harness tests
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: cd test && pnpm --filter @ai-sdk/conformance-tools test:gateway
+
+      - name: Vertex Gateway fixture replay
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise run test-conformance-gateway-vertex
+
+      - name: Full gateway conformance matrix
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (!cancelled()) }}
+        env:
+          AI_GATEWAY_VCS_REF: ${{ github.sha }}
+          GRAFANA_VERSION: nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3
+        run: mise run test-conformance-gateway
+
+      - name: Gateway conformance artifacts
+        id: gateway-artifacts
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (always()) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-conformance
+          path: test/conformance/gateway-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Gateway conformance summary
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (always()) }}
+        env:
+          ARTIFACT_URL: ${{ steps.gateway-artifacts.outputs.artifact-url }}
+        run: |
+          if [ -f test/conformance/gateway-results/summary.md ]; then
+            cat test/conformance/gateway-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Gateway conformance did not produce a report; inspect setup logs.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "$ARTIFACT_URL" ]; then
+            printf '\n[Download full report and per-row evidence](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Verify and replay the full recorded inbound inventory
+        id: recorded-inbound
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.gateway-test-deps.outcome == 'success' }}
+        shell: bash
+        run: |
+          unset SCENARIO ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY OPENAI_COMPATIBLE_API_KEY
+          for profile in openai-chat anthropic-messages; do
+            CONFORMANCE_PROFILE="$profile" CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk/conformance-tools generate
+          done
+          evidence="$(mktemp -d "$RUNNER_TEMP/recorded-inbound-XXXXXX")"
+          printf 'evidence=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
+          mise run gateway-conformance -- --lane inbound --output "$evidence"
+          reports=("$evidence"/conformance-*/report.json)
+          if [[ "${#reports[@]}" != 1 || ! -s "${reports[0]}" ]]; then
+            echo 'Recorded inbound replay did not produce exactly one nonempty report.' >&2
+            exit 1
+          fi
+
+      - name: Upload recorded inbound reports
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.recorded-inbound.outputs.evidence != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-inbound-platform-host
+          path: ${{ steps.recorded-inbound.outputs.evidence }}/
+          if-no-files-found: warn
+          retention-days: 14
+
+  conformance-test:
+    name: conformance-test
+    if: ${{ always() }}
+    needs:
+      - direct-conformance-test
+      - gateway-conformance-test
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require both conformance suites
+        env:
+          DIRECT_RESULT: ${{ needs.direct-conformance-test.result }}
+          GATEWAY_RESULT: ${{ needs.gateway-conformance-test.result }}
+        run: |
+          echo "Direct conformance: $DIRECT_RESULT; Gateway conformance: $GATEWAY_RESULT"
+          test "$DIRECT_RESULT" = success && test "$GATEWAY_RESULT" = success

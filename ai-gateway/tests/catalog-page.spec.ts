@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import type { APIRequestContext, Page, Request, Response } from '@playwright/test';
 import { test, expect, BROWSER_ROLES } from './fixtures';
 import { API_GROUP, API_VERSION, catalogPageURL, prefixRoute, ROUTES } from '../src/constants';
@@ -292,6 +293,112 @@ test.describe('model catalog page', () => {
     await watch.nowhere(key);
   });
 
+  test('an Admin manages Vertex credentials and can enter an unlisted Claude ID manually', async ({
+    gotoPage,
+    page,
+  }) => {
+    const name = uniqueName();
+    const key = () =>
+      generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' });
+    const privateKey = key();
+    const replacement = key();
+    const account = 'e2e-saved-vertex-picker@example.invalid';
+    const rotated = 'e2e-saved-vertex-picker-refused@example.invalid';
+    await gotoPage(`/${ROUTES.Catalogs}`);
+    await page.getByRole('link', { name: 'New catalog' }).click();
+    const watch = keyWatch(page);
+    const probes: string[] = [];
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url());
+      if (
+        pathname.includes(`${CATALOGS}/`) &&
+        /\/(health|available-models|config|language-model|messages|completions)$/.test(pathname)
+      ) {
+        probes.push(request.url());
+      }
+    });
+    await page.getByRole('radio', { name: 'Google Vertex AI' }).check();
+    await expect(page.getByText(/Claude via Anthropic/)).toBeVisible();
+    await page.getByRole('textbox', { name: /^Catalog name/ }).fill(name);
+    await page.getByLabel('Google Cloud project').fill('e2e-saved-project');
+    await page.getByLabel('Vertex location').fill('global');
+    await page.getByLabel('Service-account email').fill(account);
+    await page.getByLabel('Service-account private key').fill(privateKey);
+    await page.getByRole('button', { name: 'Create catalog' }).click();
+    await expect(card(page, 'vertex')).toBeVisible();
+    const provider = card(page, 'vertex');
+    await provider.getByRole('button', { name: 'Edit connection' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Vertex location').fill('us-east5');
+    const edit = page.waitForResponse((response) => isCatalogWrite('PUT', name)(response.request()));
+    await dialog.getByRole('button', { name: 'Save connection' }).click();
+    expect((await edit).request().postDataJSON()).not.toHaveProperty('secure');
+    await expect(provider.getByText('e2e-saved-project · us-east5')).toBeVisible();
+    const blockInput = provider.getByRole('combobox', { name: 'Add a blocked model ID' });
+    const blockHint = provider.getByText('Suggestions don’t verify project access.');
+    const blockButton = provider.getByRole('button', { name: 'Add blocked ID' });
+    await expect(blockInput).toHaveAccessibleDescription('Suggestions don’t verify project access.');
+    for (const element of [blockInput, blockHint, blockButton]) {
+      await expect(element).toBeVisible();
+    }
+    const inputBox = (await blockInput.boundingBox())!;
+    const hintBox = (await blockHint.boundingBox())!;
+    const buttonBox = (await blockButton.boundingBox())!;
+    expect(hintBox.y).toBeGreaterThanOrEqual(inputBox.y + inputBox.height);
+    expect(hintBox.x).toBeLessThan(inputBox.x + inputBox.width);
+    expect(buttonBox.x).toBeGreaterThanOrEqual(inputBox.x + inputBox.width);
+    expect(Math.abs(buttonBox.y - inputBox.y)).toBeLessThan(inputBox.height / 2);
+
+    await provider.getByRole('switch', { name: 'Serve every model' }).press('Space');
+    const model = provider.getByRole('combobox', { name: 'Add a model to vertex' });
+    await expect(model).toBeVisible();
+    expect(probes).toEqual([]);
+    const expectPicker = () =>
+      page.waitForResponse((response) => isCatalogWrite('POST', `${name}/available-models`)(response.request()));
+    const listed = expectPicker();
+    await model.click();
+    const listing = await listed;
+    expect(listing.request().postData()).toBeNull();
+    expect(await listing.json()).toEqual({ status: 'ok', modelIds: ['claude-opus-4-6', 'claude-test-future'] });
+    await expect(provider.getByRole('option', { name: 'claude-opus-4-6' })).toBeVisible();
+    await expect(provider.getByRole('option', { name: 'claude-test-future', exact: true })).toBeVisible();
+    await expect(provider.getByText('Suggestions don’t verify project access.')).toBeVisible();
+    await expect(model).toHaveAccessibleDescription('Suggestions don’t verify project access.');
+    await expect(provider.getByRole('status')).toHaveCount(0);
+    await expect(provider.getByText(/Anthropic publisher listing|listing is incomplete/i)).toHaveCount(0);
+    await expect(provider.getByRole('option', { name: 'claude-haiku-4-5@20251001' })).toHaveCount(0);
+    await model.press('Escape');
+    await provider.getByRole('button', { name: 'Replace credential' }).click();
+    await expect(dialog.getByLabel('Service-account private key')).toHaveValue('');
+    await dialog.getByLabel('Service-account email').fill(rotated);
+    await dialog.getByLabel('Service-account private key').fill(replacement);
+    await dialog.getByRole('button', { name: 'Save credential' }).click();
+    await expect(dialog).not.toBeVisible();
+    expect(probes).toHaveLength(1);
+    for (const credential of [account, rotated, privateKey, replacement, 'PRIVATE KEY']) {
+      await watch.nowhere(credential);
+    }
+    await page.reload();
+    await expect(model).toBeVisible();
+    expect(probes).toHaveLength(1);
+    const refused = expectPicker();
+    await model.click();
+    expect(await (await refused).json()).toEqual({ status: 'refused', modelIds: [] });
+    await expect(provider.getByRole('status')).toHaveText('Could not list models. Enter a model ID manually.');
+    const added = page.waitForRequest(isCatalogWrite('PUT', name));
+    await addModel(page, 'vertex', 'claude-manual@20251201');
+    expect((await added).postDataJSON().spec.models['claude-manual@20251201'].primary).toEqual({
+      provider: 'vertex',
+      publisher: 'anthropic',
+      model: 'claude-manual@20251201',
+    });
+    expect(probes.map((url) => new URL(url).pathname.split('/').at(-1))).toEqual([
+      'available-models',
+      'available-models',
+    ]);
+    await expect(page.locator('body')).not.toContainText('PRIVATE KEY');
+  });
+
   test('an Admin edits a catalog one change at a time and keeps or replaces its key', async ({
     gotoPage,
     page,
@@ -387,6 +494,73 @@ test.describe('model catalog page', () => {
     await expect(page).toHaveURL(new RegExp(`${prefixRoute(ROUTES.Catalogs)}$`));
     await expect(page.getByRole('link', { name })).toHaveCount(0);
     expect((await accounts.Admin.get(`${CATALOGS}/${name}`)).status()).toBe(404);
+  });
+
+  test('the page preserves API-set Anthropic policies and does not retarget their entries', async ({
+    gotoPage,
+    page,
+    accounts,
+  }) => {
+    const name = uniqueName();
+    const seed = catalog(name, sentinelKey('policies'));
+    const primary = {
+      ...seed.spec.models.balanced.primary,
+      skills: { allow: [{ type: 'custom', skillId: 'skill_test', versions: ['1'] }] },
+    };
+    const fallback = [
+      { provider: 'claude', model: 'claude-backup', serverFallbacks: { models: ['claude-extra'], allowDefault: true } },
+    ];
+    const model = { ...seed.spec.models.balanced, primary, fallback };
+    const created = await accounts.Admin.post(CATALOGS, {
+      data: { ...seed, spec: { ...seed.spec, models: { balanced: model } } },
+    });
+    expect(created.status(), await created.text()).toBe(201);
+    expect((await created.json()).spec.models.balanced).toEqual(model);
+
+    await gotoPage(`/${ROUTES.EditCatalog}/${name}`);
+    await card(page, 'claude').getByRole('button', { name: 'balanced', exact: true }).click();
+    const drawer = page.getByRole('dialog');
+    for (const target of ['Primary', 'Fallback 1']) {
+      await expect(drawer.getByRole('combobox', { name: `${target} provider` })).toBeDisabled();
+      await expect(drawer.getByRole('textbox', { name: `${target} model` })).toBeDisabled();
+    }
+    await drawer.getByRole('textbox', { name: /^Display name/ }).fill('Renamed');
+    const saved = page.waitForResponse((response) => isCatalogWrite('PUT', name)(response.request()));
+    await drawer.getByRole('button', { name: 'Save model' }).click();
+    const response = await saved;
+    expect(response.status(), await response.text()).toBe(200);
+    const stored = await accounts.Admin.get(`${CATALOGS}/${name}`);
+    expect(stored.status(), await stored.text()).toBe(200);
+    const savedModel = (await stored.json()).spec.models.balanced;
+    expect(savedModel.name).toBe('Renamed');
+    expect(savedModel.primary).toEqual(primary);
+    expect(savedModel.fallback).toEqual(fallback);
+  });
+
+  test('Grafana admission rejects invalid Anthropic policies without echoing values', async ({ accounts }) => {
+    const { name, object } = await createStored(accounts.Admin);
+    const key = sentinelKey('refused-policy');
+    const skillId = 'sentinel-invalid-custom-skill';
+    const model = object.spec.models.balanced;
+    const primary = { ...model.primary, skills: { allow: [{ type: 'custom', skillId, versions: [] }] } };
+    const spec = { ...object.spec, models: { balanced: { ...model, primary } } };
+    const secure = { claude: { create: key } };
+    const endpoint = `${CATALOGS}/${name}`;
+    for (const response of [
+      await accounts.Admin.post(CATALOGS, { data: { ...catalog(uniqueName(), key), spec, secure } }),
+      await accounts.Admin.put(endpoint, { data: { ...object, spec, secure } }),
+    ]) {
+      const body = await response.text();
+      expect(response.status(), body).toBe(400);
+      expect(body).toContain('primary.skills.allow[0].versions must not be empty');
+      expect(body).not.toContain(key);
+      expect(body).not.toContain(skillId);
+    }
+    const stored = await accounts.Admin.get(endpoint);
+    expect(stored.status(), await stored.text()).toBe(200);
+    const current = await stored.json();
+    expect(current.spec).toEqual(object.spec);
+    expect(current.secure).toEqual(object.secure);
   });
 
   test('an admission refusal is shown as returned', async ({ gotoPage, page, accounts }) => {

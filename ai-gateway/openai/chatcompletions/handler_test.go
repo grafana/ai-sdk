@@ -17,18 +17,18 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
-	openaisdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openaisdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestHandler_OfficialSDKUnary(t *testing.T) {
-	server := httptest.NewServer(testHandler(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+	server := httptest.NewTLSServer(testHandler(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
 		return textResult(), nil
 	}}))
 	defer server.Close()
-	client := openaisdk.NewClient(option.WithBaseURL(server.URL+"/v1"), option.WithAPIKey("test"), option.WithMaxRetries(0))
+	client := openaisdk.NewClient(option.WithBaseURL(server.URL+"/v1"), option.WithHTTPClient(server.Client()), option.WithAPIKey("test"), option.WithMaxRetries(0))
 	params := openaisdk.ChatCompletionNewParams{Model: "alias", Messages: []openaisdk.ChatCompletionMessageParamUnion{openaisdk.UserMessage("hello")}}
 	result, err := client.Chat.Completions.New(context.Background(), params)
 	require.NoError(t, err)
@@ -54,6 +54,7 @@ func TestHandler_RequestBoundary(t *testing.T) {
 		{"query", "POST", Path + "?x=1", "application/json", basic, 404},
 		{"media", "POST", Path, "text/plain", basic, 415},
 		{"invalid utf8", "POST", Path, "application/json", string([]byte{255}), 400},
+		{"empty prompt", "POST", Path, "application/json", `{"model":"alias","messages":[{"role":"user","content":""}]}`, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := testHandler(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {

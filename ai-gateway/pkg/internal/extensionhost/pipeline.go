@@ -447,7 +447,7 @@ func physicalAttempts(projected []execution.Attempt) []extension.Attempt {
 	}
 	attempts := make([]extension.Attempt, len(projected))
 	for i, attempt := range projected {
-		attempts[i] = extension.Attempt{Provider: attempt.Provider, ProviderInstance: attempt.ProviderInstance, ProviderModel: attempt.ModelID, Outcome: attemptOutcomes[attempt.Outcome]}
+		attempts[i] = extension.Attempt{Provider: attempt.Provider, ProviderInstance: attempt.ProviderInstance, ProviderModel: attempt.ModelID, Publisher: string(attempt.Publisher), Outcome: attemptOutcomes[attempt.Outcome]}
 		if attempt.Error != nil {
 			attempts[i].StatusCode = attempt.Error.StatusCode
 		}

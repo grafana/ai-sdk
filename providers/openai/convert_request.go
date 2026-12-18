@@ -6,9 +6,9 @@ import (
 	"slices"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
-	"github.com/openai/openai-go/v3/shared"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/responses"
+	"github.com/openai/openai-go/v4/shared"
 )
 
 // buildResult threads conversion metadata from buildParams out to the response
@@ -101,6 +101,7 @@ func buildParamsWithConfig(modelID string, opts provider.CallOptions, providerOp
 
 	// Input conversion.
 	inputCtx := newInputConversionContext(opts.Tools, br.toolNameMapping, store, poptsName, popts.Conversation != "", popts.PreviousResponseID != "")
+	inputCtx.additionalTools = newAdditionalToolResolver(opts.Tools, poptsName, popts.AllowedTools, br.toolNameMapping)
 	inputCtx.isReasoningModel = isReasoning
 	inputCtx.configurationUpdateUnsupportedReason = configurationUpdateUnsupportedReason(caps, popts)
 	input, inputWarnings, err := convertInput(opts.Prompt, systemMode, popts, inputCtx)

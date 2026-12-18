@@ -84,39 +84,57 @@ func TestProductionRoutes_MatchTheManifest(t *testing.T) {
 		} {
 			if operation != nil {
 				declared[method+" "+path] = struct{}{}
+				if path == "/namespaces/{namespace}"+codingAgentKeysPath {
+					assert.Equal(t, "modelcatalogs", operation.Extensions["x-grafana-declared-authz-resource"])
+					assert.Equal(t, "messages", operation.Extensions["x-grafana-declared-authz-subresource"])
+					assert.Equal(t, "get", operation.Extensions["x-grafana-declared-authz-verb"])
+				}
 			}
 		}
 	}
 	routed := map[string]struct{}{}
 	labels := map[string]string{}
-	for _, entry := range productionRoutes(http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler()) {
+	routes := productionRoutes(http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
+	for _, entry := range append(routes, codingAgentKeyRoutes(http.NotFoundHandler())...) {
 		routed[entry.method+" /namespaces/{namespace}"+entry.path] = struct{}{}
 		labels[entry.method+" "+entry.path] = entry.label
 		assert.Equal(t, strings.HasPrefix(entry.path, "/modelcatalogs/"), entry.catalog, entry.path)
 	}
 	assert.Equal(t, declared, routed)
 	assert.Equal(t, map[string]struct{}{
+		"GET /namespaces/{namespace}/coding-agent-keys":                         {},
+		"POST /namespaces/{namespace}/coding-agent-keys":                        {},
+		"DELETE /namespaces/{namespace}/coding-agent-keys":                      {},
 		"GET /namespaces/{namespace}/config":                                    {},
 		"POST /namespaces/{namespace}/language-model":                           {},
 		"POST /namespaces/{namespace}/v1/chat/completions":                      {},
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/messages":         {},
+		"GET /namespaces/{namespace}/modelcatalogs/{name}/v1/models":            {},
 		"POST /namespaces/{namespace}/v1/messages":                              {},
 		"GET /namespaces/{namespace}/modelcatalogs/{name}/config":               {},
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/language-model":      {},
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/health":              {},
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/available-models":    {},
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": {},
+		"POST /namespaces/{namespace}/v1/responses":                             {},
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/responses":        {},
 	}, routed)
 	assert.Equal(t, map[string]string{
+		"GET /coding-agent-keys":                         "coding_agent_keys",
+		"POST /coding-agent-keys":                        "coding_agent_keys",
+		"DELETE /coding-agent-keys":                      "coding_agent_keys",
 		"GET /config":                                    "config",
 		"POST /language-model":                           "language_model",
 		"POST /v1/chat/completions":                      "chat_completions",
 		"POST /modelcatalogs/{name}/v1/messages":         "catalog_anthropic_messages",
+		"GET /modelcatalogs/{name}/v1/models":            "catalog_anthropic_models",
 		"POST /v1/messages":                              "anthropic_messages",
 		"GET /modelcatalogs/{name}/config":               "catalog_config",
 		"POST /modelcatalogs/{name}/language-model":      "catalog_language_model",
 		"POST /modelcatalogs/{name}/health":              "catalog_health",
 		"POST /modelcatalogs/{name}/available-models":    "catalog_available_models",
 		"POST /modelcatalogs/{name}/v1/chat/completions": "catalog_chat_completions",
+		"POST /v1/responses":                             "responses",
+		"POST /modelcatalogs/{name}/v1/responses":        "catalog_responses",
 	}, labels)
 }

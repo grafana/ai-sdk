@@ -167,6 +167,82 @@ test.describe('ModelCatalog', () => {
     expect((await roundTrip.json()).secure).toEqual(object.secure);
   });
 
+  test('saved Bedrock creates, keeps, and replaces one owned secure value without exposing its contents', async ({ accounts }) => {
+    const admin = accounts.Admin;
+    const name = uniqueName();
+    const uri = `${CATALOGS}/${name}`;
+    const providers = { aws: { type: 'bedrock', region: 'us-east-2' } };
+    const pair = (revision: string) => ({
+      accessKeyId: `${SENTINEL}-bedrock-access-${revision}`,
+      secretAccessKey: `${SENTINEL}-bedrock-secret-${revision}`,
+    });
+    const inline = (value: Record<string, unknown>) => ({ aws: { create: JSON.stringify(value) } });
+    const readObject = async (response: APIResponse, code: number) => {
+      await expectNoKey(response);
+      expect(response.status()).toBe(code);
+      const object = await response.json();
+      expect(object.secure).toEqual({ aws: { name: expect.stringMatching(INLINE_SECRET_NAME) } });
+      return object;
+    };
+
+    await expectRefused(
+      await create(admin, catalog(name, providers, inline({ accessKeyId: pair('invalid').accessKeyId }))),
+      'secure.aws.create must contain a Bedrock SigV4 credential bundle'
+    );
+    for (const useMaxCompletionTokens of [true, false]) {
+      await expectRefused(
+        await create(admin, catalog(name, { aws: { ...providers.aws, useMaxCompletionTokens } }, inline(pair('invalid-flag')))),
+        'providers.aws.useMaxCompletionTokens is not supported for bedrock providers'
+      );
+    }
+    const initial = catalog(name, providers, inline(pair('before')));
+    for (const role of ['Viewer', 'Editor'] as const) {
+      expect((await create(accounts[role], initial)).status()).toBe(403);
+    }
+    const created = await readObject(await create(admin, initial), 201);
+    expect(created.spec.providers).toEqual(providers);
+    const kept = await readObject(await update(admin, name, { ...catalog(name, providers), metadata: created.metadata }), 200);
+    expect(kept.secure).toEqual(created.secure);
+
+    const fromRead = await readObject(await accounts.Viewer.get(uri), 200);
+    expect(fromRead.secure).toEqual(kept.secure);
+    const roundTrip = await readObject(await update(admin, name, fromRead), 200);
+    expect(roundTrip.secure).toEqual(created.secure);
+    const foreign = await readObject(await create(admin, catalog(uniqueName(), providers, inline(pair('foreign')))), 201);
+    await expectRefused(
+      await update(admin, name, { ...roundTrip, secure: foreign.secure }),
+      'must not reference a secret by name'
+    );
+
+    const replacement = inline({ ...pair('after'), sessionToken: `${SENTINEL}-bedrock-session-after` });
+    const rotated = await readObject(await update(admin, name, { ...roundTrip, secure: replacement }), 200);
+    expect(rotated.secure).not.toEqual(created.secure);
+    for (const role of ROLES) {
+      const read = await readObject(await accounts[role].get(uri), 200);
+      expect(read.secure).toEqual(rotated.secure);
+      const list = await accounts[role].get(CATALOGS);
+      await expectNoKey(list);
+      expect(list.status()).toBe(200);
+      expect((await list.json()).items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ metadata: expect.objectContaining({ name }), secure: rotated.secure }),
+      ]));
+    }
+    expect((await accounts.Viewer.get(`${uri}/config`)).status()).toBe(403);
+    expect((await accounts.Editor.get(`${uri}/config`)).status()).toBe(200);
+    expect((await accounts.Editor.get(`${CATALOGS}/${uniqueName()}/config`)).status()).toBe(404);
+
+    const scalar = { aws: { type: 'openai' } };
+    const changeType = { ...catalog(name, scalar), metadata: rotated.metadata };
+    await expectRefused(await update(admin, name, { ...changeType, secure: rotated.secure }), 'secure.aws.create is required');
+    const changed = await readObject(
+      await update(admin, name, { ...changeType, secure: { aws: { create: `${SENTINEL}-scalar` } } }),
+      200
+    );
+    const changeBack = { ...catalog(name, providers), metadata: changed.metadata };
+    await expectRefused(await update(admin, name, changeBack), 'secure.aws.create is required');
+    await readObject(await update(admin, name, { ...changeBack, secure: inline(pair('restored')) }), 200);
+  });
+
   test('removing a key a provider still uses is refused', async ({ accounts }) => {
     const { name, object } = await createStored(accounts.Admin);
     const removed = await update(accounts.Admin, name, {

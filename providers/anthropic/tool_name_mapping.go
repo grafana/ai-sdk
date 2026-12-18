@@ -1,6 +1,9 @@
 package anthropic
 
-import "github.com/grafana/ai-sdk/provider"
+import (
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/grafana/ai-sdk/provider"
+)
 
 var providerToolNames = map[string]string{
 	"anthropic.web_search_20250305":        "web_search",
@@ -30,6 +33,8 @@ var providerToolNames = map[string]string{
 type toolNameMapping struct {
 	customToolNameToProviderToolName map[string]string
 	providerToolNameToCustomToolName map[string]string
+	computerToolsetCustomName        string
+	preparedComputerToolset          *anthropic.BetaComputerToolset20260801Param
 }
 
 func newToolNameMapping(tools []provider.Tool) toolNameMapping {
@@ -43,6 +48,10 @@ func newToolNameMapping(tools []provider.Tool) toolNameMapping {
 			continue
 		}
 
+		if tool.ID == computerToolsetID {
+			mapping.computerToolsetCustomName = tool.Name
+			continue
+		}
 		providerToolName, ok := providerToolNames[tool.ID]
 		if !ok {
 			continue

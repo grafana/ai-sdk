@@ -40,17 +40,20 @@ type ToolOption interface {
 }
 
 type baseConfig struct {
-	messages           []UIMessage
-	modelMessages      []provider.Message
-	system             []SystemModelMessage
-	tools              ToolSet
-	toolRoutes         ToolRoutes
-	toolChoice         *provider.ToolChoice
-	activeTools        []string
-	activeToolsSet     bool
-	stopWhen           []StopCondition
-	toolApproval       toolApprovalConfig
-	toolApprovalSecret []byte
+	messages              []UIMessage
+	modelMessages         []provider.Message
+	system                []SystemModelMessage
+	allowSystemInMessages *bool
+	tools                 ToolSet
+	toolRoutes            ToolRoutes
+	toolChoice            *provider.ToolChoice
+	activeTools           []string
+	activeToolsSet        bool
+	stopWhen              []StopCondition
+	toolApproval          toolApprovalConfig
+	toolApprovalSecret    []byte
+
+	toolCallConcurrency *int
 
 	maxRetries     *int
 	timeout        TimeoutConfig
@@ -179,6 +182,13 @@ func WithModelMessages(msgs ...provider.Message) Option {
 	return sharedOption{fn: func(c *baseConfig) { c.modelMessages = msgs }}
 }
 
+// WithAllowSystemInMessages allows system-role messages in conversation history
+// and explicit PrepareStep message overrides. The default is false; dedicated
+// system and instruction options do not require this opt-in.
+func WithAllowSystemInMessages(allow bool) Option {
+	return sharedOption{fn: func(c *baseConfig) { c.allowSystemInMessages = &allow }}
+}
+
 // WithSystem sets a simple text system prompt.
 func WithSystem(text string) Option {
 	return sharedOption{fn: func(c *baseConfig) {
@@ -291,7 +301,8 @@ func WithToolApproval(policy ToolApprovalPolicyConfig) Option {
 // WithToolApprovalSecret sets the secret used to sign and verify tool approval requests.
 // Only approvals for locally executed tools are signed and verified; approvals
 // for provider-executed tools are unsigned and passed to the provider unchecked,
-// as upstream does.
+// as upstream does. Requests for automatically denied calls are not signed, so
+// an approved response to one is rejected.
 func WithToolApprovalSecret(secret string) Option {
 	return sharedOption{fn: func(c *baseConfig) {
 		if secret != "" {
@@ -303,13 +314,21 @@ func WithToolApprovalSecret(secret string) Option {
 // WithToolApprovalSecretBytes sets the byte secret used to sign and verify tool approval requests.
 // Only approvals for locally executed tools are signed and verified; approvals
 // for provider-executed tools are unsigned and passed to the provider unchecked,
-// as upstream does.
+// as upstream does. Requests for automatically denied calls are not signed, so
+// an approved response to one is rejected.
 func WithToolApprovalSecretBytes(secret []byte) Option {
 	return sharedOption{fn: func(c *baseConfig) {
 		if len(secret) > 0 {
 			c.toolApprovalSecret = append([]byte(nil), secret...)
 		}
 	}}
+}
+
+// WithToolCallConcurrency limits concurrent local tool calls in a model step
+// or an approval resumption. Set it to 1 for sequential execution in model-call
+// order. The limit must be positive; omitting the option leaves it unlimited.
+func WithToolCallConcurrency(limit int) Option {
+	return sharedOption{fn: func(c *baseConfig) { c.toolCallConcurrency = &limit }}
 }
 
 // WithToolChoice sets the tool choice strategy.

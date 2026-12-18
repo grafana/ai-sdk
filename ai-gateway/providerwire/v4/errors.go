@@ -66,6 +66,8 @@ func safeErrorFor(category execution.Category, reason execution.Reason) safeErro
 		value.reason = routingAttemptBound
 	case execution.ReasonFallbackModel:
 		value.reason = routingFallbackModel
+	case execution.ReasonBedrockSessionToken:
+		value.reason = byokBedrockSessionToken
 	}
 	return value
 }

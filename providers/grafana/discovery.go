@@ -27,6 +27,7 @@ type ConfiguredCandidate struct {
 	ProviderInstance string `json:"providerInstance"`
 	Provider         string `json:"provider"`
 	ProviderModelID  string `json:"providerModelId"`
+	Publisher        string `json:"publisher,omitempty"`
 }
 
 // ConfiguredRoute contains authorized configured facts, not runtime attempt results.

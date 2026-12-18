@@ -66,7 +66,7 @@ Unary result/stream finish SHALL optionally carry providerMetadata.gateway.execu
 #### Scenario: Provider-originated credential echo
 - **WHEN** a native message, type or string code echoes a configured server API key
 - **THEN** the Gateway SHALL replace exact matches before publishing the summary in execution metadata or event-local nativeError, independently of caller type and operator logger field policy
-- **AND** caller-owned BYOK echoes SHALL remain unchanged unless they also match configured keys; status and numeric code SHALL remain unchanged
+- **AND** outside the Bedrock-native diagnostic protection, caller-owned BYOK echoes SHALL remain unchanged unless they also match configured keys; status and numeric code SHALL remain unchanged
 
 #### Scenario: Failure enrichment does not fit
 - **WHEN** a classified failure would fit the former 64 KiB error limit only without its overview and current summary
@@ -90,10 +90,15 @@ The Gateway SHALL protect exact configured API-key values in its produced native
 - **AND** changes to caller-owned configuration slices SHALL NOT change that policy; keys SHALL NOT enter discovery or request-selected catalog identity
 - **AND** static Gateway access keys SHALL remain outside this policy, preserving their authentication-owned hash-only storage without retaining raw copies for summary matching
 
+#### Scenario: Operator Vertex service-account key echo
+- **WHEN** the operator selects explicit service-account keys for Vertex instances
+- **THEN** the immutable policy SHALL protect the literal startup-resolved key documents and their decoded `private_key` values, including unused instances
+- **AND** this policy SHALL NOT enumerate deployment credentials or Google access tokens or treat project and account identifiers as secrets
+
 #### Scenario: Configured and BYOK callers receive summaries
 - **WHEN** message, type or string code contains an exact configured-key match
 - **THEN** every occurrence SHALL be replaced before publishing execution metadata or event-local nativeError, including after successful fallback
-- **AND** configured ownership SHALL take precedence over a matching BYOK value; unrelated BYOK echoes, numeric code, status, classification and retryability SHALL remain unchanged
+- **AND** configured ownership SHALL take precedence over a matching BYOK value; this summary pass SHALL NOT alter unrelated BYOK echoes, numeric code, status, classification or retryability
 - **AND** JSON escapes SHALL be handled through ordinary decoding; arbitrary transformed or encoded-secret detection SHALL NOT be implied
 
 #### Scenario: Protection cannot preserve a field or fit the envelope
@@ -169,3 +174,18 @@ A stack-catalog call SHALL protect every decrypted key of its catalog, including
 #### Scenario: Later calls are unaffected
 - **WHEN** a BYOK or operator-catalog call follows a stack-catalog call
 - **THEN** its summaries SHALL be protected exactly as without the earlier call
+
+### Requirement: Bedrock protects native diagnostics before observation
+Bedrock SHALL protect actual credentials and transport/signing material at the native attempt boundary, before fallback observation and before the shared configured-key summary pass. The shared pass SHALL NOT inventory or match incoming request accounts.
+
+#### Scenario: Authentication or signing failure
+- **WHEN** a Bedrock account fails signing or returns an identified AWS authentication error
+- **THEN** only safe diagnostic material SHALL reach the caller, attempt observers and capture
+- **AND** the failure SHALL preserve applicable classification, retryability and status without becoming a Gateway authentication error or selecting a different credential source
+- **AND** cancellation and typed unsupported-request semantics SHALL remain unchanged
+
+#### Scenario: Ordinary error with signing material
+- **WHEN** an ordinary Bedrock failure or response diagnostic echoes the selected pair or actual signing values in a failure field, response header, response ID or diagnostic raw chunk
+- **THEN** the native boundary SHALL remove the credential or signing material without removing ordinary safe diagnostics or changing native classification
+- **AND** unary/setup evidence and committed error events SHALL follow the existing overview/current-error contract, whether operator capture is on or off
+- **AND** this protection SHALL be limited to credential-bearing contexts. It SHALL NOT rewrite ordinary application text, tool output, usage or opaque native metadata, including fields with credential-like names, or change direct Anthropic/OpenAI evidence behavior

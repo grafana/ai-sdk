@@ -122,6 +122,7 @@ func TestRuntimeRawOutput(t *testing.T) {
 			{Type: provider.PartRaw, RawValue: json.RawMessage(" \n")},
 			// Adapters check JSON syntax only, so invalid UTF-8 can arrive.
 			{Type: provider.PartRaw, RawValue: json.RawMessage("{\"delta\":\"\xff\"}")},
+			{Type: provider.PartRaw, RawValue: json.RawMessage(`{"response":{"tools":[{"type":"mcp","headers":{"Authorization":"Bearer secret-ambiguous"},"\u0074ype":"function"}]}}`)},
 			{Type: provider.PartTextDelta, ID: "a", Delta: "hello"},
 			{Type: provider.PartRaw, RawValue: json.RawMessage(`{"type":"message_stop"}`)},
 			{Type: provider.PartTextEnd, ID: "a"},

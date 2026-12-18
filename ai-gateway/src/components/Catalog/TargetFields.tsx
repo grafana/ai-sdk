@@ -2,7 +2,7 @@ import React, { ReactNode } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Combobox, ComboboxOption, Field, Input, useStyles2 } from '@grafana/ui';
-import { FieldErrors, providerTypeLabel } from './catalogSpec';
+import { FieldErrors, providerTypeLabel, ProviderType, targetForProvider, VERTEX_ANTHROPIC } from './catalogSpec';
 import { Provider, Target } from '../../generated/modelcatalog/v1alpha1/types.spec.gen';
 
 interface Props {
@@ -29,6 +29,9 @@ export function TargetFields({ title, field, target, providers, errors, onChange
   }
   const providerError = errors[`${field}.provider`];
   const modelError = errors[`${field}.model`];
+  const publisherError = errors[`${field}.publisher`];
+  const vertex = providers[target.provider]?.type === ProviderType.Vertex;
+  const hasPolicies = target.skills != null || target.serverFallbacks != null;
 
   return (
     <div className={s.row}>
@@ -45,14 +48,31 @@ export function TargetFields({ title, field, target, providers, errors, onChange
           value={target.provider || null}
           placeholder="Choose a provider"
           invalid={providerError !== undefined}
-          disabled={disabled}
-          onChange={(option) => onChange({ ...target, provider: option.value })}
+          disabled={disabled || hasPolicies}
+          onChange={(option) => {
+            const next = targetForProvider(option.value, target.model, providers[option.value]?.type);
+            onChange({ ...target, ...next, publisher: next.publisher });
+          }}
           onBlur={() => onLeave?.(`${field}.provider`)}
         />
       </Field>
+      {vertex && (
+        <Field label={`${title} publisher`} invalid={publisherError !== undefined} error={publisherError} noMargin>
+          <Combobox<string>
+            aria-label={`${title} publisher`}
+            options={[{ value: VERTEX_ANTHROPIC, label: 'Anthropic (Claude)' }]}
+            value={target.publisher || null}
+            placeholder="Choose a publisher"
+            disabled={disabled}
+            onChange={(option) => onChange({ ...target, publisher: option.value })}
+            onBlur={() => onLeave?.(`${field}.publisher`)}
+          />
+        </Field>
+      )}
       <Field
         className={s.model}
         label={`${title} model`}
+        description={hasPolicies ? 'Use the ModelCatalog API to change a target with Anthropic policies.' : undefined}
         invalid={modelError !== undefined}
         error={modelError}
         noMargin
@@ -60,9 +80,11 @@ export function TargetFields({ title, field, target, providers, errors, onChange
         <Input
           aria-label={`${title} model`}
           value={target.model}
-          placeholder="The provider's model ID"
+          placeholder={
+            providers[target.provider]?.type === ProviderType.Bedrock ? 'Bedrock ID or ARN' : "The provider's model ID"
+          }
           invalid={modelError !== undefined}
-          disabled={disabled}
+          disabled={disabled || hasPolicies}
           onChange={(event) => onChange({ ...target, model: event.currentTarget.value })}
           onBlur={() => onLeave?.(`${field}.model`)}
         />

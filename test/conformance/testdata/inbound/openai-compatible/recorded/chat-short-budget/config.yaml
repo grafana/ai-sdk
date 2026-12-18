@@ -1,0 +1,5 @@
+model: gpt-4.1-mini
+prompt: List all twelve months of the year in order, one spelled-out month per numbered line.
+providerOptions:
+  openai-compatible:
+    max_tokens: 8

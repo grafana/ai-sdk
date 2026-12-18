@@ -1,6 +1,10 @@
 package execution
 
-import "github.com/grafana/ai-sdk/fallback"
+import (
+	"cmp"
+
+	"github.com/grafana/ai-sdk/fallback"
+)
 
 // Routing summarizes one invocation's overview by model, using a subset of the
 // Vercel AI Gateway's documented providerMetadata.gateway.routing fields. It
@@ -55,14 +59,15 @@ func projectRouting(overview *Overview) *Routing {
 		if attempt.fallbackModel != "" {
 			modelID, canonical = attempt.fallbackModel, attempt.fallbackCanonical
 		}
+		providerSlug := cmp.Or(attempt.routingProvider, attempt.Provider)
 		if i == 0 {
-			routing.ResolvedProvider = attempt.Provider
+			routing.ResolvedProvider = providerSlug
 		}
 		if len(routing.ModelAttempts) == 0 || routing.ModelAttempts[len(routing.ModelAttempts)-1].ModelID != modelID {
 			routing.ModelAttempts = append(routing.ModelAttempts, ModelAttempt{ModelID: modelID, CanonicalSlug: canonical})
 		}
 		selected := attempt.Outcome == fallback.AttemptSelected
-		providerAttempt := ProviderAttempt{Provider: attempt.Provider, Success: selected}
+		providerAttempt := ProviderAttempt{Provider: providerSlug, Success: selected}
 		if attempt.Error != nil {
 			providerAttempt.StatusCode = attempt.Error.StatusCode
 		}
@@ -71,7 +76,7 @@ func projectRouting(overview *Overview) *Routing {
 		model.ProviderAttemptCount++
 		model.Success = model.Success || selected
 		if selected {
-			routing.FinalProvider = attempt.Provider
+			routing.FinalProvider = providerSlug
 		}
 	}
 	routing.ModelAttemptCount = len(routing.ModelAttempts)

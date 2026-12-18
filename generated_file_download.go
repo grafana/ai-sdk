@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/grafana/ai-sdk/internal/dataurl"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -82,7 +83,7 @@ func downloadGeneratedFileWithClient(ctx context.Context, rawURL string, client 
 		return nil, fmt.Errorf("invalid generated file URL: %w", err)
 	}
 	if parsed.Scheme == "data" {
-		bytes, err := decodeGeneratedFileDataURL(rawURL)
+		bytes, err := decodeGeneratedFileDataURL(rawURL, maxGeneratedFileBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -120,23 +121,24 @@ func readGeneratedFileResponse(resp *http.Response, limit int64) ([]byte, error)
 	return bytes, nil
 }
 
-func decodeGeneratedFileDataURL(rawURL string) ([]byte, error) {
-	meta, data, ok := strings.Cut(strings.TrimPrefix(rawURL, "data:"), ",")
+func decodeGeneratedFileDataURL(rawURL string, limit int64) ([]byte, error) {
+	parsed, ok := dataurl.Parse(rawURL)
 	if !ok {
 		return nil, fmt.Errorf("invalid generated file data URL")
 	}
-	maxEncodedSize := maxGeneratedFileBytes * 3
-	if strings.HasSuffix(strings.ToLower(meta), ";base64") {
-		maxEncodedSize = maxGeneratedFileBytes*4 + 4
+	maxEncodedSize := limit * 3
+	isBase64 := parsed.IsBase64()
+	if isBase64 {
+		maxEncodedSize = limit*4 + 4
 	}
-	if int64(len(data)) > maxEncodedSize {
-		return nil, fmt.Errorf("generated file exceeds maximum size of %d bytes", maxGeneratedFileBytes)
+	if int64(len(parsed.Payload)) > maxEncodedSize {
+		return nil, fmt.Errorf("generated file exceeds maximum size of %d bytes", limit)
 	}
-	decoded, err := url.PathUnescape(data)
+	decoded, err := url.PathUnescape(parsed.Payload)
 	if err != nil {
 		return nil, fmt.Errorf("decoding generated file data URL: %w", err)
 	}
-	if strings.HasSuffix(strings.ToLower(meta), ";base64") {
+	if isBase64 {
 		bytes, err := base64.StdEncoding.DecodeString(decoded)
 		if err != nil {
 			bytes, err = base64.RawStdEncoding.DecodeString(decoded)
@@ -144,13 +146,13 @@ func decodeGeneratedFileDataURL(rawURL string) ([]byte, error) {
 				return nil, fmt.Errorf("decoding generated file base64: %w", err)
 			}
 		}
-		if int64(len(bytes)) > maxGeneratedFileBytes {
-			return nil, fmt.Errorf("generated file exceeds maximum size of %d bytes", maxGeneratedFileBytes)
+		if int64(len(bytes)) > limit {
+			return nil, fmt.Errorf("generated file exceeds maximum size of %d bytes", limit)
 		}
 		return bytes, nil
 	}
-	if int64(len(decoded)) > maxGeneratedFileBytes {
-		return nil, fmt.Errorf("generated file exceeds maximum size of %d bytes", maxGeneratedFileBytes)
+	if int64(len(decoded)) > limit {
+		return nil, fmt.Errorf("generated file exceeds maximum size of %d bytes", limit)
 	}
 	return []byte(decoded), nil
 }
