@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -9,7 +10,7 @@ import { parseAllDocuments, parseDocument } from "yaml";
 const root = resolve(import.meta.dirname, "../../..");
 const document = parseDocument(readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8"));
 assert.deepEqual(document.errors, []);
-const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown; merge_group: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; strategy?: { "fail-fast"?: boolean; matrix: { shard: string[] } }; permissions?: Record<string, string>; concurrency?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; id?: string; shell?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
+const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown; merge_group: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; strategy?: { "fail-fast"?: boolean; matrix?: unknown }; outputs?: Record<string, string>; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; id?: string; shell?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
 const jobs = workflow.jobs;
 const source = ["ci", "race", "docs-lint", "module-resolution", "parity-baseline", "integration-test", "conformance-test"];
 const sourceGuard = "github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true'";
@@ -96,7 +97,7 @@ describe("candidate-source workflow gates", () => {
     const verify = (entries: string[]) => spawnSync("bash", ["-c", check.run! + ' "$@"', "check", ...entries], {
       cwd: root, env: { ...process.env, ...check.env }, encoding: "utf8",
     });
-    const valid = verify(strategy.matrix.shard);
+    const valid = verify((strategy.matrix as { shard: string[] }).shard);
     assert.equal(valid.status, 0, valid.stderr);
     const invalid = verify(["sdk", "gateway-other", "gateway-other", "contracts"]);
     assert.notEqual(invalid.status, 0, invalid.stderr);
@@ -131,56 +132,60 @@ describe("candidate-source workflow gates", () => {
     assert.ok(plugin.indexOf(command) < plugin.indexOf(keep));
   });
 
-  it("validates the plugin package on pull requests and keeps it only for eligible pushes", () => {
-    const job = jobs["plugin-build"];
-    assert.ok(job, "missing plugin build job");
-    assert.equal(job.if, "${{ !cancelled() }}", "plugin validation must run despite classification failure");
-    const jobSteps = steps("plugin-build");
-    assert.ok(jobSteps.some((step) => step.uses?.startsWith("actions/checkout@") && step.with?.["persist-credentials"] === false));
-    assert.ok(jobSteps.every((step) => step["continue-on-error"] !== true));
-    const clean = jobSteps.find((step) => step.name === "Verify clean plugin source at the artifact revision")!;
-    assert.equal(normalize(clean.if), "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (github.event_name == 'push') }}");
-    assert.match(clean.run!, /git rev-parse HEAD.*GITHUB_SHA/);
-    assert.match(clean.run!, /git status --porcelain --untracked-files=all/);
-    const order = ["bash ai-gateway/scripts/verify-generated-manifest.sh", "mise run test-ai-gateway-frontend", "mise run build-ai-gateway-plugin", "mise run validate-ai-gateway-plugin", "mise run test-ai-gateway-e2e", "mise run test-ai-gateway-command"];
-    const script = `${commands("plugin-build")}\n`;
-    let position = -1;
-    for (const command of order) {
-      const next = script.indexOf(command, position + 1);
-      assert.ok(next > position, `${command} must run in order`);
-      position = next;
+  it("builds once, validates the verified package, and keeps it only for eligible pushes", () => {
+    const job = "plugin-build";
+    assert.deepEqual(needs(job), ["changes", "gateway-build", "plugin-frontend"]);
+    assert.equal(jobs[job]!.if, "${{ !cancelled() }}");
+    assert.deepEqual(needs("gateway-build"), ["changes"]);
+    assert.deepEqual(needs("plugin-frontend"), ["changes"]);
+    for (const replay of ["gateway-conformance-shard", "conformance-test", "gateway-conformance-test"]) {
+      assert.ok(!dependencies("plugin-validation").has(replay), replay);
     }
-    assert.match(commands("plugin-build"), /git status --porcelain --untracked-files=all -- ai-gateway\)"/);
-    const e2e = jobSteps.find((step) => step.run === "mise run test-ai-gateway-e2e")!;
-    assert.equal(e2e.env?.GRAFANA_VERSION, undefined, "end-to-end tests use the Grafana image pinned in docker-compose.yaml");
-    assert.match(
-      readFileSync(resolve(root, "ai-gateway/docker-compose.yaml"), "utf8"),
-      /grafana_version: \$\{GRAFANA_VERSION:-nightly@sha256:[0-9a-f]{64}\}/,
-      "local development and end-to-end tests run a nightly pinned by digest",
-    );
-    assert.ok((e2e["timeout-minutes"] ?? 0) > 0, "end-to-end tests must time out");
-    assert.doesNotMatch(readFileSync(resolve(root, "ai-gateway/scripts/e2e.sh"), "utf8"), /--with-deps/, "end-to-end tests use the runner's system packages");
-    const build = jobSteps.find((step) => step.run === "mise run build-ai-gateway-plugin")!;
-    assert.equal(build.env, undefined, "the build derives its source revision from the checkout");
-    const caches = jobSteps.filter((step) => step.uses?.startsWith("actions/cache@"));
+    assert.match(commands("gateway-build"), /bash scripts\/build-gateway-ci-bundle\.sh/);
+    assert.doesNotMatch(commands(job), /^mise run build-ai-gateway-plugin$/m);
+    const producer = readFileSync(resolve(root, "scripts/build-gateway-ci-bundle.sh"), "utf8");
+    assert.match(producer, /git rev-parse HEAD.*GITHUB_SHA/);
+    assert.match(producer, /git status --porcelain --untracked-files=all/);
+    assert.equal((producer.match(/mise run build-ai-gateway-plugin/g) ?? []).length, 1);
+    assert.match(commands("plugin-frontend"), /bash ai-gateway\/scripts\/verify-generated-manifest\.sh/);
+    assert.match(commands("plugin-frontend"), /git status --porcelain --untracked-files=all -- ai-gateway\)"/);
+    assert.match(commands("plugin-frontend"), /mise run test-ai-gateway-frontend/);
+    for (const owner of [job, "gateway-build", "plugin-frontend"]) {
+      const checkout = steps(owner).find(step => step.uses?.startsWith("actions/checkout@"));
+      assert.ok(checkout?.with?.["persist-credentials"] === false && checkout.with.ref === undefined);
+    }
+    const jobSteps = steps(job);
+    assert.ok(jobSteps.every(step => step["continue-on-error"] !== true));
+    const order = [jobSteps.findIndex(step => step.uses === "./.github/actions/download-gateway-build"),
+      ...["mise run validate-ai-gateway-plugin", "mise run test-ai-gateway-e2e", "mise run test-ai-gateway-command"].map(command =>
+        jobSteps.findIndex(step => step.run === command))];
+    assert.ok(order.every((index, i) => index >= 0 && (i === 0 || index > order[i - 1])), String(order));
+    const packageGate = jobSteps.find(step => step.name === "Require the shared package and frontend checks")!;
+    for (const [build, frontend, passed] of [["success", "success", true], ["failure", "success", false], ["success", "failure", false]] as const) {
+      const attempt = spawnSync("bash", ["-c", packageGate.run!], { env: { ...process.env, BUILD_RESULT: build, FRONTEND_RESULT: frontend } });
+      assert.equal(attempt.status === 0, passed);
+    }
+    const e2e = jobSteps.find(step => step.run === "mise run test-ai-gateway-e2e")!;
+    assert.equal(e2e.env?.GRAFANA_VERSION, undefined, "use the Grafana image pinned in docker-compose.yaml");
+    assert.match(readFileSync(resolve(root, "ai-gateway/docker-compose.yaml"), "utf8"), /grafana_version: \$\{GRAFANA_VERSION:-nightly@sha256:[0-9a-f]{64}\}/);
+    assert.ok((e2e["timeout-minutes"] ?? 0) > 0);
+    assert.doesNotMatch(readFileSync(resolve(root, "ai-gateway/scripts/e2e.sh"), "utf8"), /--with-deps/);
+    const caches = jobSteps.filter(step => step.uses?.startsWith("actions/cache@"));
     assert.equal(caches.length, 2, "plugin validation caches pnpm and Playwright browsers directly");
-    const browsers = caches.find((step) => step.with?.path === "~/.cache/ms-playwright")!;
-    assert.ok(browsers, "plugin validation caches Playwright browsers");
+    const browsers = caches.find(step => step.with?.path === "~/.cache/ms-playwright")!;
     assert.equal(browsers.with?.key, "${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}");
-    assert.equal(browsers.with?.["restore-keys"], undefined, "browsers are restored only for the resolved Playwright version");
-    assert.ok(jobSteps.indexOf(browsers) < jobSteps.indexOf(e2e), "browsers are restored before the end-to-end tests");
-    const goCache = jobSteps.find((step) => step.uses === "./.github/actions/cache-go")!;
-    assert.equal(goCache?.with?.["build-flavor"], "plugin", "plugin validation isolates its two-architecture build seed");
+    assert.equal(browsers.with?.["restore-keys"], undefined);
+    assert.ok(jobSteps.indexOf(browsers) < jobSteps.indexOf(e2e));
     const keep = jobSteps.at(-1)!;
     assert.match(keep.uses!, /^actions\/upload-artifact@[0-9a-f]{40}$/);
     assert.equal(normalize(keep.if), pushGuard);
-    assert.equal(keep.with?.name, "gateway-candidate-${{ github.sha }}");
-    assert.equal(keep.with?.path, "${{ runner.temp }}/plugin-candidate.tar");
-    assert.equal(keep.with?.["retention-days"], 1);
+    assert.deepEqual(keep.with, {
+      name: "gateway-candidate-${{ github.sha }}", path: "${{ runner.temp }}/plugin-candidate.tar",
+      "if-no-files-found": "error", "retention-days": 1,
+    });
     const archive = jobSteps.at(-2)!;
     assert.equal(normalize(archive.if), pushGuard);
     assert.equal(archive.run, 'tar -C ai-gateway/dist -cf "$RUNNER_TEMP/plugin-candidate.tar" .');
-    assert.equal(keep.with?.["if-no-files-found"], "error");
   });
 
   it("runs full Gateway source tests independently and fails the existing plugin gate unless both workers succeed", () => {
@@ -191,7 +196,7 @@ describe("candidate-source workflow gates", () => {
     assert.notEqual(gate["continue-on-error"], true);
     assert.ok(steps("plugin-validation").every((step) => step["continue-on-error"] !== true));
     for (const worker of ["plugin-build", "gateway-test"]) {
-      assert.deepEqual(needs(worker), ["changes"]);
+      assert.deepEqual(needs(worker), worker === "plugin-build" ? ["changes", "gateway-build", "plugin-frontend"] : ["changes"]);
       assert.equal(jobs[worker]!.if, "${{ !cancelled() }}");
       assert.notEqual(jobs[worker]!["continue-on-error"], true);
       assert.ok(steps(worker).every((step) => step["continue-on-error"] !== true));
@@ -262,7 +267,8 @@ describe("candidate-source workflow gates", () => {
   });
 
   it("keeps the required source checks and workers without image automation", () => {
-    assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes", "direct-conformance-test", "gateway-conformance-test", "race-shard"].sort());
+    assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes", "direct-conformance-test", "gateway-conformance-test",
+      "race-shard", "gateway-build", "plugin-frontend", "gateway-vertex-test", "gateway-conformance-shard"].sort());
     assert.deepEqual(workflow.on.push, { branches: ["main"] });
     assert.ok(Object.hasOwn(workflow.on, "pull_request"));
     assert.deepEqual(Object.keys(workflow.on).sort(), ["merge_group", "pull_request", "push"]);
@@ -336,8 +342,8 @@ describe("candidate-source workflow gates", () => {
     assert.match(action, /date -u \+%G-W%V/);
     assert.doesNotMatch(action, /github\.(job|sha)|lookup-only/);
 
-    const expectedFlavors: Record<string, string> = { "race-shard": "race", "plugin-build": "plugin" };
-    for (const job of ["build-test", "lint", "race-shard", "module-resolution", "parity-baseline", "integration-test", "direct-conformance-test", "gateway-conformance-test", "gateway-test", "plugin-build"]) {
+    const expectedFlavors: Record<string, string> = { "race-shard": "race", "gateway-build": "plugin" };
+    for (const job of ["build-test", "lint", "race-shard", "module-resolution", "parity-baseline", "integration-test", "direct-conformance-test", "gateway-conformance-test", "gateway-test", "gateway-build"]) {
       assert.deepEqual(needs(job), ["changes"], job);
       const jobSteps = steps(job);
       const cacheIndex = jobSteps.findIndex((step) => step.uses === "./.github/actions/cache-go");
@@ -353,7 +359,7 @@ describe("candidate-source workflow gates", () => {
       ["build-test", "${{ steps.go-cache.outputs.build-path }}"],
       ["lint", "${{ runner.temp }}/golangci-lint"],
       ["race-shard", "${{ steps.go-cache.outputs.build-path }}"],
-      ["plugin-build", "${{ steps.go-cache.outputs.build-path }}"],
+      ["gateway-build", "${{ steps.go-cache.outputs.build-path }}"],
     ]);
     const lintRestore = steps("lint").find((step) => step.name === "Restore lint analysis seed")!;
     assert.match(lintRestore.uses!, /^actions\/cache\/restore@[0-9a-f]{40}$/);
@@ -369,7 +375,7 @@ describe("candidate-source workflow gates", () => {
       const checked = ({
         "build-test": "mise run test-short",
         "race-shard": "mise run test-openai-responses-codec",
-        "plugin-build": "mise run validate-ai-gateway-plugin",
+        "gateway-build": "bash scripts/build-gateway-ci-bundle.sh",
       })[job];
       assert.match(step.uses!, /^actions\/cache\/save@[0-9a-f]{40}$/);
       assert.equal(step.if, `\${{ ${main} && steps.go-cache.outputs.${kind}-hit != 'true' }}`);
@@ -404,9 +410,14 @@ describe("candidate-source workflow gates", () => {
       "module-resolution": "mise run test-ci-workflow",
       "parity-baseline": "mise run validate-parity-baseline",
       "gateway-conformance-test": "mise deps install --only test",
+      "gateway-build": "mise deps install --only test",
+      "plugin-frontend": "mise deps install --only test",
+      "gateway-vertex-test": "mise run test-conformance-gateway-vertex",
+      "gateway-conformance-shard": "mise deps install --only test",
+      "conformance-test": "mise deps install --only test",
     };
     const consumers = Object.keys(jobs).filter((job) => steps(job).some((step) => step.uses === actionPath));
-    assert.deepEqual(consumers, Object.keys(installs));
+    assert.deepEqual(consumers.sort(), Object.keys(installs).sort());
     for (const [job, install] of Object.entries(installs)) {
       const jobSteps = steps(job);
       const index = jobSteps.findIndex((step) => step.uses === actionPath);
@@ -422,183 +433,200 @@ describe("candidate-source workflow gates", () => {
     assert.match(mise.split("[deps.test]")[1]!.split(/\n\[/)[0]!, /run = "pnpm install --frozen-lockfile"/);
   });
 
-  it("assigns shared conformance to direct and the unique harness checks to Gateway", () => {
-    const direct = "direct-conformance-test";
-    const gateway = "gateway-conformance-test";
-    const sourcePath = "github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true'";
-    const gatewayHarness = /\bpnpm --filter @ai-sdk\/conformance-tools test:gateway(?:\s|$)/;
-    const checks = [
-      [direct, /\bmise run test-conformance(?:\s|$)/, `\${{ ${sourcePath} }}`],
-      [gateway, gatewayHarness, `\${{ ${sourcePath} }}`],
-      [gateway, /\bmise run test-conformance-gateway-vertex(?:\s|$)/, `\${{ ${sourcePath} }}`],
-      [gateway, /\bmise run test-conformance-gateway(?:\s|$)/, `\${{ (${sourcePath}) && (!cancelled()) }}`],
-    ] as const;
-    for (const [owner, command, guard] of checks) {
-      const owners = Object.keys(jobs).flatMap(job => Array.from(commands(job).matchAll(new RegExp(command, "g")), () => job));
-      assert.deepEqual(owners, [owner], String(command));
-      const step = steps(owner).find(step => command.test(step.run ?? ""))!;
-      assert.equal(step.if, guard);
-      assert.notEqual(step["continue-on-error"], true);
+  it("keeps direct and Gateway harness checks independent of the build", () => {
+    for (const job of ["direct-conformance-test", "gateway-conformance-test"]) {
+      assert.deepEqual(needs(job), ["changes"]);
+      assert.equal(jobs[job]!.if, "${{ !cancelled() }}");
+      assert.notEqual(jobs[job]!["continue-on-error"], true);
     }
-    const mise = readFileSync(resolve(root, "mise.toml"), "utf8");
-    const directTask = mise.split("[tasks.test-conformance]")[1]!.split(/\n\[/)[0]!;
-    assert.match(directTask, /^mise run typecheck-conformance$/m);
-    assert.match(directTask, /^cd test\/conformance && .*\bgo test -tags conformance -v \.\/\.\.\.$/m);
-    assert.doesNotMatch(commands(gateway), /\b(?:mise run (?:typecheck-conformance|test-conformance-gateway-harness)\b|pnpm --filter @ai-sdk\/conformance-tools typecheck\b|go test[^\n]*-tags conformance)/);
-    const gatewaySteps = steps(gateway);
-    const install = gatewaySteps.findIndex(step => step.id === "gateway-test-deps");
-    assert.ok(install >= 0 && install < gatewaySteps.findIndex(step => gatewayHarness.test(step.run ?? "")));
+    const direct = steps("direct-conformance-test");
+    const setup = direct.find(step => step.id === "direct-test-deps")!;
+    const run = direct.find(step => step.id === "conformance")!;
+    const summary = direct.find(step => step.name === "Conformance test summary")!;
+    assert.equal(setup.if, run.if);
+    assert.equal(run.env?.GOFLAGS, "-count=1");
+    assert.match(run.run!, /mise run test-conformance\b/);
+    assert.match(run.run!, /tee "\$RUNNER_TEMP\/conformance-output\.txt"/);
+    assert.match(run.run!, /echo "exit_code=\$\{PIPESTATUS\[0\]\}" >> "\$GITHUB_OUTPUT"/);
+    assert.match(summary.if!, /always\(\) && steps\.conformance\.outcome != 'skipped'/);
+    assert.match(summary.run!, /^exit "\$\{\{ steps\.conformance\.outputs\.exit_code \}\}"$/m);
+    assert.ok(direct.indexOf(setup) < direct.indexOf(run) && direct.indexOf(run) < direct.indexOf(summary));
+    const task = readFileSync(resolve(root, "mise.toml"), "utf8").split("[tasks.test-conformance]")[1]!.split(/\n\[/)[0]!;
+    assert.match(task, /^mise run typecheck-conformance$/m);
+    assert.match(task, /^cd test\/conformance && .*\bgo test -tags conformance -v \.\/\.\.\.$/m);
+    assert.match(commands("gateway-conformance-test"), /pnpm --filter @ai-sdk\/conformance-tools test:gateway/);
+    assert.doesNotMatch(commands("gateway-conformance-test"), /typecheck-conformance|test-conformance-gateway-harness|conformance -- --lane/);
+    assert.deepEqual(needs("gateway-vertex-test"), ["gateway-build"]);
+    assert.equal(jobs["gateway-vertex-test"]!.if, "${{ needs.gateway-build.outputs.command-ready == 'true' }}");
+    assert.match(commands("gateway-vertex-test"), /mise run test-conformance-gateway-vertex/);
   });
 
-  it("fails conformance unless both independent jobs succeed", () => {
-    const direct = "direct-conformance-test";
-    const gateway = "gateway-conformance-test";
-    assert.deepEqual(needs("conformance-test"), [direct, gateway]);
-    for (const worker of [direct, gateway]) {
-      assert.deepEqual(needs(worker), ["changes"]);
-      assert.equal(jobs[worker]!.if, "${{ !cancelled() }}");
-      assert.notEqual(jobs[worker]!["continue-on-error"], true);
-    }
-    const directRun = steps(direct).find(step => step.id === "conformance")!;
-    const summary = steps(direct).find(step => step.name === "Conformance test summary")!;
-    assert.match(directRun.run!, /echo "exit_code=\$\{PIPESTATUS\[0\]\}" >> "\$GITHUB_OUTPUT"/);
-    assert.match(summary.if!, /always\(\) && steps\.conformance\.outcome != 'skipped'/);
-    assert.notEqual(summary["continue-on-error"], true);
-    assert.match(summary.run!, /^exit "\$\{\{ steps\.conformance\.outputs\.exit_code \}\}"$/m);
-
+  it("fails the aggregate unless all expected results match the event path", () => {
     const aggregate = "conformance-test";
-    const gate = steps(aggregate)[0]!;
-    assert.equal(gate.if, undefined);
-    assert.notEqual(jobs[aggregate]!["continue-on-error"], true);
-    assert.notEqual(gate["continue-on-error"], true);
-    assert.deepEqual(gate.env, {
-      DIRECT_RESULT: "${{ needs.direct-conformance-test.result }}",
-      GATEWAY_RESULT: "${{ needs.gateway-conformance-test.result }}",
-    });
-    const results = ["success", "failure", "cancelled", "skipped", ""];
-    for (const directResult of results) {
-      for (const gatewayResult of results) {
-        const result = spawnSync("bash", ["-c", gate.run!], {
-          env: { ...process.env, DIRECT_RESULT: directResult, GATEWAY_RESULT: gatewayResult },
-        });
-        assert.ifError(result.error);
-        assert.equal(result.status, directResult === "success" && gatewayResult === "success" ? 0 : 1, `${directResult}/${gatewayResult}`);
+    assert.deepEqual(needs(aggregate), ["changes", "direct-conformance-test", "gateway-conformance-test", "gateway-build", "gateway-vertex-test", "gateway-conformance-shard"]);
+    const gate = steps(aggregate).at(-1)!;
+    assert.equal(gate.if, "${{ always() }}");
+    assert.equal(gate.env?.DOCS_ONLY, "${{ github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}");
+    assert.equal(gate.env?.MERGE_RESULT, "${{ steps.merge.outcome }}");
+    const workers = { DIRECT: "direct-conformance-test", HARNESS: "gateway-conformance-test", BUILD: "gateway-build",
+      VERTEX: "gateway-vertex-test", SHARD: "gateway-conformance-shard" };
+    for (const [key, worker] of Object.entries(workers)) assert.equal(gate.env?.[key + "_RESULT"], "${{ needs." + worker + ".result }}");
+    const check = (env: Record<string, string>) => spawnSync("bash", ["-c", gate.run!], { env: { ...process.env, ...env } }).status;
+    for (const docs of ["false", "true"]) {
+      const fields = ["DIRECT", "HARNESS", "BUILD", "VERTEX", "SHARD", "MERGE"].map(key => key + "_RESULT");
+      const required = Object.fromEntries(fields.map((key, i) => [key, docs === "true" && i >= 2 ? "skipped" : "success"]));
+      assert.equal(check({ ...required, DOCS_ONLY: docs }), 0);
+      for (const key of fields) {
+        for (const result of ["success", "failure", "cancelled", "skipped", ""]) {
+          if (result !== required[key]) assert.notEqual(check({ ...required, DOCS_ONLY: docs, [key]: result }), 0, key);
+        }
       }
     }
   });
 
-  it("requires both offline freshness checks and one unfiltered replay", () => {
+  it("uses the planned matrix and requires the current-attempt replay artifacts", () => {
+    const build = "gateway-build";
+    const shard = "gateway-conformance-shard";
+    const aggregate = "conformance-test";
+    assert.deepEqual(needs(shard), [build]);
+    assert.equal(jobs[shard]!.if, "${{ needs.gateway-build.outputs.replay-ready == 'true' && needs.gateway-build.outputs.shard-count != '' }}");
+    assert.equal(jobs[shard]!.strategy?.["fail-fast"], false);
+    assert.equal(jobs[shard]!.strategy?.matrix, "${{ fromJSON(needs.gateway-build.outputs.matrix) }}");
+    assert.notEqual(jobs[shard]!["continue-on-error"], true);
+    assert.equal(jobs[build]!.outputs?.matrix, "${{ steps.plan.outputs.matrix }}");
+    for (const job of [shard, "gateway-vertex-test", "plugin-build"]) {
+      const restore = steps(job).find(step => step.uses === "./.github/actions/download-gateway-build")!;
+      assert.deepEqual(restore.with, {
+        "artifact-name": "${{ needs.gateway-build.outputs.artifact-name }}", sha256: "${{ needs.gateway-build.outputs.sha256 }}",
+      });
+    }
+    const replay = steps(shard).find(step => step.name === "Replay assigned rows")!;
+    assert.equal(replay.env?.SHARD, "${{ matrix.shard }}");
+    assert.match(replay.run!, /mise run gateway-conformance -- --shard "\$SHARD"/);
+    assert.doesNotMatch(replay.run!, /--(?:row|scenario|backend|client|lane)\b|secrets\.|record-conformance/);
+    const pin = readFileSync(resolve(root, "ai-gateway/docker-compose.yaml"), "utf8").match(/grafana_version: \$\{GRAFANA_VERSION:-(nightly@sha256:[0-9a-f]{64})\}/)?.[1];
+    assert.ok(pin);
+    assert.equal(replay.env?.GRAFANA_VERSION, pin);
+    const upload = steps(shard).find(step => step.name === "Upload Gateway conformance shard evidence")!;
+    assert.equal(upload.if, "${{ always() }}");
+    assert.equal(upload.with?.name, "gateway-conformance-shard-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.index }}");
+    const download = steps(aggregate).find(step => step.name === "Download current-attempt shard evidence")!;
+    assert.equal(download.with?.pattern, "gateway-conformance-shard-${{ github.sha }}-${{ github.run_attempt }}-*");
+    assert.equal(download.with?.["merge-multiple"], undefined);
+    const merge = steps(aggregate).find(step => step.id === "merge")!;
+    assert.equal(merge.env?.SHARD_COUNT, "${{ needs.gateway-build.outputs.shard-count }}");
+    assert.match(merge.run!, /gateway-conformance-shards\.mts merge/);
+    const merged = steps(aggregate).find(step => step.name === "Upload merged conformance evidence")!;
+    for (const evidence of [upload, merged]) {
+      assert.equal(evidence.with?.["retention-days"], 14);
+      assert.equal(evidence.with?.["if-no-files-found"], "error");
+    }
+  });
+
+  it("keeps the candidate package when conformance helper compilation fails", () => {
+    const script = readFileSync(resolve(root, "scripts/build-gateway-ci-bundle.sh"), "utf8");
+    const stubs = `git() { if [[ "$1" == rev-parse ]]; then echo "$GITHUB_SHA"; fi; }
+      pnpm() {
+        mkdir -p "$RUNNER_TEMP/gateway-ci-payload/binaries"
+        printf '%s\\n' "$RECEIPT" > "$RUNNER_TEMP/gateway-ci-payload/binaries/build.json"
+        return "$HELPER_EXIT"
+      }
+      mise() {
+        [[ "$*" == 'run build-ai-gateway-plugin' ]] || return 99
+        (( PACKAGE_EXIT == 0 )) || return "$PACKAGE_EXIT"
+        mkdir -p ai-gateway/dist
+        echo "$GITHUB_SHA" > ai-gateway/dist/SOURCE_REVISION
+      }
+    `;
+    for (const [helperExit, packageExit, replayReady, commandReady] of [
+      [0, 0, true, true], [0, 0, false, true], [9, 0, false, false], [0, 8, true, true],
+    ] as const) {
+      const directory = mkdtempSync(join(tmpdir(), "gateway-ci-build-test-"));
+      try {
+        const revision = "b".repeat(40);
+        const archive = join(directory, "gateway-ci-build.tar");
+        const output = join(directory, "outputs");
+        const result = spawnSync("bash", ["-c", stubs + script], { cwd: directory, encoding: "utf8", env: {
+          ...process.env, RUNNER_TEMP: directory, GITHUB_OUTPUT: output, GITHUB_SHA: revision, GITHUB_RUN_ATTEMPT: "1",
+          HELPER_EXIT: String(helperExit), PACKAGE_EXIT: String(packageExit), RECEIPT: JSON.stringify({ replayReady, commandReady }),
+        } });
+        assert.equal(result.status, packageExit, result.stderr);
+        assert.equal(existsSync(archive), packageExit === 0);
+        assert.equal(existsSync(output), packageExit === 0);
+        if (packageExit !== 0) continue;
+        const values = readFileSync(output, "utf8");
+        const digest = createHash("sha256").update(readFileSync(archive)).digest("hex");
+        assert.equal(values, `artifact-name=gateway-ci-build-${revision}-1\nsha256=${digest}\nreplay-ready=${replayReady}\ncommand-ready=${commandReady}\n`);
+        const entries = spawnSync("tar", ["-tf", archive], { encoding: "utf8" });
+        assert.equal(entries.status, 0);
+        assert.match(entries.stdout, /\.\/plugin\/SOURCE_REVISION/);
+        assert.doesNotMatch(entries.stdout, /\.pem/);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("rejects stale or corrupt build transfers before extraction", () => {
+    const action = parseDocument(readFileSync(resolve(root, ".github/actions/download-gateway-build/action.yml"), "utf8")).toJS() as {
+      runs: { steps: Array<{ run?: string; uses?: string; with?: Record<string, string> }> };
+    };
+    const [identity, download, unpack] = action.runs.steps;
+    assert.match(download.uses!, /^actions\/download-artifact@[0-9a-f]{40}$/);
+    assert.equal(download.with?.name, "${{ inputs.artifact-name }}");
+    const dir = mkdtempSync(join(tmpdir(), "gateway-ci-transfer-"));
+    try {
+      const archiveDir = join(dir, "gateway-ci-download");
+      const archive = join(archiveDir, "gateway-ci-build.tar");
+      mkdirSync(archiveDir);
+      const source = join(dir, "source");
+      mkdirSync(source);
+      writeFileSync(join(source, "witness"), "candidate content");
+      assert.equal(spawnSync("tar", ["-C", source, "-cf", archive, "."]).status, 0);
+      const revision = "a".repeat(40);
+      const artifact = "gateway-ci-build-" + revision + "-2";
+      const sha = createHash("sha256").update(readFileSync(archive)).digest("hex");
+      const githubEnv = join(dir, "environment");
+      const env = { ...process.env, RUNNER_TEMP: dir, GITHUB_ENV: githubEnv, GITHUB_SHA: revision, GITHUB_RUN_ATTEMPT: "2" };
+      const run = (script: string, vars: Record<string, string>) =>
+        spawnSync("bash", ["-eo", "pipefail", "-c", script], { env: { ...env, ...vars }, encoding: "utf8" });
+      assert.notEqual(run(identity.run!, { ARTIFACT_NAME: artifact.slice(0, -1) + "1" }).status, 0);
+      assert.equal(run(identity.run!, { ARTIFACT_NAME: artifact }).status, 0);
+      assert.notEqual(run(unpack.run!, { EXPECTED_SHA256: "0".repeat(64) }).status, 0);
+      assert.equal(existsSync(join(dir, "gateway-ci")), false);
+      assert.equal(existsSync(githubEnv), false);
+      const verified = run(unpack.run!, { EXPECTED_SHA256: sha });
+      assert.equal(verified.status, 0, verified.stderr);
+      assert.equal(readFileSync(join(dir, "gateway-ci/witness"), "utf8"), "candidate content");
+      assert.equal(readFileSync(githubEnv, "utf8"), "AI_GATEWAY_CI_BUILD_DIR=" + dir + "/gateway-ci\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps both offline freshness checks required without repeating them on each shard", () => {
     const job = "gateway-conformance-test";
-    const recorded = steps(job).find(step => step.id === "recorded-inbound");
-    assert.ok(recorded);
-    const setup = steps(job).find(step => step.id === "gateway-test-deps");
-    assert.ok(setup);
+    const recorded = steps(job).find(step => step.id === "recorded-inbound")!;
+    const setup = steps(job).find(step => step.id === "gateway-test-deps")!;
     assert.equal(setup.run, "mise deps install --only test");
     assert.notEqual(setup["continue-on-error"], true);
-    assert.ok(steps(job).indexOf(setup) < steps(job).indexOf(recorded));
     assert.equal(recorded.if, "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.gateway-test-deps.outcome == 'success' }}");
     assert.equal(recorded.shell, "bash");
     assert.equal(recorded["continue-on-error"], undefined);
-    assert.equal(steps(job).find(step => step.uses?.startsWith("actions/checkout@"))?.with?.ref, undefined);
-    assert.deepEqual(jobs[job]!.permissions, { contents: "read" });
-
-    const allCommands = Object.keys(jobs).map(commands).join("\n");
-    assert.equal(Array.from(allCommands.matchAll(/--lane inbound/g)).length, 1);
-    assert.equal(Array.from(allCommands.matchAll(/CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk\/conformance-tools generate/g)).length, 1);
-    assert.match(recorded.run!, /^unset SCENARIO ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY OPENAI_COMPATIBLE_API_KEY\n/);
-    assert.match(recorded.run!, /for profile in openai-chat anthropic-messages; do\n  CONFORMANCE_PROFILE="\$profile" CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk\/conformance-tools generate\ndone\n/);
-    assert.doesNotMatch(recorded.run!, /install|mise run generate-conformance/);
-    assert.match(recorded.run!, /mise run gateway-conformance -- --lane inbound --output "\$evidence"\n/);
-    assert.doesNotMatch(recorded.run!, /--(?:row|scenario|backend|client|inbound-api)\b|secrets\.|record-conformance/);
-
-    const upload = steps(job).find(step => step.with?.name === "gateway-inbound-platform-host");
-    assert.equal(upload?.with?.path, "${{ steps.recorded-inbound.outputs.evidence }}/");
-    assert.match(upload?.if ?? "", /!cancelled\(\) && steps\.recorded-inbound\.outputs\.evidence != ''/);
-  });
-
-  it("requires the separate Responses replay and evidence publication on ordinary candidates", () => {
-    const job = steps("direct-conformance-test");
-    const replay = job.find(step => step.id === "recorded-responses");
-    const deps = job.find(step => step.id === "direct-test-deps");
-    const direct = job.find(step => step.id === "conformance");
-    const summary = job.find(step => step.name === "Conformance test summary");
-    assert.ok(replay && deps && direct && summary);
-    assert.equal(deps.run, "mise deps install --only test");
-    assert.equal(deps.if, direct.if);
-    assert.match(direct.run!, /tee "\$RUNNER_TEMP\/conformance-output\.txt"/);
-    assert.match(summary.run!, /log="\$RUNNER_TEMP\/conformance-output\.txt"/);
-    assert.equal(replay.if, "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}");
-    assert.ok(job.indexOf(deps) < job.indexOf(direct) && job.indexOf(direct) < job.indexOf(summary) && job.indexOf(summary) < job.indexOf(replay));
-    assert.equal(replay["continue-on-error"], undefined);
-    assert.ok((replay["timeout-minutes"] ?? 0) > 0);
-    assert.equal(replay.run, 'evidence="$RUNNER_TEMP/recorded-responses-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"\nmkdir "$evidence"\nexec node --import tsx gateway-responses-ci.mts "$evidence/evidence.json"\n');
-    const upload = job[job.indexOf(replay) + 1];
-    assert.ok(upload?.uses?.startsWith("actions/upload-artifact@"));
-    assert.equal(upload.if, replay.if);
-    assert.equal(upload["continue-on-error"], undefined);
-    assert.deepEqual(upload.with, {
-      name: "gateway-recorded-responses-${{ github.sha }}-${{ github.run_attempt }}",
-      path: "${{ runner.temp }}/recorded-responses-${{ github.run_id }}-${{ github.run_attempt }}/evidence.json",
-      "if-no-files-found": "error",
-      "retention-days": 14,
-    });
-    assert.equal(Object.values(jobs).flatMap(job => job.steps ?? []).filter(step => step.run?.includes("gateway-responses-ci.mts")).length, 1);
-  });
-
-  it("propagates check and replay failures and rejects missing or multiple reports", () => {
-    const script = steps("gateway-conformance-test").find(step => step.id === "recorded-inbound")!.run!;
-    const stubs = `pnpm() {
-  [[ "$*" == '--filter @ai-sdk/conformance-tools generate' ]] || return 99
-  [[ "$CONFORMANCE_CHECK:${"$"}{SCENARIO+x}:${"$"}{ANTHROPIC_API_KEY+x}:${"$"}{ANTHROPIC_AUTH_TOKEN+x}:${"$"}{OPENAI_API_KEY+x}:${"$"}{OPENAI_COMPATIBLE_API_KEY+x}" == 1::::: ]] || return 99
-  printf '%s\\n' "$CONFORMANCE_PROFILE" >> "$RUNNER_TEMP/trace"
-  case "$CONFORMANCE_PROFILE" in
-    openai-chat) return "$CHAT_EXIT";;
-    anthropic-messages) return "$MESSAGES_EXIT";;
-    *) return 99;;
-  esac
-}
-mise() {
-  [[ "$*" == "run gateway-conformance -- --lane inbound --output $7" ]] || return 99
-  echo replay >> "$RUNNER_TEMP/trace"
-  if [[ "$REPLAY_EXIT" != 0 ]]; then return "$REPLAY_EXIT"; fi
-  mkdir "$7/conformance-test"
-  case "$REPORT" in
-    empty) : > "$7/conformance-test/report.json";;
-    full|multiple) echo '{}' > "$7/conformance-test/report.json";;
-  esac
-  if [[ "$REPORT" == multiple ]]; then
-    mkdir "$7/conformance-extra"
-    echo '{}' > "$7/conformance-extra/report.json"
-  fi
-}
-`;
-    for (const [chat, messages, replay, report, exit] of [
-      [7, 0, 0, "full", 7], [0, 9, 0, "full", 9], [0, 0, 8, "full", 8],
-      [0, 0, 0, "missing", 1], [0, 0, 0, "empty", 1], [0, 0, 0, "multiple", 1], [0, 0, 0, "full", 0],
-    ] as const) {
-      const dir = mkdtempSync(join(tmpdir(), "recorded-inbound-ci-"));
-      try {
-        const output = join(dir, "step-output");
-        const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", stubs + script], {
-          env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, SCENARIO: "should-not-filter",
-            ANTHROPIC_API_KEY: "dummy-must-be-unset", ANTHROPIC_AUTH_TOKEN: "dummy-must-be-unset", OPENAI_API_KEY: "dummy-must-be-unset",
-            OPENAI_COMPATIBLE_API_KEY: "dummy-must-be-unset", CHAT_EXIT: String(chat), MESSAGES_EXIT: String(messages), REPLAY_EXIT: String(replay), REPORT: report },
-          encoding: "utf8",
-        });
-        assert.ifError(result.error);
-        assert.equal(result.status, exit, result.stderr);
-        const trace = ["openai-chat", ...(chat === 0 ? ["anthropic-messages"] : []), ...(chat === 0 && messages === 0 ? ["replay"] : [])];
-        assert.deepEqual(readFileSync(join(dir, "trace"), "utf8").trim().split("\n"), trace);
-        if (chat !== 0 || messages !== 0) assert.equal(existsSync(output), false);
-        else {
-          const evidence = readFileSync(output, "utf8").trim().slice("evidence=".length);
-          assert.equal(relative(dir, evidence).startsWith("recorded-inbound-"), true);
-          assert.equal(existsSync(evidence), true);
-        }
-        assert.equal(result.stderr.includes("did not produce exactly one nonempty report"), exit === 1);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+    assert.ok(steps(job).indexOf(setup) < steps(job).indexOf(recorded));
+    assert.equal(Object.keys(jobs).filter(owner => commands(owner).includes("CONFORMANCE_CHECK=1 pnpm")).join(), job);
+    const stubs = "pnpm() {\n" +
+      '  [[ "$*" == "--filter @ai-sdk/conformance-tools generate" ]] || return 99\n' +
+      '  [[ "$CONFORMANCE_CHECK:${SCENARIO+x}:${ANTHROPIC_API_KEY+x}:${ANTHROPIC_AUTH_TOKEN+x}:${OPENAI_API_KEY+x}:${OPENAI_COMPATIBLE_API_KEY+x}" == 1::::: ]] || return 99\n' +
+      '  echo "$CONFORMANCE_PROFILE"\n' +
+      '  case "$CONFORMANCE_PROFILE" in openai-chat) return "$CHAT_EXIT";; anthropic-messages) return "$MESSAGES_EXIT";; *) return 99;; esac\n}\n';
+    for (const [chat, messages, expected] of [[7, 0, 7], [0, 9, 9], [0, 0, 0]]) {
+      const run = spawnSync("bash", ["-eo", "pipefail", "-c", stubs + recorded.run!], { env: {
+        ...process.env, CHAT_EXIT: String(chat), MESSAGES_EXIT: String(messages), SCENARIO: "must-unset",
+        ANTHROPIC_API_KEY: "dummy", ANTHROPIC_AUTH_TOKEN: "dummy", OPENAI_API_KEY: "dummy", OPENAI_COMPATIBLE_API_KEY: "dummy",
+      }, encoding: "utf8" });
+      assert.equal(run.status, expected, run.stderr);
+      assert.equal(run.stdout.trim(), chat ? "openai-chat" : "openai-chat\nanthropic-messages");
     }
   });
 
@@ -693,12 +721,13 @@ describe("Go module release activation", () => {
 
 describe("documentation-only CI selection", () => {
   const guard = sourceGuard;
-  const workers = ["build-test", "lint", "module-resolution", "parity-baseline", "integration-test", "plugin-build", "gateway-test", "direct-conformance-test", "gateway-conformance-test"];
+  const workers = ["build-test", "lint", "module-resolution", "parity-baseline", "integration-test", "plugin-build", "plugin-frontend", "gateway-test", "direct-conformance-test", "gateway-conformance-test"];
 
   it("only bypasses heavy steps for an explicitly successful docs-only PR classification", () => {
+    assert.equal(jobs["gateway-build"]!.if, "${{ !cancelled() && (" + guard + ") }}");
     for (const worker of workers) {
       const job = jobs[worker]!;
-      assert.deepEqual(needs(worker), ["changes"]);
+      assert.deepEqual(needs(worker), worker === "plugin-build" ? ["changes", "gateway-build", "plugin-frontend"] : ["changes"]);
       assert.equal(job.if, "${{ !cancelled() }}");
       assert.notEqual(job["continue-on-error"], true);
       assert.equal(steps(worker)[0]?.name, "Report documentation-only selection");
