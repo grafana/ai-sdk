@@ -64,6 +64,20 @@ knownGaps:
       zero. Synthetic HTTP generation and streaming tests cover this policy;
       existing imported compaction fixtures contain no cache activity, so live
       cached-compaction conformance is not claimed.
+  - id: claude-adaptive-only-model-acceptance
+    surface: provider-anthropic
+    status: gap
+    description: Opus 5.5, Fable 5.1 and Fable 5.2 request handling on direct
+      Anthropic and Bedrock Converse is verified offline. Anthropic Messages
+      computer toolset coverage uses synthetic HTTP tests and schema-parsed UI
+      streams with the pinned TypeScript SDK, not live toolset acceptance.
+  - id: anthropic-computer-toolset-message-start
+    surface: provider-anthropic
+    status: intentional-deviation
+    description: Anthropic Messages validates and maps computer toolset members
+      in prepopulated message_start content just as it does in ordinary stream
+      blocks. The pinned adapter instead emits these calls with the raw member
+      name. Go keeps the same member guard regardless of SSE event placement.
   - id: anthropic-explicit-configuration
     surface: provider-anthropic
     status: intentional-deviation

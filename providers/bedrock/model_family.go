@@ -165,14 +165,13 @@ func supportsNativeStructuredOutput(modelID string) bool {
 	return supportsStrictTools(modelID) && !unreliableNativeStructuredOutputPattern.MatchString(modelID)
 }
 
-// rejectsForcedToolUse reports Anthropic models that reject tool_choice
-// "any" and named-tool choices with a 400. Mirrors @ai-sdk/anthropic 4.0.67
-// getModelCapabilities, which upstream @ai-sdk/amazon-bedrock 5.0.99 reuses.
+// rejectsForcedToolUse reports Anthropic models that reject required and named tool choices.
 func rejectsForcedToolUse(modelID string) bool {
-	return strings.Contains(modelID, "claude-sonnet-5-5")
+	return strings.Contains(modelID, "claude-sonnet-5-5") || adaptiveOnlyClaudeModelPattern.MatchString(modelID)
 }
 
-var claude5ReasoningModelPattern = regexp.MustCompile(`(?:^|[./])(claude-(?:fable-5(?:-[12])?|opus-5(?:-5)?))(?:-\d{8})?(?:-v\d+)?(?::\d+)?$`)
+var adaptiveOnlyClaudeModelPattern = regexp.MustCompile(`(?:^|[./])claude-(?:fable-5-[12]|opus-5-5)(?:-\d{8})?(?:-v\d+)?(?::\d+)?$`)
+var claude5ReasoningModelPattern = regexp.MustCompile(`(?:^|[./])(claude-(?:fable-5|opus-5))(?:-\d{8})?(?:-v\d+)?(?::\d+)?$`)
 
 type anthropicReasoningCapabilities struct {
 	maxOutputTokens                        int
@@ -180,10 +179,14 @@ type anthropicReasoningCapabilities struct {
 	disabledThinkingFallback               string
 	supportsXHighEffort                    bool
 	rejectsThinkingDisabledAboveHighEffort bool
-	preserveLegacyReasoning                bool
 }
 
 func getAnthropicReasoningCapabilities(modelID string) anthropicReasoningCapabilities {
+	if adaptiveOnlyClaudeModelPattern.MatchString(modelID) {
+		return anthropicReasoningCapabilities{
+			maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsXHighEffort: true, disabledThinkingFallback: "adaptive",
+		}
+	}
 	if model := claude5ReasoningModelPattern.FindStringSubmatch(modelID); model != nil {
 		switch model[1] {
 		case "claude-fable-5":
@@ -194,8 +197,6 @@ func getAnthropicReasoningCapabilities(modelID string) anthropicReasoningCapabil
 			return anthropicReasoningCapabilities{
 				maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsXHighEffort: true, rejectsThinkingDisabledAboveHighEffort: true,
 			}
-		default:
-			return anthropicReasoningCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, preserveLegacyReasoning: true}
 		}
 	}
 	switch {

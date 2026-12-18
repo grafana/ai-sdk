@@ -222,11 +222,11 @@ func TestOpus55BudgetThinkingKeepsAutomaticToolChoice(t *testing.T) {
 						ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Thinking: budget}),
 					}, isStream, caps)
 					require.NoError(t, err)
-					require.NotNil(t, p.Thinking.OfEnabled)
-					assert.Equal(t, int64(1024), p.Thinking.OfEnabled.BudgetTokens)
+					require.NotNil(t, p.Thinking.OfAdaptive)
+					assert.Nil(t, p.Thinking.OfEnabled)
 					require.NotNil(t, p.ToolChoice.OfAuto)
 					assert.Nil(t, p.ToolChoice.OfAny)
-					assert.NotContains(t, warningFeatures(warnings), "providerOptions.anthropic.thinking")
+					assert.Contains(t, warningFeatures(warnings), "providerOptions.anthropic.thinking")
 					assert.Contains(t, warningFeatures(warnings), "toolChoice")
 				})
 			}
