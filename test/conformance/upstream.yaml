@@ -322,10 +322,12 @@ knownGaps:
     surface: core-streamtext
     status: documented-deviation
     description: GenerateText and Agent.Generate collect StreamText, while
-      upstream generateText calls doGenerate. Provider DoGenerate tests therefore
-      do not prove the high-level generation paths. Go also applies the system-role
-      validation to explicit PrepareStep message overrides in GenerateText;
-      upstream standardizes only the initial prompt in unary generation.
+      upstream generateText calls doGenerate. The provider stream result exposes
+      response headers, not a unary response body, so neither Go entry point
+      supports retaining a response body. Provider DoGenerate tests do not prove
+      the high-level generation paths. Go also applies the system-role validation
+      to explicit PrepareStep message overrides in GenerateText; upstream
+      standardizes only the initial prompt in unary generation.
   - id: generated-file-dns-pinning
     surface: core-streamtext
     status: intentional-deviation

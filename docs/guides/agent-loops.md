@@ -44,6 +44,28 @@ valid index into the recorded steps. Vercel's tool execution callbacks do not
 carry a step number. These changes do not affect the UI stream or provider
 requests.
 
+## Inspect a step's model request
+
+Step results and full-stream step starts omit request bodies and messages by
+default. If you previously read `step.Request.Body`, add
+[`WithInclude`](https://pkg.go.dev/github.com/grafana/ai-sdk#WithInclude) with
+`Include{RequestBody: true}` to the call. Opt into `RequestMessages` instead
+when you need the effective model messages after `PrepareStep`, including
+any system instructions in those messages. Use the same option in reusable
+Agent settings or per call via `WithAgentOptions`.
+
+Both core request fields now use `aisdk.RequestMetadata` rather than provider
+metadata. Check `StreamStartStep.Request` for nil before reading it: a step
+start without retained request data has no request metadata. Treat retained
+request data as read-only; the event and step result share it.
+
+Only enable retention for diagnostics that need it: the request can contain
+sensitive content and large inline files. Provider middleware capture is
+unchanged. The SDK does not automatically include request data in UI chunks;
+if you use `WithUIMessageStreamMessageMetadata`, avoid forwarding request data
+from step-start events. `GenerateText` and `Agent.Generate` still use the
+streaming provider call, so no unary response body is available to retain.
+
 ## Create a reusable agent
 
 ```go
