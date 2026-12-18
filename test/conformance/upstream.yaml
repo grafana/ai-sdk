@@ -276,6 +276,13 @@ knownGaps:
       preempts ambient authentication and supports per-attempt API-key rotation.
       Hosting-specific capability restrictions, approved deployments and
       residency policy belong to consumers. No live Foundry recording is claimed.
+  - id: grafana-static-token-sources
+    surface: provider-grafana
+    status: intentional-deviation
+    description: Grafana's token-exchange client resolves an access token per
+      call and may reuse a valid exchanged token. Direct access-token and
+      service-account constructors take fixed strings; unlike Vercel Gateway
+      apiKey, those Grafana flows do not accept a credential callback.
   - id: gateway-execution-overview-metadata
     surface: conformance-gateway
     status: documented-deviation
@@ -380,6 +387,13 @@ knownGaps:
       targets /chat/completions only, so completion prompt conversion, its
       validation errors and completion response parsing are outside the current
       supported provider surface.
+  - id: openai-compatible-multipart-tool-content-live-acceptance
+    surface: provider-openai-compatible
+    status: gap
+    description: Pinned upstream unary and streaming request snapshots verify
+      opt-in multipart tool message conversion. They use an offline transport
+      and do not establish live acceptance of native content arrays, media
+      formats or provider file IDs on tool messages.
   - id: openai-compatible-user-file-reference-evidence
     surface: provider-openai-compatible
     status: gap
@@ -387,8 +401,7 @@ knownGaps:
       namespace and emit file.file_id, including empty identifiers. Synthetic
       unary and streaming request tests cover exact namespaces, pre-I/O errors,
       media independence, ordering, metadata and input immutability. No recorded
-      or imported fixture establishes live server acceptance of file IDs;
-      multipart tool-result support remains separate.
+      or imported fixture establishes live server acceptance of user file IDs.
   - id: openai-legacy-stream-error-envelope
     surface: provider-openai
     status: intentional-deviation

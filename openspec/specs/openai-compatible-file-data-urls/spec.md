@@ -8,7 +8,7 @@ Define how the OpenAI-compatible Chat adapter forwards or inlines data URLs in n
 
 ### Requirement: Compatible Chat routes data URLs by encoding and wire representation
 
-The adapter SHALL split data URLs at the first comma, require a media type and non-blank payload, and route on the first media token. It SHALL forward image URLs verbatim after existing subtype checks. For inline text, supported audio and PDF, a bare terminal `;base64` (case-insensitive) denotes base64; other payloads SHALL be unescaped as literal bytes or rejected for malformed escapes. Marked payloads SHALL retain legacy raw base64 handling if unescaping fails.
+For user file parts, the adapter SHALL split data URLs at the first comma, require a media type and non-blank payload, and route on the first media token. It SHALL forward image URLs verbatim after existing subtype checks. For inline text, supported audio and PDF, a bare terminal `;base64` (case-insensitive) denotes base64; other payloads SHALL be unescaped as literal bytes or rejected for malformed escapes. Marked payloads SHALL retain legacy raw base64 handling if unescaping fails.
 
 #### Scenario: Percent text does not become base64
 

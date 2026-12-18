@@ -24,6 +24,15 @@ Pass the model to [Generate text from Go](../getting-started/backend-only.md) or
 appear on the first model call. Create the model once and reuse its underlying
 HTTP resources across requests.
 
+For application-managed bearer authentication, construct the direct model
+with [`NewWithAuthTokenFunc`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/anthropic#NewWithAuthTokenFunc).
+The callback receives the request context on each attempt, including retries.
+An error or empty token stops the attempt before sending the request. This
+constructor supplies `Authorization` and omits `X-Api-Key` on the request it
+builds. It does not use environment or SDK federation credentials or enable
+an OAuth beta automatically. Raw SDK middleware and custom HTTP clients are
+caller-owned; either can still modify the request before sending it.
+
 ## Configure call headers
 
 Use `aisdk.WithHeaders` for request-scoped headers. Ordinary call headers override
