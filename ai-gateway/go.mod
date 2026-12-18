@@ -14,6 +14,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-openapi/runtime v0.33.6
+	github.com/go-sql-driver/mysql v1.9.3
 	github.com/grafana/agento11y/go v0.21.0
 	github.com/grafana/ai-sdk v0.1.0-alpha.5
 	github.com/grafana/ai-sdk/middleware/agentobservability v0.1.0-alpha.2
@@ -63,6 +64,7 @@ require (
 	cloud.google.com/go/auth v0.24.6 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.3.1 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
+	filippo.io/edwards25519 v1.1.0 // indirect
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/apache/arrow-go/v18 v18.9.0 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.13 // indirect

@@ -610,7 +610,8 @@ body.
 The internal [customer telemetry package](../../ai-gateway/pkg/internal/customertelemetry/doc.go)
 defines validation, policy, service-authenticated settings discovery and ordered
 delivery for a customer's stack. Cloud Gateway startup can initialize the
-customer OTLP delivery controller. The shared logical model observer acquires its
+customer OTLP delivery controller. Self-hosted deployments can explicitly
+opt in to authorized stack catalog metrics only. The shared model observer acquires its
 signal leases for unary and streamed inference using customer accounts.
 Operator telemetry follows the paths described above.
 
@@ -829,22 +830,26 @@ flowchart LR
   resolvers[Independent destination and policy resolvers] --> cache
   signer[Service token signer] -->|Namespace and app audience| settings[AgentO11y settings resolver]
   api[App Platform settings singleton] -->|Enabled state and connection fields| settings
-  token[Host-supplied write credential] --> startup[Cloud Gateway startup snapshot]
+  token[Host-supplied write credential] --> startup[Gateway startup snapshot]
   startup -->|Per-signal references| settings
   settings -->|Paired observation| cache
   cache -->|Accepted update, expiry, eviction| controller[Ordered controller]
   controller -->|Publish without transport I/O| pool[Per-signal pool]
   delivery -->|Acquire current binding and policy| pool
   pool --> lease[Recording lease]
-  lease --> sdk[Owned trace or metric OTLP SDK]
-  sdk -->|Each send or retry| gate[Export gate]
+  lease --> sdk[Owned trace or metric SDK]
+  sdk -->|Direct pipeline| gate[Export gate]
+  sdk -->|Shared metrics| db[(Metric state)]
+  db --> publisher[Background publisher]
+  publisher -->|Fresh discovery| settings
+  publisher -->|Authorized snapshot| gate
   startup -->|Write credential| transport[Verified Basic-auth transport]
   gate --> transport
   transport --> receiver[Signal destination]
 ```
 
-Production startup owns this composition when configured. Route recording needs
-a separate integration. Opaque revisions do not order publication. The controller
+The host owns this composition. Recording on eligible model routes uses the
+verified caller namespace. Opaque revisions do not order publication. The controller
 serializes local acceptance, but cannot detect stale remote responses without an
 adapter consistency contract. Delivery across signals is not atomic.
 
@@ -896,9 +901,9 @@ using trusted roots and sends Basic authentication only to the exact approved
 signal URL. Operator environment headers, proxies, caller tokens, and provider
 keys cannot supply ingestion authority. A 401 or 403 suppresses further sends
 from the affected exporter for one minute and logs the stack ID and signal.
-After that minute, the next export can attempt delivery on the same binding.
-Other transport failures drop the affected
-export after the applicable retry budget. The shared service credential can
+Shared metrics persist this cooldown across publisher handoffs. A later
+snapshot can recover committed metric totals after a failed send. Direct
+exports can drop observations after exhausting the transport retry budget. The shared service credential can
 have authority for multiple stacks. Verified namespace attribution and the
 separate pipeline bindings enforce the application's routing isolation.
 
@@ -954,6 +959,170 @@ budget. Local tests decode OTLP and exercise namespace isolation and fail-open
 inference. Managed write authorization, disable propagation, restart rotation
 and queries for stored generations, traces and metrics require development
 acceptance.
+
+### Shared customer metric writer
+
+A model request records observations in the local SDK. Once per collection,
+the producer commits the increase since its last confirmed snapshot, including
+each histogram bucket. No database access or customer metrics HTTP request
+is added to inference. Ambient SDK batching cannot split a cumulative snapshot.
+
+```mermaid
+flowchart TB
+  call[Model call] --> record[Local SDK recording]
+  record --> collect[Periodic collection]
+  collect --> tx[Commit increments and producer sequence]
+  tx --> db[(Shared metric state)]
+  timer[Background publisher] --> lease[Renew ownership of shard ranges]
+  lease --> list[Page through owned destinations]
+  list --> reserve[Reserve a cumulative snapshot]
+  db <--> reserve
+  reserve --> resolve[Check current policy and destination]
+  resolve -->|Authorized| gate[Export gate on each OTLP attempt]
+  gate --> receiver[Customer metrics endpoint]
+  receiver -->|Success| ack[Confirm the sent revision]
+  ack --> db
+```
+
+#### Host selection and migration
+
+All names below use the `GF_PLUGIN_CUSTOMER_TELEMETRY_` prefix. The
+[host](../../ai-gateway/pkg/internal/gateway/customer_telemetry.go) reads
+them once at startup. A storage setting cannot grant permission to record.
+
+| Host | Default for authorized customer metrics | Other options |
+| --- | --- | --- |
+| Cloud | `METRIC_STORE=mysql` requires `MYSQL_DSN` | Explicit `direct` without a DSN or shard setting during migration only |
+| Self-hosted | Export is off. With `SELF_HOSTED_METRICS=true`, `memory` holds up to 64 destinations | Set `METRIC_STORE=mysql` and `MYSQL_DSN` on all replicas for HA |
+
+Self-hosted opt-in is limited to metric-eligible stack catalog routes.
+It needs the same dedicated write credential, approved OTLP origins,
+App Platform settings read authority and verified `stacks-<id>` namespace
+as the Cloud path. Ordinary self-hosted configured accounts do not enter
+this pipeline. Opt-in cannot enable customer traces or generations. The
+operator Prometheus endpoint is unchanged. Memory resets on restart and
+cannot coordinate multiple processes.
+
+Mount `MYSQL_DSN` as a secret with the driver format
+`user:password@tcp(host:port)/database`. Query options are rejected.
+Remote TCP connections require verified TLS. A literal loopback IP permits
+a local proxy. The host owns a lazy pool with at most eight open connections.
+Set `METRIC_SHARDS` only for MySQL. The default is 8 and the valid range is
+1 through 256.
+
+**Before upgrading a Cloud host**, provision the schema and DSN or explicitly
+select `direct` to preserve the earlier behavior. A missing DSN in MySQL mode
+or invalid combination disables customer metrics. Independent signals and
+inference remain available. There is no automatic fallback on database
+errors. Old and new writers for one destination must never overlap. Stop
+the previous metric writers before starting the new mode. On rollback,
+stop the publishers before restoring direct export. Do not replay aggregate
+state from an earlier activation without verifying its authorization.
+
+#### Storage and recovery
+
+The shared key hashes the verified stack, signal, endpoint and ingestion
+identity. The record retains the stack namespace for fresh discovery and
+approved dimensions including eligible catalog names. Treat these rows as
+customer data. Credentials and per-request content stay out of storage.
+The exported service name is `grafana-ai-gateway`. Internal producer identities
+stay out of exported labels. At most 32 attribute sets per instrument are
+retained across providers, including an overflow set. The shared overflow
+bucket remembers up to 128 fingerprints per instrument until it expires.
+A fingerprint match stays in overflow even after a slot opens. At capacity,
+new combinations remain in overflow until that bucket expires. A schema fingerprint
+rejects incompatible histogram boundaries.
+
+The producer advances its baseline only after a successful transaction.
+A definite rollback leaves observations in the SDK. On an ambiguous commit
+it retries the same contribution and sequence before processing later changes.
+After 30 minutes of uncertainty it abandons that increment to avoid replay
+beyond the one-hour deduplication window. An abrupt termination can lose
+uncommitted observations. Each destination holds at most 1,024 recent
+producers and 1 MiB of encoded state.
+
+Publication continues even after every recording provider for a stack exits. A
+worker lists stored keys in pages and reserves a snapshot using store time.
+Reservations are spaced by at least 29 seconds around a 30-second cadence. It
+checks current authorization for that stack and matches the destination hash
+before constructing a short-lived OTLP client. For a resident stack, the
+publisher joins or starts a cache refresh so a confirmed denial revokes
+affected bindings. A transient failure blocks that publication. Idle stacks
+need no recording provider or cache slot. No transaction holds a lock during
+discovery or OTLP.
+
+A new series gets a zero one millisecond before its first cumulative sample.
+Each export has its own three-second budget, subject to the scan deadline,
+authority and lease checks. A failed zero blocks that snapshot. A failed
+positive leaves the revision pending. Acknowledging an older snapshot leaves
+concurrent increments pending. A later snapshot can recover totals but cannot
+reconstruct sample timing. Delivered series expire after 15 idle minutes.
+Pending revisions expire after 24 hours without changes. Once the last series
+expires, the publisher suspends that destination without dropping
+deduplication state. A new contribution reactivates it atomically. MySQL
+records expire logically after one idle day. The store owner must schedule
+bounded `Prune` calls for physical deletion.
+
+The local authorization gate cancels in-flight work on revocation. It cannot
+retract bytes already sent. Re-enabling the same destination can make retained
+state eligible again. Coordinating an authorization generation across replicas
+and measuring contention and write amplification remain rollout concerns.
+
+#### Shard ownership
+
+A shard is a contiguous range of the first byte of the destination hash.
+MySQL uses the publication index to page through those ranges. Sharding
+distributes publication work. Contributions to one hot destination still
+serialize on its own row. A worker reads pages of 64 keys, with at most four
+sends in flight. The memory store has one local publisher.
+
+Provision both [customer_metric_state](../../ai-gateway/pkg/internal/customertelemetry/metricstore/mysql.go)
+and [customer_metric_publishers](../../ai-gateway/pkg/internal/customertelemetry/metricstore/shards.go)
+in the same dedicated schema. The Gateway does not run DDL. A single
+coordination row holds the domain's shard count, live members and lease
+tokens. The first writer or publisher establishes the count. Every replica
+must use the same count. A mismatch stops shared work on that replica.
+To change the count, drain the old domain before provisioning its replacement.
+The aggregate format also changed from the early prototype. Use a fresh
+schema for the first deployment.
+
+Every 30 seconds, each publisher renews membership using database time.
+Shards are assigned round-robin across sorted live member IDs. An incumbent
+returns reassigned shards between cycles. A newcomer can then claim them.
+A graceful shutdown attempts to release ownership. If the owner crashes,
+its membership expires after 90 seconds from its last renewal. Takeover
+requires a subsequent successful cycle and can take longer than the TTL.
+
+Each assignment has a fresh token. The owner checks its token when reserving
+and acknowledging a snapshot, and checks for sufficient time left before
+each HTTP attempt, including retries. A lost lease stops new sends. An
+unreachable database also prevents publication. No shard label reaches
+the customer's metrics.
+
+#### Reproduce the local experiment
+
+Run from `ai-gateway/` with a local Docker socket and the two images already
+present. The tests create disposable loopback-only containers. They use
+synthetic stack settings and exercise the real Gateway delivery and OTLP
+code in independent test processes.
+
+```sh
+docker pull mysql:8.4
+docker pull grafana/mimir:3.2.7
+METRICSTORE_TEST_MYSQL=1 GATEWAY_TEST_MIMIR=1 GATEWAY_TEST_SELF_HOSTED_METRICS=1 \
+  go test -race -count=1 -timeout=4m -v -run '^TestE2E(MySQL|MetricAggregation|Gateway_.*MetricDefaults)$' \
+  ./pkg/internal/customertelemetry/... ./pkg/internal/gateway
+```
+
+The test checks two concurrent bursts of 11 and 5 calls, followed by
+replacement producers with 3 and 2 calls. A separate delivery runtime
+publishes from storage without acquiring a recording provider or forcing
+a collection. The Gateway test verifies that a synthetic BYOK inference
+reaches OTLP through MySQL with only the DSN supplied for storage. The
+self-hosted test waits for periodic collection and publication without
+forcing a flush, then checks that the receiver has no customer spans. Inspect
+raw counts, sums, buckets and series cardinality before comparing PromQL.
+An `increase()` window ending after the last sample may extrapolate.
 
 ## Existing code versus deployed capabilities
 
