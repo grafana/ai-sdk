@@ -95,8 +95,11 @@ export function inboundPins(goMod: string, deps: Record<string, string>) {
   };
 }
 
-export async function runGatewayConformance(args: string[], signal: AbortSignal) {
+export async function runGatewayConformance(args: string[], signal: AbortSignal, { requiredResponsesTerminals = false } = {}) {
   const { values, filter } = cli(args);
+  if (requiredResponsesTerminals && !(filter.lane === "inbound" && filter.nativeBackend === responsesAPI && Object.keys(filter).length === 2)) {
+    throw new Error("required terminal evidence needs the full inbound Responses selection");
+  }
   const baseline = parse(readFileSync(join(root, "upstream.yaml"), "utf8"));
   const deps = JSON.parse(readFileSync(join(tools, "package.json"), "utf8")).dependencies;
   const { rows, wireRows, inbound } = discoverGatewayInventory(root, gateway, deps, filter);
@@ -142,7 +145,7 @@ export async function runGatewayConformance(args: string[], signal: AbortSignal)
     signal.throwIfAborted();
     report.candidate.checkoutStatus = (await command("git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], { cwd: repository, signal })).trim();
     if (inbound.length) {
-      const evidence = await runInbound(inbound, gateway, tools, signal, save, record, protect);
+      const evidence = await runInbound(inbound, gateway, tools, signal, save, record, protect, requiredResponsesTerminals);
       report.rows = evidence.rows.map(row => rowResult(row, row));
       report.laneEvidence.inbound = evidence.metadata;
       report.errors.push(...evidence.errors.map(error => `inbound ${evidence.stage}: ${error}`));

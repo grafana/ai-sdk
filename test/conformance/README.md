@@ -643,9 +643,8 @@ the lifecycle and fields asserted here independently of Node SDK recovery.
 The existing anonymous, wrong-method and disallowed-storage probes must still
 reach no native backend. This comparison does not prove original HTTP timing,
 other terminal states, unary behavior, the model-catalog route, a packaged
-deployment, a Codex run, or live Responses access. Imported upstream fixtures
-and codec-level checks (including the length-named successful input) remain
-separate evidence.
+deployment, a Codex run, or live Responses access. The [terminal checks](#mounted-responses-terminal-boundaries)
+use a separate inventory; codec-level checks are also separate evidence.
 
 CI matches the exact registered IDs, per-row turn counts, and recorded event
 order and fragments, and uploads
@@ -655,6 +654,41 @@ and the per-leg SDK invocation, sent-request, native, and refusal checks.
 Only this allowlisted summary is
 uploaded, not SDK payloads, native request bodies, or process logs. An incomplete
 or failed run cannot satisfy the gate; failed runs may publish bounded diagnostics.
+
+### Mounted Responses terminal boundaries
+
+The required Responses invocation uses the same race/TLS build for a fresh
+terminal test host. Its `terminals` evidence is separate from the recorded
+success IDs. All mounted terminal requests are authenticated **namespace
+POST** calls through the pinned official Go and Node clients. Catalog routes,
+unary requests and method/policy refusals are not established by this group.
+
+| Case | Native input | Required distinction |
+| --- | --- | --- |
+| Early quota | Pinned Vercel `openai-error.1` import | Direct wire has `error` and one `response.failed`; both SDKs stop at the nested quota error. Mounted is a fixed HTTP 429 before SSE. |
+| Late failure / omitted terminal | Synthetic | After text, the explicit overload maps to one redacted `response.failed` with `unavailable`; omitting the native terminal produces `upstream_error` instead. |
+| Incomplete length / filter | Synthetic | One `response.incomplete` with the correct reason, closed text items, output and usage. |
+| Truncated transport | Synthetic | A partial frame is not a native terminal. The mounted adapter may send a redacted `upstream_error` because the downstream request is still live. |
+| Caller abort / route deadline | Synthetic | After observed output, the held backend disconnects before teardown or retry. The wire has no terminal; a resolved in-progress SDK snapshot is not completion. |
+
+The report records only allowlisted outcomes, classes and request counts. To
+debug this group separately without Docker or provider credentials:
+
+```bash
+mise exec -- pnpm --filter @ai-sdk/conformance-tools exec tsx --test responses-terminal-mounted.test.mts
+```
+
+[#1176](https://github.com/grafana/ai-sdk/issues/1176) is independent. Synthetic
+length/filter tests do not establish a real `response.incomplete` acquisition.
+To attach the length replay once the genuine case is present, the recorder's
+`loadResponsesCase(root, officialClientPin("openai"))` must first validate
+provenance, digests and the original SSE. Pass its `fixture`, the approved
+`responsesRequest()`, and the recorded `outputText` and usage to
+`replayMountedIncomplete` in `gateway-responses-terminal-cases.mts`.
+That entry point uses both mounted SDKs and does not by itself assign recorded
+provenance. Do not enroll a skipped/missing replay or replace the input. The
+closed-item mechanics shown here do not establish a length finish whose native
+output item was left open.
 
 ## Structure
 
