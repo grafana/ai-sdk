@@ -35,8 +35,8 @@ const (
 	// MaxExtensionsBytes bounds the operator extension setting, for the same
 	// reason.
 	MaxExtensionsBytes = 64 << 10
-	// ProviderResponseHeaderTimeout bounds the wait for a model provider's
-	// response headers.
+	// ProviderResponseHeaderTimeout bounds the wait for streaming inference
+	// and probe response headers.
 	ProviderResponseHeaderTimeout = 10 * time.Second
 	// ProviderResponseBytes bounds a model provider response body that is not
 	// a stream. Streams are decoded incrementally and bounded by time.
