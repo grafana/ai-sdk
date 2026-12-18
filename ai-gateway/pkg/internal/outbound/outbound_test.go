@@ -71,6 +71,7 @@ func TestNewProbeTransport_UsesFreshHTTP1Connections(t *testing.T) {
 	srv.StartTLS()
 	defer srv.Close()
 	transport := NewProbeTransport(time.Second)
+	assert.Equal(t, time.Second, transport.ResponseHeaderTimeout)
 	transport.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
 	require.NoError(t, err)
@@ -92,7 +93,8 @@ func TestNewClients_IndependentExactTransports(t *testing.T) {
 	firstBounded := requireBoundedTransport(t, first)
 	secondBounded := requireBoundedTransport(t, second)
 	assert.NotSame(t, firstBounded, secondBounded)
-	assert.NotSame(t, firstBounded.base, secondBounded.base)
+	assert.NotSame(t, firstBounded.base.stream, secondBounded.base.stream)
+	assert.NotSame(t, firstBounded.base.unary, secondBounded.base.unary)
 	assert.Equal(t, int64(1024), firstBounded.limit)
 	assert.Equal(t, int64(2048), secondBounded.limit)
 	assert.Zero(t, first.Timeout)
@@ -100,24 +102,29 @@ func TestNewClients_IndependentExactTransports(t *testing.T) {
 
 	for _, tc := range []struct {
 		name      string
-		transport *http.Transport
+		transport http.RoundTripper
 		header    time.Duration
+		http2     bool
 	}{
-		{name: "first", transport: firstBounded.base.(*http.Transport), header: 5 * time.Second},
-		{name: "second", transport: secondBounded.base.(*http.Transport), header: 10 * time.Second},
+		{name: "first stream", transport: firstBounded.base.stream, header: 5 * time.Second, http2: true},
+		{name: "second stream", transport: secondBounded.base.stream, header: 10 * time.Second, http2: true},
+		{name: "unary", transport: firstBounded.base.unary, http2: true},
+		{name: "Bedrock stream", transport: firstBounded.bedrock.stream, header: 5 * time.Second},
+		{name: "Bedrock unary", transport: firstBounded.bedrock.unary},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.NotNil(t, tc.transport.Proxy)
-			assert.NotNil(t, tc.transport.DialContext)
-			assert.True(t, tc.transport.ForceAttemptHTTP2)
-			assert.False(t, tc.transport.DisableCompression)
-			assert.Equal(t, outboundMaxIdleConns, tc.transport.MaxIdleConns)
-			assert.Equal(t, outboundMaxIdleConnsPerHost, tc.transport.MaxIdleConnsPerHost)
-			assert.Equal(t, outboundMaxConnsPerHost, tc.transport.MaxConnsPerHost)
-			assert.Equal(t, outboundIdleConnTimeout, tc.transport.IdleConnTimeout)
-			assert.Equal(t, outboundTLSHandshakeTimeout, tc.transport.TLSHandshakeTimeout)
-			assert.Equal(t, outboundExpectContinueTimeout, tc.transport.ExpectContinueTimeout)
-			assert.Equal(t, tc.header, tc.transport.ResponseHeaderTimeout)
+			transport := tc.transport.(*http.Transport)
+			assert.NotNil(t, transport.Proxy)
+			assert.NotNil(t, transport.DialContext)
+			assert.Equal(t, tc.http2, transport.ForceAttemptHTTP2)
+			assert.False(t, transport.DisableCompression)
+			assert.Equal(t, outboundMaxIdleConns, transport.MaxIdleConns)
+			assert.Equal(t, outboundMaxIdleConnsPerHost, transport.MaxIdleConnsPerHost)
+			assert.Equal(t, outboundMaxConnsPerHost, transport.MaxConnsPerHost)
+			assert.Equal(t, outboundIdleConnTimeout, transport.IdleConnTimeout)
+			assert.Equal(t, outboundTLSHandshakeTimeout, transport.TLSHandshakeTimeout)
+			assert.Equal(t, outboundExpectContinueTimeout, transport.ExpectContinueTimeout)
+			assert.Equal(t, tc.header, transport.ResponseHeaderTimeout)
 		})
 	}
 }
@@ -224,7 +231,7 @@ func TestBoundedTransport_TracksCurrentErrorResponseRead(t *testing.T) {
 	otherCtx, otherReadError := TrackErrorResponseRead(t.Context())
 	const limit = 4
 	var body *trackedResponseBody
-	transport := &boundedTransport{limit: limit, base: responseTransport(func(r *http.Request) (*http.Response, error) {
+	transport := &boundedTransport{limit: limit, base: modelTransports{stream: responseTransport(func(r *http.Request) (*http.Response, error) {
 		status := http.StatusBadGateway
 		payload := "12345"
 		if r.URL.Path == "/exact" {
@@ -235,7 +242,7 @@ func TestBoundedTransport_TracksCurrentErrorResponseRead(t *testing.T) {
 		}
 		body = &trackedResponseBody{Reader: strings.NewReader(payload)}
 		return &http.Response{StatusCode: status, Body: body}, nil
-	})}
+	})}}
 	read := func(ctx context.Context, path string) (string, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://fixture.invalid"+path, nil)
 		require.NoError(t, err)
@@ -381,7 +388,7 @@ func TestClients_HostileServersTerminateWithinBounds(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		client := &http.Client{Transport: &boundedTransport{base: transport, limit: 1024}, CheckRedirect: rejectRedirect}
+		client := &http.Client{Transport: &boundedTransport{base: modelTransports{stream: transport}, limit: 1024}, CheckRedirect: rejectRedirect}
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://dial.invalid", nil)

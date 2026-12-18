@@ -325,6 +325,7 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 // extension pipeline, which is outside the selected model.
 func composeModel(extensions *extensionhost.Host, observers *service.ModelObservers) execution.ModelComposer {
 	return func(selected execution.Selection) (provider.LanguageModel, error) {
+		selected.Model = inferenceModel{LanguageModel: selected.Model}
 		model, err := extensions.Compose(selected)
 		if err != nil {
 			return nil, err
@@ -332,6 +333,14 @@ func composeModel(extensions *extensionhost.Host, observers *service.ModelObserv
 		selected.Model = model
 		return observers.Compose(selected)
 	}
+}
+
+type inferenceModel struct {
+	provider.LanguageModel
+}
+
+func (m inferenceModel) DoGenerate(ctx context.Context, options provider.CallOptions) (*provider.GenerateResult, error) {
+	return m.LanguageModel.DoGenerate(outbound.WithUnaryRequest(ctx), options)
 }
 
 // newIdle returns the idle Gateway. It refuses to start when unverified
