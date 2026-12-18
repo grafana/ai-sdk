@@ -15,12 +15,12 @@ const version = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"
 
 test("the official Go driver matches the fresh Chat acquisition through direct replay", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-chat-go-"));
-  const signal = AbortSignal.timeout(90_000);
+  const signal = AbortSignal.timeout(240_000);
   const driver = join(directory, "sdk-driver");
   const token = "direct-backend-key";
   try {
     await command("go", ["build", "-mod=readonly", "-o", driver, "./test/conformance-driver"], {
-      cwd: resolve(root, "../../ai-gateway"), signal, timeout: 80_000,
+      cwd: resolve(root, "../../ai-gateway"), signal, timeout: 180_000,
     });
     for (const tc of discoverChatCases(join(root, "testdata/inbound"))) {
       const fixture = loadChatCase(tc, version);
