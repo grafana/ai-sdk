@@ -266,7 +266,7 @@ func (s sinks) close(logger *slog.Logger) {
 }
 
 func newRouteHandler(providerLifetime context.Context, settings config.Settings, file config.File, providers map[string]config.ResolvedProvider, secrets []string, sinks sinks, logger *slog.Logger, keysHandler http.Handler) (http.Handler, error) {
-	nativeClient, err := outbound.NewModelClient(config.ProviderResponseHeaderTimeout, config.ProviderResponseBytes)
+	nativeClient, err := outbound.NewModelClient(config.ProviderResponseHeaderTimeout, config.ProviderResponseBytes, outbound.WithConnectionWaitObserver(sinks.telemetry.ObserveOutboundConnectionWait))
 	if err != nil {
 		return nil, err
 	}

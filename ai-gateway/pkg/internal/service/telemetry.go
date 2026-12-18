@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
@@ -37,6 +38,7 @@ type Telemetry struct {
 	physicalDrops         *prometheus.CounterVec
 	customerOmissions     *prometheus.CounterVec
 	inferenceTerminations *prometheus.CounterVec
+	outboundConnWait      prometheus.Histogram
 	generateCorrelationID func() string
 }
 
@@ -72,6 +74,11 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 			Namespace: "grafana_ai_gateway", Name: "inference_terminations_total",
 			Help: "Inference execution context endings observed before or during teardown, by reason.",
 		}, []string{"reason"}),
+		outboundConnWait: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Namespace: "grafana_ai_gateway", Name: "outbound_connection_wait_seconds",
+			Help:    "Time a provider request waited to obtain a connection, including queueing behind the per-host connection limit.",
+			Buckets: []float64{0.001, 0.005, 0.025, 0.1, 0.5, 1, 5, 15, 60},
+		}),
 		physicalDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "grafana_ai_gateway", Name: "physical_attempt_dropped_total",
 			Help: "Dropped private physical attempt records by fixed class.",
@@ -83,12 +90,18 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 		telemetry.physicalDrops,
 		telemetry.customerOmissions,
 		telemetry.inferenceTerminations,
+		telemetry.outboundConnWait,
 	} {
 		if err := registerer.Register(collector); err != nil {
 			return nil, fmt.Errorf("gateway service: registering metrics: %w", err)
 		}
 	}
 	return telemetry, nil
+}
+
+// ObserveOutboundConnectionWait records how long a provider request waited for a connection.
+func (telemetry *Telemetry) ObserveOutboundConnectionWait(wait time.Duration) {
+	telemetry.outboundConnWait.Observe(wait.Seconds())
 }
 
 // ObserveInferenceTermination counts and logs an observed inference context ending.

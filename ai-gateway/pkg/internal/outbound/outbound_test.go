@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -446,4 +447,88 @@ func requireBoundedTransport(t *testing.T, client *http.Client) *boundedTranspor
 	transport, ok := client.Transport.(*boundedTransport)
 	require.True(t, ok)
 	return transport
+}
+
+func TestModelClient_ConnectionWait(t *testing.T) {
+	const hold = 200 * time.Millisecond
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(hold)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	server.EnableHTTP2 = false
+	server.Start()
+	defer server.Close()
+
+	var mu sync.Mutex
+	var waits []time.Duration
+	client, err := NewModelClient(5*time.Second, 1024, WithConnectionWaitObserver(func(wait time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		waits = append(waits, wait)
+	}))
+	require.NoError(t, err)
+
+	requests := outboundMaxConnsPerHost + 1
+	var group sync.WaitGroup
+	for range requests {
+		group.Go(func() {
+			response, err := client.Get(server.URL)
+			if assert.NoError(t, err) {
+				_ = response.Body.Close()
+			}
+		})
+	}
+	group.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, waits, requests)
+	var queued int
+	for _, wait := range waits {
+		if wait >= hold/2 {
+			queued++
+		}
+	}
+	assert.Equal(t, 1, queued, "only the request beyond the per-host limit waits for a free connection")
+}
+
+func TestModelClient_ConnectionWaitCanceledWhileQueued(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+	}))
+	server.EnableHTTP2 = false
+	server.Start()
+	defer server.Close()
+	defer close(release)
+
+	var mu sync.Mutex
+	var waits []time.Duration
+	client, err := NewModelClient(5*time.Second, 1024, WithConnectionWaitObserver(func(wait time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		waits = append(waits, wait)
+	}))
+	require.NoError(t, err)
+
+	for range outboundMaxConnsPerHost {
+		go func() {
+			if response, err := client.Get(server.URL); err == nil {
+				_ = response.Body.Close()
+			}
+		}()
+	}
+	require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(waits) == outboundMaxConnsPerHost }, 5*time.Second, 5*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	_, err = client.Do(request)
+	require.Error(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, waits, outboundMaxConnsPerHost+1)
+	assert.GreaterOrEqual(t, waits[len(waits)-1], 100*time.Millisecond)
 }
