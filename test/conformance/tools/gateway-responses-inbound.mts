@@ -244,6 +244,7 @@ export async function attemptResponses(
     save: (path: string, value: unknown) => void; tls: Awaited<ReturnType<typeof prepareResponsesReplayTLS>> },
 ) {
   const { binaries, gateway, tools, signal, driverFile, protect, save, tls } = options;
+  const started = performance.now();
   const evidence: Record<string, unknown> = {};
   const key = `backend-${randomUUID()}`;
   const token = `glsa_${randomUUID()}`;
@@ -403,5 +404,6 @@ export async function attemptResponses(
       addRowErrors(execution, "native-request", responsesStrayErrors(replay));
     }
   }
+  evidence.timings = { totalMs: performance.now() - started };
   return (finished: Execution<Stage>) => save(artifact, redactResponsesEvidence({ result: rowResult(row, finished), ...evidence }, opaqueReasoning));
 }

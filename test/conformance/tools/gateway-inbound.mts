@@ -12,7 +12,7 @@ import type { Config, TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { attemptResponses, responsesAPI, responsesGoModule } from "./gateway-responses-inbound.mts";
 import { prepareResponsesReplayTLS } from "./gateway-responses-tls.mts";
-import { runResponsesTerminals } from "./gateway-responses-terminal-cases.mts";
+import { runResponsesTerminals, type TerminalOptions, type TerminalRow } from "./gateway-responses-terminal-cases.mts";
 import { command } from "./gateway-runtime.mts";
 import { addRowErrors, invokeClient, measurePhase, runMatrix, type Execution, type RowTimings } from "./gateway-matrix.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
@@ -148,7 +148,7 @@ function prepare(row: InboundRow) {
 export async function runInbound(
   rows: InboundRow[], gateway: string, tools: string, signal: AbortSignal,
   save: (path: string, value: unknown) => void, record: (row: Result) => void, protect: (secret: string) => void,
-  requiredResponsesTerminals = false,
+  requiredResponses?: { pins: TerminalOptions["pins"]; terminals: readonly TerminalRow[] },
 ) {
   const binaries = mkdtempSync(join(tmpdir(), "gateway-inbound-"));
   protect(binaries);
@@ -164,7 +164,7 @@ export async function runInbound(
       if (row.inboundAPI === messagesAPI) verifyMessagesReferenceVersion(row.referenceVersion);
       else if (row.inboundAPI !== responsesAPI || row.driver === "openai-node") verifyChatReferenceVersion(row.referenceVersion);
     }
-    const hasResponses = rows.some(row => row.inboundAPI === responsesAPI);
+    const hasResponses = !!requiredResponses || rows.some(row => row.inboundAPI === responsesAPI);
     if (hasResponses) {
       responsesTLS = await prepareResponsesReplayTLS(binaries, signal);
       metadata.buildMode = "race plugin/host; gatewaytest trust for loopback Responses replay; GOWORK=off";
@@ -172,8 +172,8 @@ export async function runInbound(
     const started = performance.now();
     await command("bash", ["scripts/build-command-contract.sh", binaries, ...(hasResponses ? ["--replay-tls"] : [])], { cwd: gateway, signal, timeout: 300_000 });
     metadata.pluginHostBuildMs = performance.now() - started;
-    const needsGo = rows.some(row => row.driver.endsWith("-go"));
-    const responsesGo = rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go");
+    const needsGo = !!requiredResponses || rows.some(row => row.driver.endsWith("-go"));
+    const responsesGo = requiredResponses?.pins["openai-go"] ?? rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go")?.clientVersion;
     if (needsGo) {
       const driverStarted = performance.now();
       await buildInboundGoDriver(gateway, driverFile, signal, !!responsesGo);
@@ -186,7 +186,7 @@ export async function runInbound(
       const goDriver = await buildInfo("sdk-driver");
       const responsesDep = goDriver.find(line => line.startsWith(`\tdep\t${responsesGoModule}\t`));
       if (responsesGo) {
-        assert.ok(responsesDep?.startsWith(`\tdep\t${responsesGoModule}\t${responsesGo.clientVersion}\t`), "built Responses driver does not use the pinned OpenAI Go SDK");
+        assert.ok(responsesDep?.startsWith(`\tdep\t${responsesGoModule}\t${responsesGo}\t`), "built Responses driver does not use the pinned OpenAI Go SDK");
       } else assert.equal(responsesDep, undefined, "built Chat and Messages driver unexpectedly includes the Responses SDK");
       metadata.goDriverBuildInfo = goDriver;
     }
@@ -197,13 +197,15 @@ export async function runInbound(
   }
   try {
     if (!unavailable) stage = "execution";
-    const result = await runMatrix<InboundRow, Stage>(rows, {
-      signal, stage: "setup", unavailable: () => unavailable, attempt,
-      record: row => record(rowResult(row, row)),
-    });
-    results = result.rows;
-    errors.push(...result.errors);
-    if (requiredResponsesTerminals) await recordTerminalGroup();
+    if (rows.length) {
+      const result = await runMatrix<InboundRow, Stage>(rows, {
+        signal, stage: "setup", unavailable: () => unavailable, attempt,
+        record: row => record(rowResult(row, row)),
+      });
+      results = result.rows;
+      errors.push(...result.errors);
+    }
+    if (requiredResponses?.terminals.length) await recordTerminalGroup(requiredResponses);
   } finally {
     try { rmSync(binaries, { recursive: true, force: true }); }
     catch (error) { errors.push(`build directory cleanup: ${error}`); }
@@ -211,14 +213,11 @@ export async function runInbound(
   if (signal.aborted) errors.push("inbound run canceled");
   return { rows: results, metadata, errors, stage };
 
-  async function recordTerminalGroup() {
+  async function recordTerminalGroup({ pins, terminals }: NonNullable<typeof requiredResponses>) {
     const artifact = "responses-terminals.json";
     try {
       assert.ok(!unavailable && responsesTLS, "Responses terminal group cannot start without the invocation-owned TLS build");
-      const go = rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go")?.clientVersion;
-      const node = rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-node")?.clientVersion;
-      assert.ok(go && node, "Responses terminal group requires both pinned SDKs");
-      const evidence = await runResponsesTerminals({ binaries, gateway, tools, driverFile, signal, tls: responsesTLS, pins: { "openai-go": go, "openai-node": node }, protect });
+      const evidence = await runResponsesTerminals({ binaries, gateway, tools, driverFile, signal, tls: responsesTLS, pins, protect }, terminals);
       save(artifact, { started: true, ...evidence });
       for (const row of evidence.rows) errors.push(...row.errors.map(error => `${row.id}: ${error}`));
       errors.push(...evidence.errors);

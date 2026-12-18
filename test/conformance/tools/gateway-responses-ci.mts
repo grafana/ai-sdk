@@ -10,7 +10,8 @@ import { pinnedModule, runGatewayConformance } from "./gateway-conformance.mts";
 import { redactResponsesEvidence, responsesNativeRequests } from "./gateway-responses-inbound.mts";
 import { observeResponses, recordedResponsesOutcome, recordedResponsesTrace, type ResponsesCapture, type ResponsesLeg } from "./gateway-responses-observation.mts";
 import { replayInputFiles } from "./replay.mts";
-import { loadQuota } from "./gateway-responses-terminal-cases.mts";
+import { loadQuota, terminalRows, type TerminalRow } from "./gateway-responses-terminal-cases.mts";
+import { phaseDuration, positiveMilliseconds } from "./gateway-shard-timings.mts";
 import { inspectRequiredTerminalEvidence } from "./gateway-responses-terminal-evidence.mts";
 import { officialClientPin } from "./official-profile.mts";
 
@@ -94,7 +95,7 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
   check(report.scope === "filtered" && isDeepStrictEqual(report.filter, requiredFilter) && isDeepStrictEqual(report.profiles, [backend]), "unexpected Responses replay scope");
   const expectedIDs = new Set(expected.map(row => row.id));
   const selected = list(report.expectedRows, "missing replay selection");
-  check(expectedIDs.size > 0 && selected.length === expected.length && isDeepStrictEqual(new Set(selected), expectedIDs), "replay selection differs from required identity set");
+  check(selected.length === expected.length && isDeepStrictEqual(new Set(selected), expectedIDs), "replay selection differs from required identity set");
   check(empty(report.errors), "replay did not complete cleanly");
 
   const pins = requiredSDKPins();
@@ -183,7 +184,7 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
     for (const [turn, outcome] of direct.sdk.entries()) {
       check(isDeepStrictEqual(outcome, outcomes[turn]), `${id}: SDK stream evidence differs from the recorded input`);
     }
-    return { id, client, clientVersion, outcome: "passed", invoked: true, fixtureSource: "vercel-adapter-native-jsonl", inputs, publicTransport: "https",
+    return { id, client, clientVersion, outcome: "passed" as const, invoked: true, fixtureSource: "vercel-adapter-native-jsonl", inputs, publicTransport: "https",
       direct: direct.proof, mounted: mounted.proof, refusals, refusalNativeRequestCount: 0 };
   });
   const { pluginHostBuildMs, goDriverBuildMs } = build;
@@ -193,12 +194,14 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
     pluginHostBuildMs: Math.round(pluginHostBuildMs), goDriverBuildMs: Math.round(goDriverBuildMs) }, rows };
 }
 
-function candidateSource(env: NodeJS.ProcessEnv) {
+export function candidateSource(env: NodeJS.ProcessEnv) {
   const { GITHUB_SHA: revision, GITHUB_RUN_ID: runID, GITHUB_RUN_ATTEMPT: attempt, GITHUB_EVENT_NAME: event } = env;
   check(revision && /^[a-f0-9]{40}$/.test(revision) && runID && /^[1-9]\d*$/.test(runID) && attempt && /^[1-9]\d*$/.test(attempt) &&
     (event === "pull_request" || event === "push" || event === "merge_group"), "invalid CI run attribution");
   return { revision, runID, attempt, event };
 }
+
+export type Candidate = Omit<ReturnType<typeof candidateSource>, "event"> & { event: ReturnType<typeof candidateSource>["event"] | "local" };
 
 function requiredSDKPins() {
   return {
@@ -207,25 +210,47 @@ function requiredSDKPins() {
   };
 }
 
-async function main(output: string, signal: AbortSignal) {
-  const candidate = candidateSource(process.env);
-  const expected = readInventory();
+export async function runResponsesCI(output: string, signal: AbortSignal, {
+  candidate = candidateSource(process.env), selected,
+}: { candidate?: Candidate; selected?: { rows: Inventory; terminals: readonly TerminalRow[] } } = {}) {
+  const expected = selected?.rows ?? readInventory();
+  const requiredTerminals = selected?.terminals ?? terminalRows;
+  check(expected.length > 0 || requiredTerminals.length > 0, "empty required Responses selection");
   const pins = requiredSDKPins();
-  let terminals = inspectRequiredTerminalEvidence(undefined, { pins });
+  let terminals = inspectRequiredTerminalEvidence(undefined, { pins, rows: requiredTerminals });
+  const durationsMs: Record<string, number> = {};
   const scratch = mkdtempSync(join(tmpdir(), "gateway-responses-ci-"));
   let evidence: ReturnType<typeof verifyResponsesEvidence> | undefined;
   let diagnostic: string | undefined;
   try {
-    const result = await runGatewayConformance(["--lane", requiredFilter.lane, "--backend", requiredFilter.nativeBackend, "--output", scratch], signal, { requiredResponsesTerminals: true });
-    let terminalReport: unknown;
-    try { terminalReport = readJSON(join(result.output, "responses-terminals.json")); }
-    catch { check(signal.aborted, "required Responses terminal group evidence is absent"); }
-    if (terminalReport !== undefined) terminals = inspectRequiredTerminalEvidence(terminalReport, { pins, input: loadQuota(resolve(tools, "..")).provenance });
+    const result = await runGatewayConformance(["--lane", requiredFilter.lane, "--backend", requiredFilter.nativeBackend, "--output", scratch], signal, {
+      requiredResponsesTerminals: true, rowIDs: selected?.rows.map(row => row.id), terminals: requiredTerminals,
+    });
+    if (requiredTerminals.length) {
+      let terminalReport: unknown;
+      try { terminalReport = readJSON(join(result.output, "responses-terminals.json")); }
+      catch { check(signal.aborted, "required Responses terminal group evidence is absent"); }
+      if (terminalReport !== undefined) {
+        terminals = inspectRequiredTerminalEvidence(terminalReport, { pins, rows: requiredTerminals, input: loadQuota(resolve(tools, "..")).provenance });
+        if (selected && terminals.status === "passed") {
+          for (const rawRow of list(object(terminalReport, "invalid terminal report").rows, "missing terminal rows")) {
+            const { id, durationMs } = object(rawRow, "invalid terminal row");
+            if (typeof id === "string" && positiveMilliseconds(durationMs)) durationsMs[id] = durationMs;
+          }
+        }
+      }
+      check(signal.aborted || terminals.status === "passed", "required Responses terminal group failed; see terminal diagnostics");
+    }
     check(!signal.aborted, "Responses replay canceled");
-    check(terminals.status === "passed", "required Responses terminal group failed; see terminal diagnostics");
     check(result.passed, "Responses replay failed; see row status above");
-    evidence = verifyResponsesEvidence({ report: readJSON(join(result.output, "report.json")),
-      readRow: name => readJSON(join(result.output, name)), expected, revision: candidate.revision });
+    const idsByArtifact = new Map(result.report.rows.map(row => [row.artifact, row.id]));
+    evidence = verifyResponsesEvidence({ report: result.report, readRow: name => {
+      const raw = readJSON(join(result.output, name));
+      const id = idsByArtifact.get(name);
+      const duration = phaseDuration(raw);
+      if (selected && id && duration !== undefined) durationsMs[id] = duration;
+      return raw;
+    }, expected, revision: candidate.revision });
   } catch (error) {
     diagnostic = error instanceof InvalidEvidence ? error.message : "Responses replay or evidence collection failed";
   } finally {
@@ -233,10 +258,12 @@ async function main(output: string, signal: AbortSignal) {
     catch { diagnostic = "Responses scratch cleanup failed"; }
   }
   if (signal.aborted) diagnostic ??= "Responses replay canceled";
-  writeFileSync(output, JSON.stringify({ version: 1, candidate, filter: requiredFilter, profiles: [backend],
-    expectedRows: expected.map(row => row.id), status: diagnostic ? "failed" : "passed", diagnostic, terminals, ...(!diagnostic && evidence) }, null, 2) + "\n", { flag: "wx" });
+  const proof = { version: 1, candidate, filter: requiredFilter, profiles: [backend], expectedRows: expected.map(row => row.id),
+    status: diagnostic ? "failed" : "passed", diagnostic, terminals, ...(!diagnostic && evidence) };
+  writeFileSync(output, JSON.stringify(proof, null, 2) + "\n", { flag: "wx" });
   if (diagnostic) throw new InvalidEvidence(diagnostic);
   console.log(`Verified ${expected.length} recorded Responses rows and ${terminals.rows.length} terminal rows for ${candidate.revision}.`);
+  return { proof, durationsMs };
 }
 
 if (import.meta.main) {
@@ -246,7 +273,7 @@ if (import.meta.main) {
   const interrupts = ["SIGINT", "SIGTERM"] as const;
   for (const interrupt of interrupts) process.on(interrupt, abort);
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12 * 60_000)]);
-  main(process.argv[2], signal).catch(error => {
+  runResponsesCI(process.argv[2], signal).catch(error => {
     console.error(error instanceof InvalidEvidence ? error.message : "could not create or publish required Responses evidence");
     process.exitCode = 1;
   }).finally(() => {
