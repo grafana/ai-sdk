@@ -17,6 +17,7 @@ func init() {
 	registerScenario("stream-transform-bare-stop", handleStreamTransformStop(false))
 	registerScenario("stream-transform-setup-abort", handleStreamTransformSetupFailure(false))
 	registerScenario("stream-transform-continuation-filtered", handleStreamTransformSetupFailure(true))
+	registerScenario("ui-stream-error-recovered-transformed", handleStreamTransformRecoveredError)
 }
 
 type streamTransformModel struct{ localPreliminaryModel }
@@ -105,6 +106,24 @@ func handleStreamTransformSetupFailure(completeFirstStep bool) http.HandlerFunc 
 		if err := aisdk.WriteUIMessageStream(w, result); err != nil && r.Context().Err() == nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
+	}
+}
+
+func handleStreamTransformRecoveredError(w http.ResponseWriter, r *http.Request) {
+	transform := func(aisdk.StreamTextTransformOptions) aisdk.StreamTextTransformer {
+		return aisdk.StreamTextTransformer{Transform: func(_ context.Context, part aisdk.TextStreamPart, emit func(aisdk.TextStreamPart)) error {
+			if _, ok := part.(aisdk.StreamError); ok {
+				part = aisdk.StreamError{Error: errors.New("redacted provider error")}
+			}
+			emit(part)
+			return nil
+		}}
+	}
+	result := aisdk.StreamText(r.Context(), &uiStreamErrorModel{partial: "recovered"},
+		aisdk.WithModelMessages(provider.UserText("recover")), aisdk.WithStreamTransforms(transform),
+	)
+	if err := aisdk.WriteUIMessageStream(w, result, aisdk.OnUIMessageStreamError(func(err error) string { return err.Error() })); err != nil && r.Context().Err() == nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
 

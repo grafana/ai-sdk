@@ -61,6 +61,7 @@ type streamTransforms struct {
 	sourceUsage  provider.Usage
 	stopped      bool
 	flushed      bool
+	recordErrors bool
 	err          error
 }
 
@@ -73,7 +74,9 @@ func newStreamTransforms(ctx context.Context, cancelSource context.CancelFunc, r
 			cfg.onChunk(OnChunkState{Chunk: part})
 		}
 		if part, ok := part.(StreamError); ok {
-			r.recordStreamError(part.Error)
+			if p.recordErrors {
+				r.recordStreamError(part.Error)
+			}
 			if cfg.onError != nil {
 				cfg.onError(part.Error)
 			}
@@ -99,6 +102,11 @@ func (p *streamTransforms) emit(part TextStreamPart) {
 	if !p.stopped {
 		p.apply(0, part)
 	}
+}
+
+func (p *streamTransforms) emitTerminalError(err error) {
+	p.recordErrors = true
+	p.emit(StreamError{Error: err})
 }
 
 func (p *streamTransforms) apply(index int, part TextStreamPart) {

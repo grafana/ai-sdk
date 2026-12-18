@@ -180,20 +180,31 @@ func TestStreamText_TransformEarlyTermination(t *testing.T) {
 }
 
 func TestStreamText_TransformFiltersContinuationSetupFailure(t *testing.T) {
+	recovered := provider.NewAPICallError(provider.APICallErrorOptions{Message: "recovered first call error"})
 	for _, tc := range []struct {
-		name         string
-		invalidLimit bool
-		stop         bool
-		modelCalls   int
+		name            string
+		invalidLimit    bool
+		stop            bool
+		firstCallError  bool
+		modelCalls      int
+		wantErrorEvents int
 	}{
 		{name: "provider setup stops", stop: true, modelCalls: 2},
 		{name: "provider setup filters without stop", modelCalls: 2},
+		{name: "first step recovers before filtered setup error", firstCallError: true, modelCalls: 2, wantErrorEvents: 1},
 		{name: "prepare step output limit", invalidLimit: true, stop: true, modelCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := &mockModel{}
 			model.streamFunc = func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
 				if model.callCount == 1 {
+					if tc.firstCallError {
+						return &provider.StreamResult{Stream: projectionParts(
+							provider.StreamPart{Type: provider.PartError, APICallError: recovered},
+							provider.StreamPart{Type: provider.PartToolCall, ToolCallID: "echo-1", ToolName: "echo", Input: `{}`},
+							provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonToolCalls}},
+						)}, nil
+					}
 					return &provider.StreamResult{Stream: toolCallStreamParts("echo", `{}`)}, nil
 				}
 				return nil, errors.New("continuation setup failed")
@@ -219,7 +230,7 @@ func TestStreamText_TransformFiltersContinuationSetupFailure(t *testing.T) {
 				WithStreamTransforms(func(opts StreamTextTransformOptions) StreamTextTransformer {
 					return StreamTextTransformer{
 						Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
-							if _, ok := part.(StreamError); ok {
+							if e, ok := part.(StreamError); ok && e.Error != recovered {
 								if tc.stop {
 									opts.StopStream()
 								}
@@ -236,11 +247,16 @@ func TestStreamText_TransformFiltersContinuationSetupFailure(t *testing.T) {
 			assert.Equal(t, tc.modelCalls, model.callCount)
 			assert.True(t, flushed)
 			assert.Equal(t, 1, finishes)
-			assert.Zero(t, errorsReported)
+			assert.Equal(t, tc.wantErrorEvents, errorsReported)
+			var errorEvents []error
 			for _, part := range parts {
-				assert.IsNotType(t, StreamError{}, part)
+				if e, ok := part.(StreamError); ok {
+					errorEvents = append(errorEvents, e.Error)
+					assert.Same(t, recovered, e.Error)
+				}
 				assert.IsNotType(t, StreamFinish{}, part)
 			}
+			assert.Len(t, errorEvents, tc.wantErrorEvents)
 			assert.NoError(t, result.Err())
 			assert.Len(t, result.Steps(), 1)
 			assert.Equal(t, provider.FinishReasonOther, result.FinishReason().Unified)
