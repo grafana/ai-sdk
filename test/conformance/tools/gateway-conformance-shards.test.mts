@@ -63,7 +63,7 @@ function reports() {
   const tape = "input.chunks.txt";
   const sha256 = createHash("sha256").update(readFileSync(join(import.meta.dirname, "../openai/recorded/simple-text", tape))).digest("hex");
   const leg = () => ({ transport: "https", sdkInvocations: 1, nativeRequests: 1, credentialMatched: true,
-    observations: [{ sdkRequestMatched: true, terminalStatus: "completed", toolContinuation: false }] });
+    observations: [{ events: 14, interim: 6, functionCalls: 0, sdkRequestMatched: true, terminalStatus: "completed", toolContinuation: false }] });
   const plan = planShards(input, 2);
   const pass = ({ id }: { id: string }) => ({ id, outcome: "passed", invoked: true });
   const inputs = plan.map(({ rows }, i) => {
@@ -110,6 +110,8 @@ test("merge requires exactly the planned current-attempt execution and Responses
     ["missing success direct leg", inputs => { Reflect.deleteProperty(inputs[1].responses!.rows[0], "direct"); }, /missing published direct leg/],
     ["missing success mounted leg", inputs => { Reflect.deleteProperty(inputs[1].responses!.rows[0], "mounted"); }, /missing published mounted leg/],
     ["wrong turn count", inputs => { inputs[1].responses!.rows[0].mounted.sdkInvocations++; }, /incorrect published mounted leg/],
+    ["missing observation count", inputs => { Reflect.deleteProperty(inputs[1].responses!.rows[0].direct.observations[0], "interim"); }, /incorrect published direct leg/],
+    ["wrong observation count", inputs => { inputs[1].responses!.rows[0].mounted.observations[0].events = 0; }, /incorrect published mounted leg/],
     ["missing input digest", inputs => { Reflect.deleteProperty(inputs[1].responses!.rows[0].inputs[0], "sha256"); }, /published input digests do not match/],
     ["terminal not invoked", inputs => { inputs[1].responses!.terminals.rows[0].exchanges[0].invoked = false; }, /incomplete or incorrect published terminal evidence/],
     ["stray evidence", inputs => { inputs[0].responses = inputs[1].responses; }, /unexpected Responses evidence/],
