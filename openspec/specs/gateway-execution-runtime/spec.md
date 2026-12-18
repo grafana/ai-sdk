@@ -107,7 +107,7 @@ The runtime SHALL invoke `DoStream` once per streaming call, synchronously under
 Each wait for a stream part SHALL return exactly one outcome: a part, closed, canceled, deadline, idle timeout, invalid output or finished. Deadline and canceled SHALL follow the request context's error. The idle duration SHALL start when setup returns the stream and restart at each later wait, after the adapter has represented the previous part. Every outcome other than a part SHALL cancel the model context before it is returned. Invalid output and finished SHALL be sticky.
 
 #### Scenario: Each outcome
-- **WHEN** a part arrives, the stream closes without a finished segment, the request is canceled, the deadline expires, no part arrives within the idle duration, a part violates a lifecycle rule or the stream closes after an accepted finish
+- **WHEN** a non-ping part arrives, the stream closes without a finished segment, the request is canceled, the deadline expires, no non-ping part arrives within the idle duration, a non-ping part violates a lifecycle rule or the stream closes after an accepted finish
 - **THEN** the wait SHALL return part, closed, canceled, deadline, idle timeout, invalid output or finished respectively
 
 #### Scenario: Activity resets idle time
@@ -403,10 +403,10 @@ As the first step of a call, before host policy, the context check and selection
 - **THEN** it SHALL write the same fixed 400 invalid-request document as before this change
 
 ### Requirement: Shared stream output validation
-The runtime SHALL validate each provider part before an adapter receives it. The rules are: the start position, response segments, text and reasoning IDs, the tool input, call, preview, result and approval phases (including calls seeded from history), finish preconditions and a registered finish reason. A violation SHALL end the stream with the invalid-output outcome. Each adapter SHALL retain its own representation checks and protocol mappings.
+The runtime SHALL validate each non-ping provider part before an adapter receives it. The rules are: the start position, response segments, text and reasoning IDs, the tool input, call, preview, result and approval phases (including calls seeded from history), finish preconditions and a registered finish reason. A violation SHALL end the stream with the invalid-output outcome. Each adapter SHALL retain its own representation checks and protocol mappings.
 
 #### Scenario: Start position
-- **WHEN** a `stream-start` part arrives after any other part
+- **WHEN** a `stream-start` part arrives after any other non-ping part
 - **THEN** the wait SHALL return invalid output, and a first `stream-start` SHALL be accepted
 
 #### Scenario: Response segments
@@ -421,7 +421,7 @@ The runtime SHALL validate each provider part before an adapter receives it. The
 - **AND** unless a response inspector denies it, ProviderWire SHALL forward it unchanged; the native adapters SHALL report an interruption that abandons open blocks as a fixed upstream-failure error without a success terminator
 
 #### Scenario: Parts after a finish
-- **WHEN** a part other than `response-metadata`, raw or provider error arrives after an accepted `finish`, including a second `finish`
+- **WHEN** a part other than `response-metadata`, raw, provider error or ping arrives after an accepted `finish`, including a second `finish`
 - **THEN** the wait SHALL return invalid output
 
 #### Scenario: Text and reasoning IDs
@@ -579,3 +579,18 @@ The selection the runtime passes to its composer SHALL expose the call's request
 #### Scenario: Selection outside a composer
 - **WHEN** a selector's selection is read before the runtime selects it
 - **THEN** it SHALL report no requested ID and no attempts
+
+### Requirement: Provider pings stay internal to SDK calls
+
+The Gateway execution runtime and response extension pipeline SHALL discard typed provider pings before output lifecycle validation, inspection and adapter projection. Pings SHALL NOT restart the shared stream idle timeout.
+
+#### Scenario: Provider pings surround a valid response
+
+- **WHEN** a provider emits pings before, within or after valid lifecycle parts
+- **THEN** the inbound adapter SHALL receive only the non-ping parts in their original order
+- **AND** a closed provider stream SHALL retain its ordinary clean-close decision
+
+#### Scenario: Keep-alives without model parts
+
+- **WHEN** no other part is delivered within the idle interval
+- **THEN** the idle wait SHALL expire even if the provider sends pings

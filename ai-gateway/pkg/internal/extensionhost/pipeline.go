@@ -365,6 +365,9 @@ loop:
 				}
 				break loop
 			}
+			if part.Type == provider.PartPing {
+				continue
+			}
 			usage.Observe(part)
 			failed = failed || part.Type == provider.PartError
 			if !invalid && validator.Check(part) != nil {

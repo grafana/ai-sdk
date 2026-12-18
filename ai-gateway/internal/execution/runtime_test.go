@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
@@ -767,6 +768,41 @@ func TestStreamNext_Validation(t *testing.T) {
 		types, wait := drainParts(t, stream)
 		assert.Equal(t, []provider.StreamPartType{provider.PartRaw, provider.PartError}, types)
 		assert.Equal(t, WaitInvalidOutput, wait)
+	})
+
+	t.Run("pings are invisible to adapters and lifecycle validation", func(t *testing.T) {
+		ping := provider.StreamPart{Type: provider.PartPing}
+		stream, _ := establish(t, t.Context(), closedStream(ping, provider.StreamPart{Type: provider.PartStreamStart}, ping, validFinish(), ping), testLimits())
+		types, wait := drainParts(t, stream)
+		assert.Equal(t, []provider.StreamPartType{provider.PartStreamStart, provider.PartFinish}, types)
+		assert.Equal(t, WaitFinished, wait)
+	})
+
+	t.Run("pings do not restart the idle wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			parts := make(chan provider.StreamPart, 1)
+			stream, _ := establish(t, t.Context(), parts, testLimits())
+			defer close(parts)
+			done := make(chan Wait, 1)
+			go func() {
+				_, wait := stream.Next()
+				done <- wait
+			}()
+			synctest.Wait()
+			for range 3 {
+				time.Sleep(testTimeout / 4)
+				parts <- provider.StreamPart{Type: provider.PartPing}
+				synctest.Wait()
+			}
+			time.Sleep(testTimeout / 4)
+			synctest.Wait()
+			select {
+			case wait := <-done:
+				assert.Equal(t, WaitIdleTimeout, wait)
+			default:
+				t.Error("pings extended the Gateway idle wait")
+			}
+		})
 	})
 
 	t.Run("close after finish is finished", func(t *testing.T) {

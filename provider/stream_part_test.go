@@ -118,6 +118,9 @@ func TestStreamPart_Disposition(t *testing.T) {
 		{PartError, StreamNativeFailedFinish, `{"type":"error","disposition":"native-failed-finish"}`, false},
 		{PartError, "unknown", `{"type":"error","disposition":"unknown"}`, false},
 		{PartTextEnd, "", `{"type":"text-end"}`, true},
+		{PartPing, "", `{"type":"ping"}`, true},
+		{PartPing, StreamFatalFailure, `{"type":"ping","disposition":"fatal-stream-failure"}`, false},
+		{PartPing, StreamNativeFailedFinish, `{"type":"ping","disposition":"native-failed-finish"}`, false},
 	} {
 		t.Run(tc.wire, func(t *testing.T) {
 			part := StreamPart{Type: tc.partType, Disposition: tc.disposition}

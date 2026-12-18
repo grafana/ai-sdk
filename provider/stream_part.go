@@ -27,6 +27,7 @@ const (
 	PartStreamStart         StreamPartType = "stream-start"
 	PartResponseMeta        StreamPartType = "response-metadata"
 	PartFinish              StreamPartType = "finish"
+	PartPing                StreamPartType = "ping"
 	PartRaw                 StreamPartType = "raw"
 	PartError               StreamPartType = "error"
 	PartToolApprovalRequest StreamPartType = "tool-approval-request"

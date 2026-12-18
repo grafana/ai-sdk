@@ -11,9 +11,10 @@ import (
 
 func init() {
 	registerScenario("simple-text", handleSimpleText)
+	registerScenario("simple-text-with-ping", handleSimpleText)
 }
 
-type simpleTextModel struct{}
+type simpleTextModel struct{ ping bool }
 
 func (m *simpleTextModel) SpecificationVersion() string               { return "v4" }
 func (m *simpleTextModel) Provider() string                           { return "test" }
@@ -28,6 +29,9 @@ func (m *simpleTextModel) DoStream(_ context.Context, _ provider.CallOptions) (*
 		defer close(ch)
 		ch <- provider.StreamPart{Type: provider.PartTextStart, ID: "t1"}
 		ch <- provider.StreamPart{Type: provider.PartTextDelta, ID: "t1", Delta: "Hello, "}
+		if m.ping {
+			ch <- provider.StreamPart{Type: provider.PartPing}
+		}
 		ch <- provider.StreamPart{Type: provider.PartTextDelta, ID: "t1", Delta: "world!"}
 		ch <- provider.StreamPart{Type: provider.PartTextEnd, ID: "t1"}
 		ch <- provider.StreamPart{
@@ -40,7 +44,7 @@ func (m *simpleTextModel) DoStream(_ context.Context, _ provider.CallOptions) (*
 }
 
 func handleSimpleText(w http.ResponseWriter, r *http.Request) {
-	model := &simpleTextModel{}
+	model := &simpleTextModel{ping: r.PathValue("name") == "simple-text-with-ping"}
 	result := aisdk.StreamText(r.Context(), model,
 		aisdk.WithModelMessages(provider.UserText("hello")),
 	)

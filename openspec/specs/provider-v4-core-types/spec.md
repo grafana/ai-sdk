@@ -243,3 +243,12 @@ Provider-domain `StreamPart` SHALL carry an optional typed `Disposition` under J
 - **WHEN** a provider part crosses a pass-through wrapper or SDK-domain JSON round-trip
 - **THEN** a present disposition SHALL survive the round-trip without changing the part discriminator
 - **AND** SDK-domain JSON serialization and decoding SHALL reject an invalid disposition or a marker on the wrong part type
+
+### Requirement: Payload-free provider ping
+
+A streaming model SHALL be able to emit a `ping` part as a transient keep-alive, distinct from raw capture and model output.
+
+#### Scenario: Encode a provider ping
+
+- **WHEN** a provider emits a ping
+- **THEN** its V4 JSON representation SHALL be `{"type":"ping"}`

@@ -13,6 +13,7 @@ import (
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/grafana/ai-sdk/internal/sse"
 	"github.com/grafana/ai-sdk/internal/streamrecover"
+	"github.com/grafana/ai-sdk/provider"
 )
 
 const (
@@ -29,10 +30,11 @@ type messageStreamItem struct {
 	decodeErr  bool
 	rawValue   json.RawMessage
 	hasRaw     bool
+	ping       bool
 	frameBytes int
 }
 
-func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw bool) <-chan messageStreamItem {
+func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw, includePings bool) <-chan messageStreamItem {
 	items := make(chan messageStreamItem)
 	go func() {
 		defer close(items)
@@ -89,6 +91,13 @@ func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw 
 				continue
 			}
 			switch frame.Type {
+			case string(provider.PartPing), "":
+				if includePings {
+					var envelope struct {
+						Type provider.StreamPartType `json:"type"`
+					}
+					item.ping = json.Unmarshal(data, &envelope) == nil && envelope.Type == provider.PartPing
+				}
 			case "message", "message_start", "message_delta", "message_stop", "content_block_start", "content_block_delta", "content_block_stop":
 				var event sdk.BetaRawMessageStreamEventUnion
 				if err := json.Unmarshal(frame.Data, &event); err != nil {
@@ -96,6 +105,7 @@ func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw 
 					item.decodeErr = true
 				} else {
 					item.event = &event
+					item.ping = includePings && frame.Type == "message" && event.Type == string(provider.PartPing)
 				}
 			}
 			if !send(item) || item.err != nil {
@@ -123,7 +133,7 @@ func preflightMessageStream(ctx context.Context, items <-chan messageStreamItem,
 			if item.err != nil {
 				return nil, wrapInitialStreamError(item.err, body)
 			}
-			if item.hasRaw || item.event != nil {
+			if item.hasRaw || item.ping || item.event != nil {
 				buffered = append(buffered, item)
 			}
 			frames++

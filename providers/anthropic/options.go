@@ -46,6 +46,7 @@ const (
 type AnthropicOptions struct {
 	Thinking               *ThinkingConfig      `json:"thinking,omitempty"`
 	StructuredOutputMode   StructuredOutputMode `json:"structuredOutputMode,omitempty"`
+	IncludePings           *bool                `json:"includePings,omitempty"`
 	DisableParallelToolUse *bool                `json:"disableParallelToolUse,omitempty"`
 	Effort                 string               `json:"effort,omitempty"` // "low", "medium", "high", "xhigh", "max"
 	Betas                  []string             `json:"betas,omitempty"`

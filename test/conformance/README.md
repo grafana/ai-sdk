@@ -288,7 +288,10 @@ execution overview under `providerMetadata.gateway.execution` to unary results
 and streamed finish parts, with its routing summary under `gateway.routing`.
 When the overview is present, the gateway lane removes only those two keys
 before comparing against the direct goldens, as registered in `upstream.yaml`
-(`gateway-execution-overview-metadata`). All other content and metadata remain
+(`gateway-execution-overview-metadata`). The Gateway also omits typed provider
+pings, so its lane removes those parts from the direct expectation only
+(`gateway-provider-stream-ping`). Actual typed pings are unexpected, and raw
+ping payloads are still compared. All other content and metadata remain
 subject to the existing comparisons. The matrix is an executable compatibility backlog: a red row
 blocks merging until the underlying compatibility work lands or a reviewed
 contract decision defines an equivalence. Intentional metadata or privacy

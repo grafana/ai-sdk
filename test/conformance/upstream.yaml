@@ -297,6 +297,13 @@ knownGaps:
       call and may reuse a valid exchanged token. Direct access-token and
       service-account constructors take fixed strings; unlike Vercel Gateway
       apiKey, those Grafana flows do not accept a credential callback.
+  - id: gateway-provider-stream-ping
+    surface: conformance-gateway
+    status: documented-deviation
+    description: The Gateway discards typed provider pings before adapter
+      projection. Gateway provider-part comparisons remove typed ping parts
+      from direct expectations only. Raw parts remain compared, including
+      raw ping payloads, and actual typed pings are not accepted.
   - id: gateway-execution-overview-metadata
     surface: conformance-gateway
     status: documented-deviation
@@ -450,16 +457,6 @@ knownGaps:
       replaces the whole prompt, taking precedence over configured instructions
       and PrepareStepResult.System. A replacement containing system messages
       requires an explicit trust opt-in.
-  - id: provider-stream-ping
-    surface: provider-contract
-    status: gap
-    description: Go does not yet expose upstream's opt-in provider stream keep-alive
-      part. Tracked by grafana/ai-sdk#810.
-    providerShapeException:
-      version: 4.0.40
-      check: stream part
-      direction: upstream-only
-      value: ping
   - id: realtime-model-surface
     surface: provider-contract
     status: gap

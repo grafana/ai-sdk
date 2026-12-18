@@ -364,7 +364,7 @@ func translateToChunksWithMetadata(part TextStreamPart, cfg uiMessageStreamConfi
 		return []UIMessageChunk{{Type: ChunkReasoningFile, URL: p.File.DataURL(), MediaType: p.File.MediaType, ProviderMetadata: p.ProviderMetadata}}
 	case StreamError:
 		return []UIMessageChunk{{Type: ChunkError, ErrorText: errorText(p.Error, cfg)}}
-	case StreamRaw:
+	case StreamPing, StreamRaw:
 		return nil // not sent to wire
 	case StreamCustom:
 		return []UIMessageChunk{{Type: ChunkCustom, Kind: p.Kind, ProviderMetadata: p.ProviderMetadata}}
@@ -1323,6 +1323,10 @@ loop:
 			}
 			step.ProviderMetadata = part.ProviderMetadata
 
+		case provider.PartPing:
+			tsp := StreamPing{}
+			r.emit(tsp)
+			r.callOnChunk(cfg, tsp)
 		case provider.PartRaw:
 			tsp := StreamRaw{RawValue: part.RawValue}
 			r.emit(tsp)
