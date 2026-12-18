@@ -339,14 +339,14 @@ func buildInferenceConfig(modelID string, opts provider.CallOptions, isAnthropic
 	}
 	if opts.Temperature != nil && !rejectsSampling {
 		t := *opts.Temperature
-		if t > 1 && (!isOpenAIModel(modelID) || isOpenAIGptOSSModel(modelID)) {
+		if t > 1 && (!isOpenAIModel(modelID) || isOpenAIGptOSSModel(modelID)) && !isAmazonErgoModel(modelID) {
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "temperature",
 				Details: fmt.Sprintf("%v exceeds bedrock maximum of 1.0. clamped to 1.0", t),
 			})
 			t = 1
-		} else if t < 0 && (!isOpenAIModel(modelID) || isOpenAIGptOSSModel(modelID)) {
+		} else if t < 0 && (!isOpenAIModel(modelID) || isOpenAIGptOSSModel(modelID)) && !isAmazonErgoModel(modelID) {
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "temperature",
@@ -404,7 +404,7 @@ func buildInferenceConfig(modelID string, opts provider.CallOptions, isAnthropic
 		}
 	}
 
-	if isOpenAIModel(modelID) {
+	if isOpenAIModel(modelID) || isAmazonErgoModel(modelID) {
 		for _, feature := range []struct {
 			name    string
 			present bool
@@ -418,7 +418,7 @@ func buildInferenceConfig(modelID string, opts provider.CallOptions, isAnthropic
 				feature.clear()
 				warnings = append(warnings, provider.Warning{
 					Type: provider.WarnUnsupported, Feature: feature.name,
-					Details: fmt.Sprintf("%s is not supported by this OpenAI model on the Converse API", feature.name),
+					Details: fmt.Sprintf("%s is not supported by this model on the Converse API", feature.name),
 				})
 			}
 		}
@@ -607,7 +607,7 @@ func resolveReasoningConfig(modelID string, isAnthropic bool, reasoning provider
 			return cloneReasoningConfig(explicit)
 		}
 	}
-	if !isAnthropic && !isOpenAIModel(modelID) && !isNova && explicit == nil {
+	if !isAnthropic && !isOpenAIModel(modelID) && !isAmazonErgoModel(modelID) && !isNova && explicit == nil {
 		*warnings = append(*warnings, provider.Warning{
 			Type:    provider.WarnUnsupported,
 			Feature: "reasoning",
@@ -737,7 +737,7 @@ func reasoningEffort(modelID string, isAnthropic bool, reasoning provider.Reason
 		}
 	case provider.ReasoningLow, provider.ReasoningMedium, provider.ReasoningHigh:
 	case provider.ReasoningXHigh:
-		if !passThrough {
+		if !passThrough && (isAnthropic || !isAmazonErgoModel(modelID)) {
 			mapped = provider.ReasoningHigh
 			if isAnthropic {
 				caps := getAnthropicReasoningCapabilities(modelID)
@@ -770,7 +770,7 @@ func applyNonAnthropicEffort(addFields map[string]any, modelID string, isAnthrop
 	if isAnthropic || rc == nil || rc.MaxReasoningEffort == "" {
 		return false
 	}
-	if isOpenAIModel(modelID) {
+	if isOpenAIModel(modelID) || isAmazonErgoModel(modelID) {
 		if isOpenAIGptOSSModel(modelID) {
 			addFields["reasoning_effort"] = rc.MaxReasoningEffort
 		} else {
