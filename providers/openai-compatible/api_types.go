@@ -37,7 +37,8 @@ func (m chatMessage) MarshalJSON() ([]byte, error) {
 type chatContentPart struct {
 	Type        string                     `json:"type"`
 	Text        *string                    `json:"text,omitempty"`
-	ImageURL    *imageURLPart              `json:"image_url,omitempty"`
+	ImageURL    *mediaURLPart              `json:"image_url,omitempty"`
+	VideoURL    *mediaURLPart              `json:"video_url,omitempty"`
 	InputAudio  *inputAudioPart            `json:"input_audio,omitempty"`
 	File        *filePart                  `json:"file,omitempty"`
 	ExtraFields map[string]json.RawMessage `json:"-"`
@@ -48,7 +49,7 @@ func (p chatContentPart) MarshalJSON() ([]byte, error) {
 	return marshalWithExtra(alias(p), p.ExtraFields, "")
 }
 
-type imageURLPart struct {
+type mediaURLPart struct {
 	URL string `json:"url"`
 }
 

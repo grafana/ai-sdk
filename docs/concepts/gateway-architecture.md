@@ -27,8 +27,8 @@ follows the Gateway plugin backend in `ai-gateway/pkg`. For setup, see
 
 The shipped plugin backend accepts **ProviderWire V4**, used by the Go Grafana provider
 and server-side Vercel Gateway client, a **Chat Completions subset** for
-official OpenAI clients, OpenCode, and Pi, a **Responses subset** for clients of
-the OpenAI Responses API, and an **Anthropic Messages subset** for
+official OpenAI clients, OpenCode, and Pi, a **Responses subset** for clients
+of the OpenAI Responses API, and an **Anthropic Messages subset** for
 official Anthropic clients and Claude Code. These are separate adapters over one execution runtime.
 Neither is the
 browser UI message stream protocol. A Go application can consume Gateway output
@@ -47,6 +47,7 @@ flowchart LR
   end
   claude[Local Claude Code]
   opencode[Local OpenCode or Pi]
+  codex[Local Codex]
   admin[Grafana catalog page]
   signedIn[Signed-in Grafana user]
   setup[Connect coding agent in Grafana]
@@ -67,7 +68,7 @@ flowchart LR
       chat[Chat Completions decoder and response encoder]
       responses[Responses decoder and response encoder]
       messages[Anthropic Messages decoder and response encoder]
-      anthropicmodels[Anthropic model list: paging and response encoder]
+      modelList[Catalog model list: Anthropic or OpenAI response]
     end
     subgraph shared[Model selection and execution]
       runtime[Execution runtime]
@@ -100,14 +101,16 @@ flowchart LR
   msgclient --> host
   claude -->|Catalog model discovery and Messages with bearer token| host
   opencode -->|Catalog Chat Completions with bearer token| host
+  codex -->|Catalog Responses with bearer token| host
   admin -->|Request health or open model suggestions| host
   signedIn --> setup
   setup --> catalogRead
   setup --> appEnabled
   setup -.->|User follows CLI setup link| cliSetup
-  setup -->|Key management with Grafana session and invoke access| host
+  setup -->|Key management and served model listing with Grafana session| host
   setup -.->|User copies personal configuration| claude
   setup -.->|User copies config with explicit model IDs| opencode
+  setup -.->|User copies TOML with one default model| codex
   host -->|Verified user only| keys
   keys -->|Use the plugin issuer for the stack| issuerapi
   host --> health
@@ -123,9 +126,9 @@ flowchart LR
   host -->|namespace inference| chat --> runtime
   host -->|namespace inference| responses --> runtime
   host -->|namespace inference| messages --> runtime
-  host -->|catalog model list| anthropicmodels
-  anthropicmodels -->|same listing as discovery| stack
-  anthropicmodels --> inventory
+  host -->|catalog model list| modelList
+  modelList -->|same listing as discovery| stack
+  modelList --> inventory
   host -->|catalog inference after parent and access checks| catalogIngress
   catalogIngress --> pw
   catalogIngress --> chat
@@ -181,18 +184,19 @@ The Grafana [Connect coding agent page](../guides/connect-coding-agents.md)
 uses the browser's Grafana session to list catalogs and, where issuance is
 available, manage the user's key. Otherwise it accepts only a manually supplied
 service account token. It holds the new or pasted token only on the page and
-produces copyable local configuration. The browser doesn't call model endpoints
-to verify the setup. In Cloud, the page checks whether the Agent Observability
+produces copyable local configuration. The browser doesn't send inference
+requests to verify the setup. In Cloud, the page checks whether the Agent Observability
 app is enabled before offering usage tracking. The recording choice changes
 only local configuration: it marks which producer should record usage and
-adds Pi session hints for Gateway recording. The catalog controls whether
-client recording can replace Gateway recording; neither mode changes the
-credential or inference route.
+adds agent markers for Pi and Codex in Gateway mode. The catalog controls
+whether client recording can replace Gateway recording; neither mode changes
+the credential or inference route.
 
-Claude Code discovers models through the Anthropic model list. OpenCode and Pi
-use the IDs from the browser's existing catalog listing, copied into their
-configuration. All three send inference requests with the token as a bearer
-credential. See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
+Claude Code discovers models through the Anthropic model list. For OpenCode,
+Pi, and Codex, the browser reads the same catalog listing with the signed-in
+user's session. It copies the complete list for OpenCode and Pi and one chosen
+default for Codex. All four use a bearer token for inference.
+See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
 
 The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
 stores their objects, and catalog provider keys, itself, and asks the plugin's
@@ -206,8 +210,8 @@ Grafana reads the catalog as the caller, runs the route's declared access check
 `aigateway:modelinvoker` role grants discovery and invocation;
 `aigateway:catalogwriter` grants health and provider inventory. Chat checks `modelcatalogs/chat-completions`
 even though its route tail is `v1/chat/completions`, Responses checks
-`modelcatalogs/responses`, and the Anthropic model
-list (`v1/models`) checks `modelcatalogs/config`, the check discovery declares. Grafana then decrypts the
+`modelcatalogs/responses`, and the catalog model list (`v1/models`) checks
+`modelcatalogs/config`, the check discovery declares. Grafana then decrypts the
 keys and passes the object, its resource
 version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
@@ -236,11 +240,12 @@ Host failures use a closed set of categories (permission, internal, catalog conf
 discovery unsupported), which each adapter writes in its own format. Discovery
 is host-owned: the host lists the catalog for configured callers and returns the
 BYOK-discovery error for BYOK callers, and the adapter only projects the listed
-models into its document. The Anthropic model list is the one adapter that also
-takes the host's stack-catalog lister: it pages and encodes the listing that
-`config` uses, so Claude Code's `GET v1/models?limit=1000` gets the IDs `config`
-lists, plus an entry for each alias, from the same inventory cache. It does not
-redirect that request. The
+models into its document. The catalog model-list adapter uses the host's
+stack-catalog lister and the same inventory cache as `config`. Both formats
+add an entry for each alias. With `anthropic-version`, Claude Code's
+`GET v1/models?limit=1000` receives a paginated Anthropic response without a
+redirect. Without the header, the route returns the full effective list in
+OpenAI format. The
 [host contract](../../ai-gateway/internal/host/doc.go) lists what an adapter
 supplies and what the host provides. The plugin host owns transport and any
 operational endpoints, so there are no separate listeners and no `/live`,
@@ -282,8 +287,9 @@ compatible.
 
 The Responses adapter serves `POST /v1/responses` for clients of the OpenAI
 Responses API, as a subset that requires `store: false` and keeps no response
-state. An outbound Responses provider does not establish Codex support; that
-client needs its own end-to-end evidence.
+state. The [Codex preview recipe](../guides/connect-coding-agents.md#configure-and-start-codex)
+targets this inbound adapter and requires a Codex-compatible Gateway build.
+See the [Responses deployment limits](../guides/openai-responses.md#access).
 
 ## Follow one request
 
@@ -342,6 +348,8 @@ sequenceDiagram
    `x-claude-code-session-id` and optional `x-claude-code-request-class`.
    Chat Completions accepts `x-opencode-session-id` for OpenCode or
    `x-session-affinity` with the exact `X-Grafana-Coding-Agent: pi` marker.
+   Responses accepts Codex's `session-id` with the exact
+   `X-Grafana-Coding-Agent: codex` marker.
    A request class alone does not enable grouping or identify a user turn.
    A call with both valid Chat Completions profiles stays generic.
    The validated snapshot stays in private Go context; raw hints do not enter
@@ -672,7 +680,7 @@ The default metric profile is fixed:
 | Instrument | Allowed dimensions |
 | --- | --- |
 | `gen_ai.client.operation.duration` | Operation name, closed error classification |
-| `gen_ai.client.token.usage` | Operation name, input/output token type, constant `inclusive` semantics, and optional base agent (`claude-code`, `opencode`, `pi`) |
+| `gen_ai.client.token.usage` | Operation name, input/output token type, constant `inclusive` semantics, and optional base agent (`claude-code`, `opencode`, `pi`, `codex`) |
 | `gen_ai.client.time_to_first_token` | Operation name |
 | `grafana.gateway.catalog.call.count` | Catalog name, terminal candidate position and outcome |
 | `grafana.gateway.catalog.attempt.count` | Catalog name, attempted candidate position and outcome |

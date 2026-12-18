@@ -175,5 +175,6 @@ func chatMetadataError(endpoint string, err error) *provider.APICallError {
 	return provider.NewAPICallError(provider.APICallErrorOptions{
 		Message: fmt.Sprintf("openai-compatible: decoding chat metadata: %v", err),
 		URL:     endpoint, IsRetryable: &retryable, Cause: err,
+		Stream: &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
 	})
 }

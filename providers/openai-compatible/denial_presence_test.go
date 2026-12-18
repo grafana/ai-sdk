@@ -1,9 +1,10 @@
 package openaicompatible
 
 import (
+	"testing"
+
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestDenialReasonPresence(t *testing.T) {
@@ -13,7 +14,7 @@ func TestDenialReasonPresence(t *testing.T) {
 		if reason != nil {
 			want = *reason
 		}
-		got, err := toolResultOutputString(output)
+		got, err := convertToolResultOutput(output, defaultProviderName, false)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	}

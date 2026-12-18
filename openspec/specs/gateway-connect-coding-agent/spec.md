@@ -8,7 +8,7 @@ Guide a Grafana user through configuring a local coding agent to use a Gateway m
 
 ### Requirement: Catalog agent setup
 
-The Gateway app SHALL expose a Connect coding agent page marked Preview until the stock clients have been verified in the supported environments. It SHALL offer Claude Code, OpenCode, and Pi and mark the other planned agents as unavailable. An agent choice SHALL change only the instructions, not key scope. The page SHALL NOT run inference or claim it verified a connection.
+The Gateway app SHALL expose a Connect coding agent page marked Preview until the stock clients have been verified in the supported environments. It SHALL offer Claude Code, OpenCode, Pi, and Codex. An agent choice SHALL change only the instructions, not key scope. The page SHALL NOT run inference or claim it verified a connection.
 
 #### Scenario: User selects a catalog
 
@@ -60,31 +60,30 @@ The page SHALL offer copyable shell exports and a `~/.claude/settings.json` envi
 - **AND** it SHALL offer troubleshooting for invalid credentials, missing permissions, and unknown models
 
 ### Requirement: Copy OpenCode configuration
-
-The page SHALL offer OpenCode JSON in the native provider format for Chat Completions at the selected catalog URL plus `/v1`. The JSON SHALL reference the Gateway token through an environment variable, never include its value, and list the selected catalog's configured model IDs and display names as literal data, not config substitutions. The page SHALL offer a separate copyable token export.
+The page SHALL offer OpenCode JSON in the native provider format for Chat Completions at the selected catalog URL plus `/v1`. The JSON SHALL reference the Gateway token through an environment variable, never include its value, and list the selected catalog's served model IDs and display names as literal data, not config substitutions. The page SHALL offer a separate copyable token export.
 
 #### Scenario: Start with a configured catalog model
 
-- **WHEN** a token and a selected catalog with configured models are available
+- **WHEN** a token and a selected catalog with served models are available
 - **THEN** the page SHALL explain where to put the JSON and how to select a model with `/models` in OpenCode
 
 #### Scenario: The catalog lists no configured models
 
-- **WHEN** the selected catalog has no configured model entries
+- **WHEN** the selected catalog's model listing is empty
 - **THEN** the page SHALL explain that there is no configured model to copy and link to manual model instructions rather than emitting a placeholder configuration
 
 ### Requirement: Copy Pi configuration
 
-The page SHALL offer Pi JSON in the native `models.json` provider format for Chat Completions at the selected catalog URL plus `/v1`. The JSON SHALL reference `$GRAFANA_AI_GATEWAY_TOKEN`, never include the token value, and list the selected catalog's configured model IDs and display names. The page SHALL offer the token as a separate copyable shell export.
+The page SHALL offer Pi JSON in the native `models.json` provider format for Chat Completions at the selected catalog URL plus `/v1`. The JSON SHALL reference `$GRAFANA_AI_GATEWAY_TOKEN`, never include the token value, and list the selected catalog's served model IDs and display names. The page SHALL offer the token as a separate copyable shell export.
 
 #### Scenario: Start with a configured catalog model
 
-- **WHEN** a token and a selected catalog with configured models are available
+- **WHEN** a token and a selected catalog with served models are available
 - **THEN** the page SHALL explain where to merge the JSON and how to select a model in Pi
 
 #### Scenario: The catalog lists no configured models
 
-- **WHEN** the selected catalog has no configured model entries
+- **WHEN** the selected catalog's model listing is empty
 - **THEN** the page SHALL link to instructions for adding a served model ID manually instead of generating a placeholder configuration
 - **AND** if a token is available, the page SHALL still offer its shell export
 
@@ -97,6 +96,7 @@ The page SHALL default to Gateway recording for Grafana Cloud where Agent Observ
 - **WHEN** the page knows the Agent Observability app is enabled on a Cloud stack and can generate a recipe for the selected agent and catalog
 - **THEN** the default recipe SHALL include `X-Grafana-Coding-Agent-Capture: gateway` in the agent's native configuration
 - **AND** Pi SHALL also receive `X-Grafana-Coding-Agent: pi`, `compat.sendSessionAffinityHeaders: true`, and `compat.sessionAffinityFormat: "openai-nosession"`
+- **AND** Codex SHALL also receive `X-Grafana-Coding-Agent: codex`
 - **AND** the page SHALL say no installation is needed and warn that any installed capture must be disabled to avoid recording twice
 
 #### Scenario: Client recording is permitted
@@ -119,5 +119,36 @@ The page SHALL default to Gateway recording for Grafana Cloud where Agent Observ
 #### Scenario: Usage tracking is unavailable
 
 - **WHEN** the stack is self-hosted or the Agent Observability app is not confirmed enabled within the initial check
-- **THEN** the page SHALL show no usage tracking modes and SHALL omit the tracking headers and Pi compatibility additions for that visit
-- **AND** the existing manual model paths SHALL remain unchanged when OpenCode or Pi cannot generate a recipe
+- **THEN** the page SHALL show no usage tracking modes and SHALL omit the tracking headers and agent-specific additions for that visit
+- **AND** the existing manual model paths SHALL remain unchanged when an agent cannot generate a recipe
+
+### Requirement: Snapshot served models
+
+The page SHALL export every entry from the selected catalog's Anthropic `GET /v1/models` listing for OpenCode and Pi, including fixed models, aliases, and discovered models returned by the listing. For Codex, the page SHALL offer those same entries in the default model selector and export only the selected ID. It SHALL request all pages with the signed-in user's session and keep the ordering stable. The listing SHALL NOT use the setup token or run inference.
+
+#### Scenario: Listing pending
+
+- **WHEN** the page has not finished loading the selected catalog's listing for OpenCode, Pi, or Codex
+- **THEN** it SHALL show a loading placeholder and SHALL NOT offer the configuration
+
+#### Scenario: Listing fails
+
+- **WHEN** a page of the selected catalog's listing fails
+- **THEN** the page SHALL show a short error and offer retry from the first page, without offering partial or stale configuration
+
+### Requirement: Copy Codex configuration
+
+The page SHALL offer a Codex provider for Responses at the selected catalog URL plus `/v1`. The TOML SHALL reference the shared Gateway token environment variable and never include its value. The token SHALL be offered as a separate shell export.
+
+#### Scenario: Default model selection
+
+- **WHEN** a token and a selected catalog with served models are available
+- **THEN** the page SHALL offer one default model selector, initialized to the first listed model from that catalog
+- **AND** choosing a different served model SHALL change only the TOML `model` value
+- **AND** the page SHALL explain where to merge the TOML and how to start Codex, including the agento11y launcher and hook trust step in CLI mode
+
+#### Scenario: The catalog lists no served models
+
+- **WHEN** the selected catalog's model listing is empty
+- **THEN** the page SHALL link to manual model instructions instead of generating placeholder TOML
+- **AND** if a token is available, the page SHALL still offer its shell export

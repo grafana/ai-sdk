@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -49,12 +50,25 @@ func run() error {
 	routeDeadline := flag.Duration("route-deadline", 0, "deadline of each forwarded route call, as a platform route deadline; 0 disables it")
 	manifest := flag.String("manifest", "", "app manifest JSON describing served kinds and operations")
 	honorLongRunning := flag.Bool("honor-long-running", false, "skip the simulated route deadline for marked manifest operations")
+	certFile := flag.String("tls-cert", "", "loopback server certificate PEM")
+	keyFile := flag.String("tls-key", "", "loopback server key PEM")
 	flag.Parse()
 	if *binary == "" {
 		return errors.New("--plugin is required")
 	}
 	if *honorLongRunning && *manifest == "" {
 		return errors.New("--honor-long-running requires --manifest")
+	}
+	if (*certFile == "") != (*keyFile == "") {
+		return errors.New("--tls-cert and --tls-key must be set together")
+	}
+	var certificate tls.Certificate
+	if *certFile != "" {
+		var err error
+		certificate, err = tls.LoadX509KeyPair(*certFile, *keyFile)
+		if err != nil {
+			return fmt.Errorf("loading loopback TLS key pair: %w", err)
+		}
 	}
 	served, err := manifestVersion(*manifest)
 	if err != nil {
@@ -124,9 +138,14 @@ func run() error {
 		return err
 	}
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	scheme := "http"
+	if *certFile != "" {
+		scheme = "https"
+		listener = tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12})
+	}
 	go func() { _ = server.Serve(listener) }()
 	ready := map[string]string{
-		"url":         "http://" + listener.Addr().String(),
+		"url":         scheme + "://" + listener.Addr().String(),
 		"routePrefix": "/apis/" + group + "/" + version + "/namespaces/" + *namespace,
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(ready); err != nil {
