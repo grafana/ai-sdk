@@ -69,6 +69,27 @@ for text/file projection.
 
 If both message options are supplied, `WithModelMessages` takes precedence.
 
+## Migrate system messages out of conversation history
+
+Text generation, Agent calls, and structured-output helpers now reject system
+messages in conversation history by default. The check runs after UI
+conversion: a system UI message with neither text nor provider metadata is
+already omitted by conversion.
+
+- Move application-owned instruction text to `WithInstructions` (or
+  `WithSystem` / `WithSystemMessages`). With `PrepareStepResult.Messages` unset,
+  `PrepareStepResult.System` replaces all system-role messages in the step's
+  prompt, including any allowed history entries. A non-nil
+  `PrepareStepResult.Messages` replaces the whole prompt, including any
+  configured instructions or `System` override.
+- If trusted history or a full step replacement needs to contain system
+  messages, pass `WithAllowSystemInMessages(true)` on the call. For an Agent,
+  pass it through `WithToolLoopAgentOptions` for reusable settings or
+  `WithAgentOptions` for a single call. Do not enable it for untrusted client
+  history.
+- Direct provider calls and the Gateway's native Chat Completions, Responses,
+  and Anthropic Messages routes keep their existing system-message behavior.
+
 ## Persist conversations
 
 For a React chat application, persist complete `UIMessage` values. They retain

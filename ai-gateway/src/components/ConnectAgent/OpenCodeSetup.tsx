@@ -1,13 +1,13 @@
 import React from 'react';
 import { Stack, Text } from '@grafana/ui';
+import { ServedCatalogModel } from '../../api/modelCatalogs';
 import { CodeSnippet } from '../CodeSnippet/CodeSnippet';
-import { CatalogSelection } from './CatalogPicker';
 import { GATEWAY_TOKEN_ENV, gatewayTokenExport } from './shell';
 import { CAPTURE_HEADER, CaptureMode } from './captureMode';
 
 interface Props {
   catalogURL: string;
-  models: CatalogSelection['models'];
+  models: ServedCatalogModel[];
   token: string;
   captureMode: CaptureMode | undefined;
 }

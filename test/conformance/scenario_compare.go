@@ -26,7 +26,7 @@ func (l *comparisonLog) Errorf(format string, args ...any) {
 
 // CompareScenario compares a scenario result with the fixture's direct
 // expectations. The gateway lane additionally applies the
-// gateway-execution-overview-metadata equivalence registered in upstream.yaml.
+// registered Gateway projection equivalences in upstream.yaml.
 func CompareScenario(tc TestCase, result ScenarioResult, requests []RequestSnapshot, gateway bool) ([]string, error) {
 	dir := tc.Dir
 	cfg, err := LoadConfig(filepath.Join(dir, "config.yaml"))
@@ -60,7 +60,7 @@ func CompareScenario(tc TestCase, result ScenarioResult, requests []RequestSnaps
 		if gateway {
 			actualParts = withoutGatewayFinishOverview(actualParts)
 		}
-		if err := compareProviderParts(log, filepath.Join(dir, providerPartsFile), actualParts, providerPartsProviders[tc.Provider]); err != nil {
+		if err := compareProviderParts(log, filepath.Join(dir, providerPartsFile), actualParts, providerPartsProviders[tc.Provider], gateway); err != nil {
 			return nil, err
 		}
 	}
@@ -181,7 +181,7 @@ func withoutGatewayOverview(result map[string]any) map[string]any {
 	return result
 }
 
-func compareProviderParts(log *comparisonLog, path string, actual []providerPartsCall, required bool) error {
+func compareProviderParts(log *comparisonLog, path string, actual []providerPartsCall, required, gateway bool) error {
 	expected, err := loadExpectedProviderParts(path)
 	if !required && os.IsNotExist(err) {
 		return nil
@@ -189,7 +189,7 @@ func compareProviderParts(log *comparisonLog, path string, actual []providerPart
 	if err != nil {
 		return err
 	}
-	if mismatch := providerPartsMismatch(expected, actual); mismatch != "" {
+	if mismatch := providerPartsMismatchInLane(expected, actual, gateway); mismatch != "" {
 		log.Errorf("provider parts differ from upstream: %s", mismatch)
 	}
 	return nil

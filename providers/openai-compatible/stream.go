@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/grafana/ai-sdk/internal/sse"
+	"github.com/grafana/ai-sdk/internal/streamerror"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -79,8 +80,16 @@ func (m *model) runStream(ctx context.Context, endpoint string, requestBody []by
 			return
 		}
 		if err != nil {
-			state.emitError(streamDecodeError(endpoint, err))
-			state.flush(errors.Is(err, sse.ErrEventTooLarge))
+			oversized := errors.Is(err, sse.ErrEventTooLarge)
+			origin := provider.StreamErrorTransport
+			if oversized {
+				origin = provider.StreamErrorDecode
+			}
+			apiErr := streamDecodeError(endpoint, err)
+			apiErr.Stream = &provider.StreamErrorDetails{Origin: origin}
+			state.errorEmitted = true
+			state.emitStreamError(apiErr, provider.StreamFatalFailure)
+			state.flush(oversized)
 			return
 		}
 		if string(data) == "[DONE]" {
@@ -100,22 +109,13 @@ func (m *model) runStream(ctx context.Context, endpoint string, requestBody []by
 			}
 		}
 
-		errorData, errorMessage, hasError, err := streamError(data)
+		apiErr, err := decodeStreamError(data, endpoint, requestBody, headers)
 		if err != nil {
 			state.emitRecoverableError(streamDecodeError(endpoint, err))
 			continue
 		}
-		if hasError {
-			retryable := false
-			state.emitProviderError(provider.NewAPICallError(provider.APICallErrorOptions{
-				Message:           errorMessage,
-				URL:               endpoint,
-				RequestBodyValues: json.RawMessage(append([]byte(nil), requestBody...)),
-				ResponseHeaders:   cloneHeaders(headers),
-				ResponseBody:      string(data),
-				IsRetryable:       &retryable,
-				Data:              errorData,
-			}))
+		if apiErr != nil {
+			state.emitRecoverableError(apiErr)
 			continue
 		}
 
@@ -187,22 +187,43 @@ func validateStreamChunk(chunk chatCompletionResponse) error {
 	return nil
 }
 
-func streamError(data []byte) (json.RawMessage, string, bool, error) {
+func decodeStreamError(data []byte, endpoint string, requestBody []byte, headers http.Header) (*provider.APICallError, error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(data, &envelope); err != nil {
-		return nil, "", false, err
+		return nil, err
 	}
 	raw, ok := envelope["error"]
 	if !ok {
-		return nil, "", false, nil
+		return nil, nil
 	}
 
-	copied := json.RawMessage(append([]byte(nil), raw...))
-	var payload openAIErrorPayload
-	if err := json.Unmarshal(raw, &payload); err == nil && payload.Message != "" {
-		return copied, "openai: " + payload.Message, true, nil
+	opts := provider.APICallErrorOptions{
+		Message: "openai: stream error: " + string(raw), URL: endpoint,
+		RequestBodyValues: json.RawMessage(append([]byte(nil), requestBody...)), ResponseHeaders: cloneHeaders(headers),
+		ResponseBody: string(data), Data: raw,
 	}
-	return copied, "openai: stream error: " + string(raw), true, nil
+	var legacy openAIErrorPayload
+	if json.Unmarshal(raw, &legacy) == nil && legacy.Message != "" {
+		opts.Message = "openai: " + legacy.Message
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		opts.Cause = err
+	} else {
+		selected, _ := json.Marshal(streamerror.SelectFields(fields, "message", "type", "code", "param"))
+		var payload streamerror.Payload
+		if err := json.Unmarshal(selected, &payload); err != nil {
+			opts.Cause = err
+		} else if !payload.Valid() {
+			opts.Cause = errors.New("openai: invalid stream error payload")
+		} else {
+			opts.Stream = payload.Details(selected, 0, nil)
+		}
+	}
+	if opts.Cause != nil {
+		opts.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
+	}
+	return provider.NewAPICallError(opts), nil
 }
 
 func (s *streamState) handleChoice(choice chatChoice) bool {
@@ -515,27 +536,25 @@ func (s *streamState) finishToolCall(tc *streamToolCall) bool {
 	return true
 }
 
-func (s *streamState) emitProviderError(err *provider.APICallError) {
-	s.finishReason = provider.FinishReason{Unified: provider.FinishReasonError}
-	s.rawFinishReason = nil
-	s.finishReasonSet = true
-	_ = sendStreamPart(s.ctx, s.out, provider.StreamPart{
-		Type:         provider.PartError,
-		APICallError: err,
-	})
-}
-
 func (s *streamState) emitError(err *provider.APICallError) {
 	s.errorEmitted = true
 	s.emitRecoverableError(err)
 }
 
 func (s *streamState) emitRecoverableError(err *provider.APICallError) {
+	s.emitStreamError(err, "")
+}
+
+func (s *streamState) emitStreamError(err *provider.APICallError, disposition provider.StreamDisposition) {
+	if err.Stream == nil {
+		err.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
+	}
 	s.finishReason = provider.FinishReason{Unified: provider.FinishReasonError}
 	s.rawFinishReason = nil
 	s.finishReasonSet = true
 	_ = sendStreamPart(s.ctx, s.out, provider.StreamPart{
 		Type:         provider.PartError,
+		Disposition:  disposition,
 		APICallError: err,
 	})
 }

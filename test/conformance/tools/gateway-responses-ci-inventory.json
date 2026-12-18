@@ -1,0 +1,8 @@
+[
+  { "id": "inbound/simple-text/openai-responses/openai-go", "turns": 1 },
+  { "id": "inbound/simple-text/openai-responses/openai-node", "turns": 1 },
+  { "id": "inbound/tool-call/openai-responses/openai-go", "turns": 2 },
+  { "id": "inbound/tool-call/openai-responses/openai-node", "turns": 2 },
+  { "id": "inbound/structured-json-output/openai-responses/openai-go", "turns": 1 },
+  { "id": "inbound/structured-json-output/openai-responses/openai-node", "turns": 1 }
+]

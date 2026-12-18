@@ -126,22 +126,27 @@ v1alpha1: {
 			"x-grafana-declared-authz-subresource": "config"
 			"x-grafana-declared-authz-verb":        "get"
 			parameters: [{
+				name:        "anthropic-version"
+				in:          "header"
+				description: "Selects Anthropic List Models when present; otherwise returns OpenAI List Models"
+				schema:      {type: "string"}
+			}, {
 				name:        "limit"
 				in:          "query"
-				description: "Number of models per page, from 1 to 1000. Defaults to 20"
+				description: "Anthropic only: models per page, from 1 to 1000. Defaults to 20"
 				schema:      {type: "integer"}
 			}, {
 				name:        "after_id"
 				in:          "query"
-				description: "Return the page after this model ID"
+				description: "Anthropic only: return the page after this model ID"
 				schema:      {type: "string"}
 			}, {
 				name:        "before_id"
 				in:          "query"
-				description: "Return the page before this model ID"
+				description: "Anthropic only: return the page before this model ID"
 				schema:      {type: "string"}
 			}]
-			responses: default: description: "Anthropic List Models response for the catalog"
+			responses: default: description: "Anthropic or OpenAI List Models response for the catalog"
 		}
 		"/namespaces/{namespace}/modelcatalogs/{name}/available-models": post: {
 			operationId:                            "listModelCatalogProviderModels"

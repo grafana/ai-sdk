@@ -41,6 +41,35 @@ Retries are disabled in these examples so callers can distinguish one client
 request from the Gateway's configured fallback attempts. Choose any client
 retry policy with the application's side effects and overall deadline in mind.
 
+## List models
+
+Use the same catalog base URL and credentials with `client.Models.List(ctx)`
+in Go or `client.models.list()` in TypeScript. With no `anthropic-version`
+header, `GET v1/models` returns the OpenAI list format:
+
+```json
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "team-model",
+      "object": "model",
+      "created": 0,
+      "owned_by": "grafana-ai-gateway"
+    }
+  ]
+}
+```
+
+The list contains configured IDs, aliases, and qualified IDs from providers
+that serve unlisted models when their inventory is available. Entries are
+sorted by ID. The route does not paginate OpenAI results or use query parameters.
+`created: 0` means the Gateway does not know the creation time, and `owned_by`
+names the Gateway, not the upstream provider. Listing is supported only on
+catalog routes and uses the same access check as catalog discovery. Listing
+errors produced by the plugin retain the route's existing Anthropic error
+format; use the HTTP status to handle them.
+
 ## Access and supported behavior
 
 Catalog Chat uses only the named catalog's models and stored provider keys.

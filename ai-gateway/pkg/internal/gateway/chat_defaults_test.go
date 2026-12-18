@@ -42,7 +42,7 @@ func TestChat_TenantDefaults(t *testing.T) {
 			}{
 				{name: "omitted", wantInstruction: []string{"Be brief.", "Cite sources."}, wantTemperature: 0.25, wantTokens: 48, wantStop: []string{"END"}},
 				{name: "null", settings: `,"temperature":null,"stop":null,"max_completion_tokens":null`, wantInstruction: []string{"Be brief.", "Cite sources."}, wantTemperature: 0.25, wantTokens: 48, wantStop: []string{"END"}},
-				{name: "legacy caller values", settings: `,"temperature":0,"max_tokens":16,"stop":"DONE"`, instruction: `{"role":"system","content":"Client."},`, wantInstruction: []string{"Client."}, wantTokens: 16, wantStop: []string{"DONE"}},
+				{name: "legacy caller values", settings: `,"temperature":0,"max_tokens":16,"stop":"DONE"`, instruction: `{"role":"system","content":"Be brief."},{"role":"system","content":"Use plain text."},`, wantInstruction: []string{"Be brief.", "Use plain text."}, wantTokens: 16, wantStop: []string{"DONE"}},
 				{name: "caller values", settings: `,"temperature":0,"max_completion_tokens":32,"stop":["FIRST","LAST"]`, instruction: `{"role":"system","content":"Client."},`, wantInstruction: []string{"Client."}, wantTokens: 32, wantStop: []string{"FIRST", "LAST"}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
