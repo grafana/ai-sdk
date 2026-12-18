@@ -2,11 +2,13 @@ package responses
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -42,11 +44,26 @@ func (f *fakeModel) DoStream(context.Context, provider.CallOptions) (*provider.S
 
 func serve(t *testing.T, f *fakeModel, raw string) *httptest.ResponseRecorder {
 	t.Helper()
-	c, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: "canonical", Aliases: []string{"alias"}}, Model: execution.Translate(f, execution.Target{Type: execution.TargetOpenAI})}})
+	return serveTarget(t, f, execution.Target{Type: execution.TargetOpenAI}, raw)
+}
+
+var testSealKey = []byte(strings.Repeat("k", MinSealKeyBytes))
+
+func testSealer(t *testing.T) *sealer {
+	t.Helper()
+	sl, err := newSealer(testSealKey)
+	require.NoError(t, err)
+	return sl
+}
+
+func serveTarget(t *testing.T, f *fakeModel, target execution.Target, raw string, options ...Option) *httptest.ResponseRecorder {
+	t.Helper()
+	options = append([]Option{WithReasoningSealKey(testSealKey)}, options...)
+	c, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: "canonical", Aliases: []string{"alias"}}, Model: execution.Translate(f, target)}})
 	require.NoError(t, err)
 	runtime, err := execution.New(execution.Config{Selector: execution.CatalogSelector(c), Limits: execution.DefaultLimits})
 	require.NoError(t, err)
-	h, err := New(runtime)
+	h, err := New(runtime, options...)
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest("POST", Path, strings.NewReader(raw))
@@ -454,4 +471,462 @@ func TestHandler_StoreRefusalNamesField(t *testing.T) {
 		assert.Equal(t, 400, w.Code, tc.name)
 		assert.Contains(t, w.Body.String(), tc.param, tc.name)
 	}
+}
+
+func TestHandler_ClientModeRefusal(t *testing.T) {
+	w := serve(t, &fakeModel{}, `{"model":"alias","store":false,"input":[{"type":"additional_tools","tools":[{"type":"function","name":"`+secret+`"}]},{"role":"user","content":"hi"}]}`)
+	assert.Equal(t, 400, w.Code)
+	assert.JSONEq(t, `{"error":{"message":"client request mode is not supported","type":"invalid_request_error","param":null,"code":"unsupported_client_mode"}}`, w.Body.String())
+	assert.NotContains(t, w.Body.String(), secret)
+
+	lite := `{"type":"additional_tools","tools":[]},{"role":"user","content":"hi"}`
+	for name, raw := range map[string]string{
+		"an unknown top-level field": `{"model":"alias","store":false,"surprise":1,"input":[` + lite + `]}`,
+		"a custom tool":              `{"model":"alias","store":false,"tools":[{"type":"custom","name":"apply_patch"}],"input":[` + lite + `]}`,
+		"no store":                   `{"model":"alias","input":[` + lite + `]}`,
+		"store true":                 `{"model":"alias","store":true,"input":[` + lite + `]}`,
+	} {
+		w := serve(t, &fakeModel{}, raw)
+		assert.Equal(t, 400, w.Code, name)
+		assert.Contains(t, w.Body.String(), `"code":"unsupported_client_mode"`, name)
+	}
+	w = serve(t, &fakeModel{}, `{"model":"alias","store":false,"input":[{"role":"user","content":"hi"}],"surprise":1}`)
+	assert.NotContains(t, w.Body.String(), "unsupported_client_mode", "a body without the item keeps its own error")
+}
+
+func TestHandler_UnsupportedFeatureObserver(t *testing.T) {
+	model := &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+		return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+	}}
+	c, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: "canonical", Aliases: []string{"alias"}}, Model: execution.Translate(model, execution.Target{Type: execution.TargetOpenAI})}})
+	require.NoError(t, err)
+	runtime, err := execution.New(execution.Config{Selector: execution.CatalogSelector(c), Limits: execution.DefaultLimits})
+	require.NoError(t, err)
+	var seen []string
+	h, err := New(runtime, WithUnsupportedFeature(func(_ context.Context, feature string) { seen = append(seen, feature) }))
+	require.NoError(t, err)
+	send := func(raw string) int {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", Path, strings.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(w, req)
+		return w.Code
+	}
+	assert.Equal(t, 200, send(body(`,"tools":[{"type":"web_search","external_web_access":false}]`)))
+	assert.Equal(t, []string{"web_search"}, seen)
+	assert.Equal(t, 200, send(body("")))
+	assert.Equal(t, 400, send(body(`,"tools":[{"type":"web_search"}],"tool_choice":{"type":"web_search"}`)))
+	assert.Equal(t, []string{"web_search"}, seen, "a refused request and a request without the tool record nothing")
+}
+
+func TestNamespaceRoundTrip(t *testing.T) {
+	spawn := `{"type":"function","name":"spawn_agent","parameters":{"type":"object","properties":{"task":{"type":"string"}}}}`
+	extra := `,"tools":[{"type":"namespace","name":"multi_agent_v1","tools":[` + spawn + `]}]`
+
+	t.Run("unary", func(t *testing.T) {
+		var sent []provider.Tool
+		w := serve(t, &fakeModel{generate: func(_ context.Context, o provider.CallOptions) (*provider.GenerateResult, error) {
+			sent = o.Tools
+			return &provider.GenerateResult{
+				Content:      []provider.GenerateContentPart{{Type: provider.ContentToolCall, ToolCallID: "call_1", ToolName: "multi_agent_v1__spawn_agent", Input: json.RawMessage(`{"task":"x"}`)}},
+				FinishReason: provider.FinishReason{Unified: provider.FinishReasonToolCalls},
+			}, nil
+		}}, body(extra))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.Len(t, sent, 1)
+		assert.Equal(t, "multi_agent_v1__spawn_agent", sent[0].Name)
+		var got struct {
+			Output []map[string]any `json:"output"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		require.Len(t, got.Output, 1)
+		assert.Equal(t, "spawn_agent", got.Output[0]["name"])
+		assert.Equal(t, "multi_agent_v1", got.Output[0]["namespace"])
+	})
+
+	t.Run("streaming", func(t *testing.T) {
+		w := serve(t, &fakeModel{parts: []provider.StreamPart{
+			{Type: provider.PartStreamStart},
+			{Type: provider.PartToolInputStart, ID: "call_1", ToolName: "multi_agent_v1__spawn_agent"},
+			{Type: provider.PartToolInputDelta, ID: "call_1", Delta: `{"task":"x"}`},
+			{Type: provider.PartToolInputEnd, ID: "call_1"},
+			{Type: provider.PartToolCall, ToolCallID: "call_1", ToolName: "multi_agent_v1__spawn_agent", Input: `{"task":"x"}`},
+			finishPart(provider.FinishReasonToolCalls),
+		}}, body(`,"stream":true`+extra))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var done map[string]any
+		for _, ev := range events(t, w) {
+			switch ev.name {
+			case "response.output_item.added", "response.output_item.done":
+				item := ev.data["item"].(map[string]any)
+				assert.Equal(t, "spawn_agent", item["name"], ev.name)
+				assert.Equal(t, "multi_agent_v1", item["namespace"], ev.name)
+			case "response.completed":
+				done = ev.data
+			}
+		}
+		require.NotNil(t, done)
+		item := done["response"].(map[string]any)["output"].([]any)[0].(map[string]any)
+		assert.Equal(t, "multi_agent_v1", item["namespace"])
+	})
+
+	t.Run("a call to an undeclared tool fails the response", func(t *testing.T) {
+		w := serve(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+			return &provider.GenerateResult{
+				Content:      []provider.GenerateContentPart{{Type: provider.ContentToolCall, ToolCallID: "call_1", ToolName: "spawn_agent", Input: json.RawMessage(`{}`)}},
+				FinishReason: provider.FinishReason{Unified: provider.FinishReasonToolCalls},
+			}, nil
+		}}, body(extra))
+		assert.Equal(t, 502, w.Code)
+	})
+}
+
+func TestReasoningEnvelope(t *testing.T) {
+	anthropic := execution.Target{Type: execution.TargetAnthropic, ModelID: "model-a"}
+	signed := provider.ProviderMetadata{"anthropic": json.RawMessage(`{"signature":"sig-1"}`)}
+	reason := func() *provider.GenerateResult {
+		return &provider.GenerateResult{
+			Content: []provider.GenerateContentPart{
+				{Type: provider.ContentReasoning, Text: "thinking"},
+				{Type: provider.ContentReasoning, ProviderMetadata: signed},
+				{Type: provider.ContentToolCall, ToolCallID: "call_1", ToolName: "weather", Input: json.RawMessage(`{"city":"x"}`)},
+			},
+			FinishReason: provider.FinishReason{Unified: provider.FinishReasonToolCalls},
+		}
+	}
+	issue := func(t *testing.T) string {
+		w := serveTarget(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) { return reason(), nil }}, anthropic, body(`,"tools":[`+weatherTool+`]`))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var got struct {
+			Output []map[string]any `json:"output"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		require.Equal(t, "reasoning", got.Output[0]["type"])
+		value, _ := got.Output[0]["encrypted_content"].(string)
+		require.NotEmpty(t, value)
+		assert.Contains(t, value, envelopePrefix)
+		assert.NotContains(t, value, "sig-1", "the signature is encoded, not readable")
+		return value
+	}
+	replay := func(t *testing.T, target execution.Target, value string) (provider.CallOptions, []string) {
+		var seen provider.CallOptions
+		var dropped []string
+		f := &fakeModel{generate: func(_ context.Context, o provider.CallOptions) (*provider.GenerateResult, error) {
+			seen = o
+			return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+		}}
+		raw := `{"model":"alias","store":false,"tools":[` + weatherTool + `],"input":[{"role":"user","content":"go"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":` + value + `},{"type":"function_call","call_id":"call_1","name":"weather","arguments":"{\"city\":\"x\"}"},{"type":"function_call_output","call_id":"call_1","output":"sunny"}]}`
+		w := serveTarget(t, f, target, raw, WithUnsupportedFeature(func(_ context.Context, feature string) { dropped = append(dropped, feature) }))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		return seen, dropped
+	}
+	assistant := func(o provider.CallOptions) []provider.ContentPart {
+		for _, m := range o.Prompt {
+			if m.Role == provider.RoleAssistant {
+				return m.Content
+			}
+		}
+		return nil
+	}
+
+	t.Run("unary round trip to the same model", func(t *testing.T) {
+		value := issue(t)
+		seen, dropped := replay(t, anthropic, strconv.Quote(value))
+		parts := assistant(seen)
+		require.Len(t, parts, 3)
+		assert.Equal(t, provider.ContentPartTypeReasoning, parts[0].Type)
+		assert.Equal(t, "thinking", parts[0].Text)
+		assert.Equal(t, provider.ContentPartTypeReasoning, parts[1].Type)
+		assert.JSONEq(t, `{"signature":"sig-1"}`, string(parts[1].ProviderOptions["anthropic"].(provider.RawProviderOption).Raw))
+		assert.Equal(t, provider.ContentPartTypeToolCall, parts[2].Type)
+		assert.Empty(t, dropped)
+	})
+
+	t.Run("a different model drops the reasoning and counts it", func(t *testing.T) {
+		value := issue(t)
+		seen, dropped := replay(t, execution.Target{Type: execution.TargetAnthropic, ModelID: "model-b"}, strconv.Quote(value))
+		require.Len(t, assistant(seen), 1)
+		assert.Equal(t, []string{featureReasoningDropped}, dropped)
+		seen, dropped = replay(t, execution.Target{Type: execution.TargetOpenAI, ModelID: "model-a"}, strconv.Quote(value))
+		require.Len(t, assistant(seen), 1)
+		assert.Equal(t, []string{featureReasoningDropped}, dropped)
+	})
+
+	t.Run("reasoning survives an assistant message before the call", func(t *testing.T) {
+		value := issue(t)
+		var seen provider.CallOptions
+		var dropped []string
+		f := &fakeModel{generate: func(_ context.Context, o provider.CallOptions) (*provider.GenerateResult, error) {
+			seen = o
+			return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+		}}
+		raw := `{"model":"alias","store":false,"tools":[` + weatherTool + `],"input":[{"role":"user","content":"go"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":` + strconv.Quote(value) + `},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"checking"}]},{"type":"function_call","call_id":"call_1","name":"weather","arguments":"{\"city\":\"x\"}"},{"type":"function_call_output","call_id":"call_1","output":"sunny"}]}`
+		w := serveTarget(t, f, anthropic, raw, WithUnsupportedFeature(func(_ context.Context, feature string) { dropped = append(dropped, feature) }))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		parts := assistant(seen)
+		require.Len(t, parts, 4)
+		assert.Equal(t, provider.ContentPartTypeReasoning, parts[0].Type)
+		assert.Equal(t, provider.ContentPartTypeReasoning, parts[1].Type)
+		assert.Equal(t, provider.ContentPartTypeText, parts[2].Type)
+		assert.Equal(t, provider.ContentPartTypeToolCall, parts[3].Type)
+		assert.Empty(t, dropped)
+	})
+
+	t.Run("several envelopes keep their place in one assistant turn", func(t *testing.T) {
+		sealed := func(text string) string {
+			served := &servedTarget{sealer: testSealer(t)}
+			served.record(anthropic)
+			return *served.seal([]envelopePart{{Text: text, Meta: map[string]json.RawMessage{"anthropic": json.RawMessage(`{"signature":"s"}`)}}})
+		}
+		call := func(id string) string {
+			return `{"type":"function_call","call_id":"` + id + `","name":"weather","arguments":"{\"city\":\"x\"}"}`
+		}
+		reasoning := func(id, text string) string {
+			return `{"type":"reasoning","id":"` + id + `","summary":[],"encrypted_content":` + strconv.Quote(sealed(text)) + `}`
+		}
+		out := func(id string) string {
+			return `{"type":"function_call_output","call_id":"` + id + `","output":"sunny"}`
+		}
+		raw := `{"model":"alias","store":false,"tools":[` + weatherTool + `],"input":[{"role":"user","content":"go"},` +
+			reasoning("rs_1", "one") + `,` + call("call_1") + `,` +
+			reasoning("rs_2", "two") + `,{"type":"message","role":"assistant","content":[{"type":"output_text","text":"mid"}]},` + call("call_2") + `,` +
+			out("call_1") + `,` + out("call_2") + `]}`
+		for range 25 {
+			var seen provider.CallOptions
+			f := &fakeModel{generate: func(_ context.Context, o provider.CallOptions) (*provider.GenerateResult, error) {
+				seen = o
+				return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+			}}
+			w := serveTarget(t, f, anthropic, raw)
+			require.Equal(t, 200, w.Code, w.Body.String())
+			var order []string
+			for _, p := range assistant(seen) {
+				switch p.Type {
+				case provider.ContentPartTypeReasoning:
+					order = append(order, "reasoning:"+p.Text)
+				case provider.ContentPartTypeText:
+					order = append(order, "text")
+				case provider.ContentPartTypeToolCall:
+					order = append(order, "call:"+p.ToolCallID)
+				}
+			}
+			require.Equal(t, []string{"reasoning:one", "call:call_1", "reasoning:two", "text", "call:call_2"}, order)
+		}
+	})
+
+	t.Run("one request counts a feature once", func(t *testing.T) {
+		valid := issue(t)
+		var dropped []string
+		f := &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+			return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+		}}
+		call := func(id string) string {
+			return `{"type":"function_call","call_id":"` + id + `","name":"weather","arguments":"{\"city\":\"x\"}"},{"type":"function_call_output","call_id":"` + id + `","output":"sunny"}`
+		}
+		raw := `{"model":"alias","store":false,"tools":[` + weatherTool + `],"input":[{"role":"user","content":"go"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"},` + call("call_1") + `,{"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":` + strconv.Quote(valid) + `},` + call("call_2") + `]}`
+		w := serveTarget(t, f, execution.Target{Type: execution.TargetAnthropic, ModelID: "model-b"}, raw, WithUnsupportedFeature(func(_ context.Context, feature string) { dropped = append(dropped, feature) }))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		assert.Equal(t, []string{featureReasoningDropped}, dropped)
+	})
+
+	t.Run("a fallback that restores the reasoning is not counted as a drop", func(t *testing.T) {
+		value := issue(t)
+		r, err := mapRequestWith([]byte(`{"model":"alias","store":false,"tools":[`+weatherTool+`],"input":[{"role":"user","content":"go"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":`+strconv.Quote(value)+`},{"type":"function_call","call_id":"call_1","name":"weather","arguments":"{\"city\":\"x\"}"},{"type":"function_call_output","call_id":"call_1","output":"sunny"}]}`), testSealer(t))
+		require.NoError(t, err)
+		restoreReplays(r, execution.Target{Type: execution.TargetAnthropic, ModelID: "model-b"}, r.options)
+		assert.True(t, r.served.wasDropped())
+		restoreReplays(r, anthropic, r.options)
+		assert.False(t, r.served.wasDropped())
+	})
+
+	t.Run("the value hides the provider and model", func(t *testing.T) {
+		value := issue(t)
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(value, envelopePrefix))
+		require.NoError(t, err)
+		assert.False(t, json.Valid(raw))
+		for _, readable := range []string{"anthropic", "model-a", "thinking", "sig-1"} {
+			assert.NotContains(t, string(raw), readable)
+		}
+	})
+
+	t.Run("a value the gateway did not seal is dropped and counted", func(t *testing.T) {
+		valid := issue(t)
+		forged := envelopePrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"p":"anthropic","m":"model-a","r":[{"t":"x","m":{"anthropic":{"signature":"s"}}}]}`))
+		tampered := valid[:len(valid)-2] + "AA"
+		other, err := newSealer([]byte(strings.Repeat("z", MinSealKeyBytes)))
+		require.NoError(t, err)
+		foreign, ok := other.seal(envelope{Version: envelopeVersion, Provider: "anthropic", Model: "model-a", Parts: []envelopePart{{Text: "x", Meta: map[string]json.RawMessage{"anthropic": json.RawMessage(`{"signature":"s"}`)}}}})
+		require.True(t, ok)
+		for name, value := range map[string]string{"forged": forged, "tampered": tampered, "another key": foreign} {
+			seen, dropped := replay(t, anthropic, strconv.Quote(value))
+			assert.Len(t, assistant(seen), 1, name)
+			assert.Equal(t, []string{featureReasoningDropped}, dropped, name)
+		}
+	})
+
+	t.Run("only the target's reasoning fields reach the provider", func(t *testing.T) {
+		value, ok := testSealer(t).seal(envelope{Version: envelopeVersion, Provider: "anthropic", Model: "model-a", Parts: []envelopePart{{Text: "think", Meta: map[string]json.RawMessage{
+			"anthropic": json.RawMessage(`{"signature":"sig-1","cacheControl":{"type":"ephemeral"},"extra":1}`),
+			"openai":    json.RawMessage(`{"itemId":"rs_1"}`),
+		}}}})
+		require.True(t, ok)
+		seen, dropped := replay(t, anthropic, strconv.Quote(value))
+		parts := assistant(seen)
+		require.Len(t, parts, 2)
+		require.Len(t, parts[0].ProviderOptions, 1)
+		assert.JSONEq(t, `{"signature":"sig-1"}`, string(parts[0].ProviderOptions["anthropic"].(provider.RawProviderOption).Raw))
+		assert.Empty(t, dropped)
+	})
+
+	t.Run("reasoning on both sides of an assistant message is restored in order", func(t *testing.T) {
+		sealed := func(text string) string {
+			value, ok := testSealer(t).seal(envelope{Version: envelopeVersion, Provider: "anthropic", Model: "model-a", Parts: []envelopePart{{Text: text, Meta: map[string]json.RawMessage{"anthropic": json.RawMessage(`{"signature":"s"}`)}}}})
+			require.True(t, ok)
+			return strconv.Quote(value)
+		}
+		var seen provider.CallOptions
+		var dropped []string
+		f := &fakeModel{generate: func(_ context.Context, o provider.CallOptions) (*provider.GenerateResult, error) {
+			seen = o
+			return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+		}}
+		raw := `{"model":"alias","store":false,"tools":[` + weatherTool + `],"input":[{"role":"user","content":"go"},` +
+			`{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":` + sealed("one") + `},` +
+			`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"mid"}]},` +
+			`{"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":` + sealed("two") + `},` +
+			`{"type":"function_call","call_id":"call_1","name":"weather","arguments":"{\"city\":\"x\"}"},` +
+			`{"type":"function_call_output","call_id":"call_1","output":"sunny"}]}`
+		w := serveTarget(t, f, anthropic, raw, WithUnsupportedFeature(func(_ context.Context, feature string) { dropped = append(dropped, feature) }))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var order []string
+		for _, p := range assistant(seen) {
+			switch p.Type {
+			case provider.ContentPartTypeReasoning:
+				order = append(order, "reasoning:"+p.Text)
+			case provider.ContentPartTypeText:
+				order = append(order, "text")
+			case provider.ContentPartTypeToolCall:
+				order = append(order, "call")
+			}
+		}
+		assert.Equal(t, []string{"reasoning:one", "text", "reasoning:two", "call"}, order)
+		assert.Empty(t, dropped)
+	})
+
+	t.Run("reasoning with no tool call after it is counted as dropped", func(t *testing.T) {
+		value := issue(t)
+		for name, tail := range map[string]string{
+			"before a user message": `{"role":"user","content":"more"}`,
+			"at the end":            `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}`,
+		} {
+			var dropped []string
+			f := &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+				return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+			}}
+			raw := `{"model":"alias","store":false,"input":[{"role":"user","content":"go"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":` + strconv.Quote(value) + `},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]},` + tail + `]}`
+			w := serveTarget(t, f, anthropic, raw, WithUnsupportedFeature(func(_ context.Context, feature string) { dropped = append(dropped, feature) }))
+			require.Equal(t, 200, w.Code, name+": "+w.Body.String())
+			assert.Equal(t, []string{featureReasoningDropped}, dropped, name)
+		}
+	})
+
+	t.Run("a value too large to issue is counted as dropped", func(t *testing.T) {
+		huge := strings.Repeat("a", maxEnvelopeSize)
+		for name, raw := range map[string]string{
+			"unary":     body(`,"tools":[` + weatherTool + `]`),
+			"streaming": body(`,"stream":true`),
+		} {
+			var dropped []string
+			f := &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+				return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentReasoning, Text: huge, ProviderMetadata: signed}, {Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+			}, parts: []provider.StreamPart{
+				{Type: provider.PartStreamStart},
+				{Type: provider.PartReasoningStart, ID: "r1"},
+				{Type: provider.PartReasoningDelta, ID: "r1", Delta: huge[:maxEnvelopeSize/2]},
+				{Type: provider.PartReasoningDelta, ID: "r1", Delta: huge[:maxEnvelopeSize/2+1], ProviderMetadata: signed},
+				{Type: provider.PartReasoningEnd, ID: "r1"},
+				finishPart(provider.FinishReasonStop),
+			}}
+			w := serveTarget(t, f, anthropic, raw, WithUnsupportedFeature(func(_ context.Context, feature string) { dropped = append(dropped, feature) }))
+			require.Equal(t, 200, w.Code, name)
+			assert.NotContains(t, w.Body.String(), `"encrypted_content":"gwr1.`, name)
+			assert.Equal(t, []string{featureReasoningDropped}, dropped, name)
+		}
+	})
+
+	t.Run("long reasoning with nothing to replay is not counted", func(t *testing.T) {
+		huge := strings.Repeat("a", maxEnvelopeSize/2+1)
+		var dropped []string
+		f := &fakeModel{parts: []provider.StreamPart{
+			{Type: provider.PartStreamStart},
+			{Type: provider.PartReasoningStart, ID: "r1"},
+			{Type: provider.PartReasoningDelta, ID: "r1", Delta: huge},
+			{Type: provider.PartReasoningDelta, ID: "r1", Delta: huge},
+			{Type: provider.PartReasoningEnd, ID: "r1"},
+			finishPart(provider.FinishReasonStop),
+		}}
+		w := serveTarget(t, f, anthropic, body(`,"stream":true`), WithUnsupportedFeature(func(_ context.Context, feature string) { dropped = append(dropped, feature) }))
+		require.Equal(t, 200, w.Code)
+		assert.Empty(t, dropped)
+	})
+
+	t.Run("a bad value is dropped without refusing the request", func(t *testing.T) {
+		valid := issue(t)
+		oversized := envelopePrefix + strings.Repeat("A", maxEnvelopeSize)
+		for name, value := range map[string]string{
+			"foreign":    "opaque-openai-value",
+			"not base64": envelopePrefix + "!!!",
+			"not json":   envelopePrefix + "bm90LWpzb24",
+			"truncated":  valid[:len(valid)/2],
+			"oversized":  oversized,
+		} {
+			seen, dropped := replay(t, anthropic, strconv.Quote(value))
+			assert.Len(t, assistant(seen), 1, name)
+			assert.Equal(t, []string{featureReasoningDropped}, dropped, name)
+		}
+		seen, dropped := replay(t, anthropic, "null")
+		assert.Len(t, assistant(seen), 1)
+		assert.Empty(t, dropped)
+	})
+
+	t.Run("reasoning without provider metadata has no envelope", func(t *testing.T) {
+		w := serveTarget(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+			return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentReasoning, Text: "plain"}, {Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+		}}, anthropic, body(""))
+		require.Equal(t, 200, w.Code)
+		assert.NotContains(t, w.Body.String(), "encrypted_content")
+	})
+
+	t.Run("streaming carries the envelope on the done item and the terminal response", func(t *testing.T) {
+		w := serveTarget(t, &fakeModel{parts: []provider.StreamPart{
+			{Type: provider.PartStreamStart},
+			{Type: provider.PartReasoningStart, ID: "r1"},
+			{Type: provider.PartReasoningDelta, ID: "r1", Delta: "thinking"},
+			{Type: provider.PartReasoningDelta, ID: "r1", ProviderMetadata: signed},
+			{Type: provider.PartReasoningEnd, ID: "r1"},
+			{Type: provider.PartReasoningStart, ID: "r2", ProviderMetadata: provider.ProviderMetadata{"anthropic": json.RawMessage(`{"redactedData":"zzz"}`)}},
+			{Type: provider.PartReasoningEnd, ID: "r2"},
+			finishPart(provider.FinishReasonStop),
+		}}, anthropic, body(`,"stream":true`))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var doneValue, terminalValue string
+		for _, ev := range events(t, w) {
+			switch ev.name {
+			case "response.output_item.done":
+				doneValue, _ = ev.data["item"].(map[string]any)["encrypted_content"].(string)
+			case "response.completed":
+				terminalValue, _ = ev.data["response"].(map[string]any)["output"].([]any)[0].(map[string]any)["encrypted_content"].(string)
+			}
+		}
+		require.NotEmpty(t, doneValue)
+		assert.Equal(t, doneValue, terminalValue)
+		env, ok := testSealer(t).open(doneValue)
+		require.True(t, ok)
+		assert.Equal(t, "anthropic", env.Provider)
+		assert.Equal(t, "model-a", env.Model)
+		require.Len(t, env.Parts, 2)
+		assert.Equal(t, "thinking", env.Parts[0].Text)
+		assert.JSONEq(t, `{"signature":"sig-1"}`, string(env.Parts[0].Meta["anthropic"]))
+		assert.JSONEq(t, `{"redactedData":"zzz"}`, string(env.Parts[1].Meta["anthropic"]))
+	})
 }

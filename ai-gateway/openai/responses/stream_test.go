@@ -27,6 +27,23 @@ func TestEncoder_LongTextIsLinear(t *testing.T) {
 	require.Equal(t, 4*deltas, len(e.resp.Output[0].(*messageOutput).Content[0].Text))
 }
 
+func TestEncoder_LongReasoningIsLinear(t *testing.T) {
+	r, err := mapRequest([]byte(body("")))
+	require.NoError(t, err)
+	e := newEncoder(r, newResponse("resp_x", "m", 0))
+	require.NoError(t, e.consume(provider.StreamPart{Type: provider.PartReasoningStart, ID: "r"}))
+	const deltas = 32768
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range deltas {
+		require.NoError(t, e.consume(provider.StreamPart{Type: provider.PartReasoningDelta, ID: "r", Delta: "aaaa"}))
+		e.take()
+	}
+	runtime.ReadMemStats(&after)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20), "allocation must be linear in reasoning size")
+	require.NoError(t, e.consume(provider.StreamPart{Type: provider.PartReasoningEnd, ID: "r"}))
+}
+
 func TestEncoder_FailureKeepsOpenItems(t *testing.T) {
 	r, err := mapRequest([]byte(body("")))
 	require.NoError(t, err)

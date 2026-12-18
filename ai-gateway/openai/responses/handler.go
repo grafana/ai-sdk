@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -20,14 +22,51 @@ import (
 // Path is the OpenAI Responses endpoint; authentication is supplied by the host.
 const Path = "/v1/responses"
 
-type handler struct{ runtime *execution.Runtime }
+type handler struct {
+	runtime     *execution.Runtime
+	unsupported func(ctx context.Context, feature string)
+	sealKey     []byte
+	sealer      *sealer
+}
+
+// Option configures a Responses handler.
+type Option func(*handler)
+
+// WithUnsupportedFeature sets a function called once per request for each
+// client feature the codec accepts and does not forward. The feature is a
+// fixed name, never request content.
+func WithUnsupportedFeature(observe func(ctx context.Context, feature string)) Option {
+	return func(h *handler) { h.unsupported = observe }
+}
+
+// WithReasoningSealKey sets the secret that seals the reasoning value returned
+// in encrypted_content. Every replica that serves one conversation needs the
+// same secret of at least MinSealKeyBytes bytes. Without it the handler uses a
+// random key that lasts as long as the process, so a restart or another replica
+// drops the replayed reasoning, counted as reasoning_replay_dropped.
+func WithReasoningSealKey(secret []byte) Option {
+	return func(h *handler) { h.sealKey = secret }
+}
 
 // New constructs a Responses handler over the host runtime.
-func New(runtime *execution.Runtime) (http.Handler, error) {
+func New(runtime *execution.Runtime, options ...Option) (http.Handler, error) {
 	if runtime == nil {
 		return nil, errors.New("responses: runtime is nil")
 	}
-	return &handler{runtime: runtime}, nil
+	h := &handler{runtime: runtime}
+	for _, option := range options {
+		option(h)
+	}
+	var err error
+	if h.sealKey != nil {
+		h.sealer, err = newSealer(h.sealKey)
+	} else {
+		h.sealer, err = newRandomSealer()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("responses: %w", err)
+	}
+	return h, nil
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -54,14 +93,30 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		writeError(w, 400, "")
 		return
 	}
-	r, err := mapRequest(body)
+	r, err := mapRequestWith(body, h.sealer)
 	if err != nil {
 		if errors.Is(err, errStoreRequired) {
 			writeError(w, 400, "store")
 			return
 		}
+		if errors.Is(err, errClientMode) {
+			writeClientModeError(w)
+			return
+		}
 		writeError(w, 400, "")
 		return
+	}
+	if h.unsupported != nil {
+		for _, feature := range r.unsupported {
+			h.unsupported(req.Context(), feature)
+		}
+	}
+	if h.unsupported != nil {
+		defer func() {
+			if (r.served.wasDropped() || r.served.wasRejected()) && !slices.Contains(r.unsupported, featureReasoningDropped) {
+				h.unsupported(req.Context(), featureReasoningDropped)
+			}
+		}()
 	}
 	call, err := h.runtime.Call(req.Context(), r.Model, r.options, execution.WithTranslator(translator(r)))
 	if err != nil {

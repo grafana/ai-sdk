@@ -65,6 +65,15 @@ const InferenceRequestBudgetSetting = "inference_request_budget"
 
 const defaultInferenceRequestBudget = 4*time.Minute + 30*time.Second
 
+// ReasoningSealKeySetting is the setting key of the secret that seals the
+// reasoning value the Responses route returns in encrypted_content. Replicas
+// that serve one conversation share it. Unset, each process uses its own random
+// key, so replayed reasoning is dropped after a restart or on another replica.
+const ReasoningSealKeySetting = "reasoning_seal_key"
+
+// MinReasoningSealKeyBytes is the shortest accepted reasoning seal key.
+const MinReasoningSealKeyBytes = 32
+
 // AgentObservabilityTokenSetting is the setting key of the Agent
 // Observability bearer token. The token is read only by ResolveAuthSecret,
 // after the other settings and the model configuration are validated.
@@ -90,6 +99,8 @@ type Settings struct {
 	AgentObservability     AgentObservabilitySettings
 	// Endpoints are the custom endpoints customers may use.
 	Endpoints outbound.CustomEndpoints
+	// ReasoningSealKey seals reasoning values. Empty selects a per-process key.
+	ReasoningSealKey string
 }
 
 // SettingName returns the environment variable of a plugin setting key, as
@@ -155,6 +166,7 @@ func ParseSettings(lookupEnv LookupEnv) (Settings, error) {
 		ModelCatalog:           env.string(ModelCatalogSetting, ""),
 		Extensions:             env.string(ExtensionsSetting, ""),
 		InferenceRequestBudget: env.duration(InferenceRequestBudgetSetting, defaultInferenceRequestBudget),
+		ReasoningSealKey:       env.string(ReasoningSealKeySetting, ""),
 		AgentObservability: AgentObservabilitySettings{
 			Enabled:  env.bool("agento11y_enabled", false),
 			Protocol: AgentObservabilityProtocol(env.string("agento11y_protocol", string(AgentObservabilityGRPC))),
@@ -191,6 +203,9 @@ func (settings Settings) HasModelCatalog() bool {
 func (settings Settings) Validate() error {
 	if len(settings.ModelCatalog) > MaxModelCatalogBytes {
 		return fmt.Errorf("config: %s exceeds %d bytes", SettingName(ModelCatalogSetting), MaxModelCatalogBytes)
+	}
+	if key := settings.ReasoningSealKey; key != "" && len(key) < MinReasoningSealKeyBytes {
+		return fmt.Errorf("config: %s must be at least %d bytes", SettingName(ReasoningSealKeySetting), MinReasoningSealKeyBytes)
 	}
 	return settings.AgentObservability.validate()
 }

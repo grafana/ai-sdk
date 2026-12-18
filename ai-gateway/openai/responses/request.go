@@ -2,11 +2,15 @@ package responses
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -21,13 +25,19 @@ const (
 	itemFunctionCall       itemType = "function_call"
 	itemFunctionCallOutput itemType = "function_call_output"
 	itemReasoning          itemType = "reasoning"
+	itemWebSearchCall      itemType = "web_search_call"
+	itemAdditionalTools    itemType = "additional_tools"
 
 	partInputText   partType = "input_text"
 	partOutputText  partType = "output_text"
 	partInputImage  partType = "input_image"
 	partSummaryText partType = "summary_text"
 
-	toolFunction = "function"
+	toolFunction  = "function"
+	toolNamespace = "namespace"
+	toolWebSearch = "web_search"
+
+	featureWebSearch = "web_search"
 
 	formatText       = "text"
 	formatJSONObject = "json_object"
@@ -36,6 +46,9 @@ const (
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 var errRequest = errors.New("responses: invalid request")
+
+// errClientMode marks a request in the Responses Lite shape, which the codec does not support.
+var errClientMode = errors.New("responses: unsupported client mode")
 
 // errStoreRequired marks a request whose store is absent or true.
 var errStoreRequired = fmt.Errorf("%w: store must be false", errRequest)
@@ -76,12 +89,29 @@ type textConfig struct {
 }
 
 type tool struct {
-	Type        string          `json:"type"`
-	Name        string          `json:"name"`
-	Description *string         `json:"description"`
-	Parameters  json.RawMessage `json:"parameters"`
-	Strict      *bool           `json:"strict"`
+	Type         string          `json:"type"`
+	Name         string          `json:"name"`
+	Description  *string         `json:"description"`
+	Parameters   json.RawMessage `json:"parameters"`
+	Strict       *bool           `json:"strict"`
+	DeferLoading *bool           `json:"defer_loading"`
+	Tools        json.RawMessage `json:"tools"`
+
+	ExternalWebAccess  *bool           `json:"external_web_access"`
+	IndexedWebAccess   *bool           `json:"indexed_web_access"`
+	Filters            json.RawMessage `json:"filters"`
+	UserLocation       json.RawMessage `json:"user_location"`
+	SearchContextSize  *string         `json:"search_context_size"`
+	SearchContentTypes []string        `json:"search_content_types"`
 }
+
+// hasWebSearchFields reports whether a tool carries a field only web_search takes.
+func (t tool) hasWebSearchFields() bool {
+	return t.ExternalWebAccess != nil || t.IndexedWebAccess != nil || present(t.Filters) || present(t.UserLocation) || t.SearchContextSize != nil || t.SearchContentTypes != nil
+}
+
+// toolRef is the namespace and name a client declared for a flattened tool.
+type toolRef struct{ namespace, name string }
 
 type messageItem struct {
 	Type    itemType        `json:"type"`
@@ -99,6 +129,13 @@ type contentPart struct {
 	Detail      *string           `json:"detail"`
 	Annotations []json.RawMessage `json:"annotations"`
 	Logprobs    []json.RawMessage `json:"logprobs"`
+}
+
+type webSearchCallItem struct {
+	Type   itemType        `json:"type"`
+	ID     string          `json:"id"`
+	Status string          `json:"status"`
+	Action json.RawMessage `json:"action"`
 }
 
 type functionCallItem struct {
@@ -138,6 +175,12 @@ type mappedRequest struct {
 	options          provider.CallOptions
 	validator        *schema.CompiledSchema
 	toolValidators   map[string]*schema.CompiledSchema
+	topLevel         map[string]bool
+	toolRefs         map[string]toolRef
+	pairNames        map[toolRef]string
+	unsupported      []string
+	replays          map[string][]replay
+	served           *servedTarget
 	jsonOutput       bool
 	strictOutput     bool
 	reasoningSummary string
@@ -179,8 +222,33 @@ func oneOf(value string, allowed ...string) bool {
 	return false
 }
 
-func mapRequest(data []byte) (mappedRequest, error) {
+func mapRequest(data []byte) (mappedRequest, error) { return mapRequestWith(data, nil) }
+
+// refusesClientMode reports whether the body is a Responses Lite request,
+// which carries an additional_tools input item. It looks only at the item
+// types, so the refusal shows whatever else is wrong with the body.
+func refusesClientMode(data []byte) bool {
+	var body struct {
+		Input json.RawMessage `json:"input"`
+	}
+	var items []struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(data, &body) != nil || json.Unmarshal(body.Input, &items) != nil {
+		return false
+	}
+	return slices.ContainsFunc(items, func(item struct {
+		Type string `json:"type"`
+	}) bool {
+		return itemType(item.Type) == itemAdditionalTools
+	})
+}
+
+func mapRequestWith(data []byte, sl *sealer) (mappedRequest, error) {
 	var r mappedRequest
+	if refusesClientMode(data) {
+		return r, errClientMode
+	}
 	if decodeStrict(data, &r.request) != nil || r.Model == "" || len(r.Model) > 256 || len(r.Tools) > 128 {
 		return r, errRequest
 	}
@@ -221,21 +289,23 @@ func mapRequest(data []byte) (mappedRequest, error) {
 			r.options.Reasoning = *r.Reasoning.Effort
 		}
 	}
-	prompt, err := mapInput(r.Input)
+	if err := r.mapTools(); err != nil {
+		return r, err
+	}
+	r.served = &servedTarget{sealer: sl}
+	prompt, err := r.mapInput()
 	if err != nil {
 		return r, err
 	}
 	r.options.Prompt = prompt
-	if err := r.mapTools(); err != nil {
-		return r, err
-	}
 	if err := r.mapText(); err != nil {
 		return r, err
 	}
 	return r, nil
 }
 
-func mapInput(raw json.RawMessage) ([]provider.Message, error) {
+func (r *mappedRequest) mapInput() ([]provider.Message, error) {
+	raw, pairNames := r.Input, r.pairNames
 	var text string
 	if !present(raw) {
 		return nil, errRequest
@@ -256,6 +326,23 @@ func mapInput(raw json.RawMessage) ([]provider.Message, error) {
 			return
 		}
 		prompt = append(prompt, provider.Message{Role: provider.RoleAssistant, Content: []provider.ContentPart{part}})
+	}
+	trailing := func() int {
+		if n := len(prompt); n > 0 && prompt[n-1].Role == provider.RoleAssistant {
+			return len(prompt[n-1].Content)
+		}
+		return 0
+	}
+	type pendingEnvelope struct {
+		env envelope
+		at  int
+	}
+	var pending []pendingEnvelope
+	discard := func() {
+		if len(pending) > 0 {
+			r.noteUnsupported(featureReasoningDropped)
+		}
+		pending = nil
 	}
 	for _, rawItem := range items {
 		var head struct {
@@ -280,14 +367,37 @@ func mapInput(raw json.RawMessage) ([]provider.Message, error) {
 				}
 				continue
 			}
+			discard()
 			prompt = append(prompt, message)
+		case itemAdditionalTools:
+			return nil, errClientMode
+		case itemWebSearchCall:
+			var w webSearchCallItem
+			if decodeStrict(rawItem, &w) != nil {
+				return nil, errRequest
+			}
 		case itemFunctionCall:
 			var c functionCallItem
 			if decodeStrict(rawItem, &c) != nil || c.CallID == "" || len(c.CallID) > 256 || calls[c.CallID] != "" || !namePattern.MatchString(c.Name) || !jsonObject([]byte(c.Arguments)) {
 				return nil, errRequest
 			}
-			calls[c.CallID] = c.Name
-			appendAssistant(provider.ToolCallPart(c.CallID, c.Name, json.RawMessage(c.Arguments)))
+			name := c.Name
+			if c.Namespace != nil && *c.Namespace != "" {
+				flat, ok := pairNames[toolRef{*c.Namespace, c.Name}]
+				if !ok {
+					return nil, errRequest
+				}
+				name = flat
+			}
+			calls[c.CallID] = name
+			for _, p := range pending {
+				if r.replays == nil {
+					r.replays = map[string][]replay{}
+				}
+				r.replays[c.CallID] = append(r.replays[c.CallID], replay{env: p.env, back: trailing() - p.at})
+			}
+			pending = nil
+			appendAssistant(provider.ToolCallPart(c.CallID, name, json.RawMessage(c.Arguments)))
 		case itemFunctionCallOutput:
 			var o functionCallOutputItem
 			if decodeStrict(rawItem, &o) != nil {
@@ -298,6 +408,7 @@ func mapInput(raw json.RawMessage) ([]provider.Message, error) {
 				return nil, errRequest
 			}
 			answered[o.CallID] = true
+			discard()
 			result := provider.ToolResultPart(o.CallID, calls[o.CallID], &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: output})
 			if n := len(prompt); n > 0 && prompt[n-1].Role == provider.RoleTool {
 				prompt[n-1].Content = append(prompt[n-1].Content, result)
@@ -314,10 +425,18 @@ func mapInput(raw json.RawMessage) ([]provider.Message, error) {
 					return nil, errRequest
 				}
 			}
+			if v := reasoning.EncryptedContent; v != nil && *v != "" {
+				if env, ok := r.served.sealer.open(*v); ok {
+					pending = append(pending, pendingEnvelope{env: env, at: trailing()})
+				} else {
+					r.noteUnsupported(featureReasoningDropped)
+				}
+			}
 		default:
 			return nil, errRequest
 		}
 	}
+	discard()
 	if len(answered) != len(calls) {
 		return nil, errRequest
 	}
@@ -397,34 +516,70 @@ func imagePart(url string) (provider.ContentPart, bool) {
 
 func (r *mappedRequest) mapTools() error {
 	r.toolValidators = map[string]*schema.CompiledSchema{}
+	r.topLevel = map[string]bool{}
+	r.toolRefs = map[string]toolRef{}
+	r.pairNames = map[toolRef]string{}
 	for _, t := range r.Tools {
-		if t.Type != toolFunction || !namePattern.MatchString(t.Name) || r.toolValidators[t.Name] != nil {
+		if t.Type == toolFunction {
+			if !namePattern.MatchString(t.Name) || r.topLevel[t.Name] {
+				return errRequest
+			}
+			r.topLevel[t.Name] = true
+		}
+	}
+	for _, t := range r.Tools {
+		switch t.Type {
+		case toolFunction:
+			if t.Tools != nil || t.hasWebSearchFields() {
+				return errRequest
+			}
+			if err := r.addFunction(t, t.Name, toolRef{}); err != nil {
+				return err
+			}
+		case toolNamespace:
+			if !namePattern.MatchString(t.Name) || present(t.Parameters) || t.Strict != nil || t.DeferLoading != nil || t.hasWebSearchFields() {
+				return errRequest
+			}
+			var nested []tool
+			if decodeStrict(t.Tools, &nested) != nil || len(nested) == 0 {
+				return errRequest
+			}
+			for _, n := range nested {
+				if n.Type != toolFunction || !namePattern.MatchString(n.Name) || n.Tools != nil || n.hasWebSearchFields() {
+					return errRequest
+				}
+				ref := toolRef{t.Name, n.Name}
+				if _, dup := r.pairNames[ref]; dup {
+					return errRequest
+				}
+				flat := r.flatName(ref)
+				r.pairNames[ref] = flat
+				r.toolRefs[flat] = ref
+				if err := r.addFunction(n, flat, ref); err != nil {
+					return err
+				}
+			}
+		case toolWebSearch:
+			if t.Name != "" || t.Description != nil || present(t.Parameters) || t.Strict != nil || t.DeferLoading != nil || t.Tools != nil {
+				return errRequest
+			}
+			r.noteUnsupported(featureWebSearch)
+		default:
 			return errRequest
 		}
-		parameters := t.Parameters
-		if !present(parameters) {
-			parameters = json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
-		}
-		compiled, err := compileSchema(parameters)
-		if err != nil {
-			return errRequest
-		}
-		r.toolValidators[t.Name] = compiled
-		description := ""
-		if t.Description != nil {
-			description = *t.Description
-		}
-		r.options.Tools = append(r.options.Tools, provider.Tool{Type: provider.ToolTypeFunction, Name: t.Name, Description: description, InputSchema: parameters, Strict: t.Strict})
+	}
+	if len(r.options.Tools) > 512 {
+		return errRequest
 	}
 	if !present(r.ToolChoice) {
-		if len(r.Tools) > 0 {
+		if len(r.options.Tools) > 0 {
 			r.options.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceAuto}
 		}
 		return nil
 	}
 	var choice string
 	if json.Unmarshal(r.ToolChoice, &choice) == nil {
-		if !oneOf(choice, "auto", "none", "required") || (choice == "required" && len(r.Tools) == 0) {
+		if !oneOf(choice, "auto", "none", "required") || (choice == "required" && len(r.options.Tools) == 0) {
 			return errRequest
 		}
 		r.options.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceType(choice)}
@@ -434,11 +589,67 @@ func (r *mappedRequest) mapTools() error {
 		Type string `json:"type"`
 		Name string `json:"name"`
 	}
-	if decodeStrict(r.ToolChoice, &named) != nil || named.Type != toolFunction || r.toolValidators[named.Name] == nil {
+	if decodeStrict(r.ToolChoice, &named) != nil || named.Type != toolFunction || !r.topLevel[named.Name] {
 		return errRequest
 	}
 	r.options.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: named.Name}
 	return nil
+}
+
+func (r *mappedRequest) noteUnsupported(feature string) {
+	for _, f := range r.unsupported {
+		if f == feature {
+			return
+		}
+	}
+	r.unsupported = append(r.unsupported, feature)
+}
+
+// addFunction registers one function tool under the provider-facing name.
+func (r *mappedRequest) addFunction(t tool, providerName string, _ toolRef) error {
+	parameters := t.Parameters
+	if !present(parameters) {
+		parameters = json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
+	}
+	compiled, err := compileSchema(parameters)
+	if err != nil {
+		return errRequest
+	}
+	r.toolValidators[providerName] = compiled
+	description := ""
+	if t.Description != nil {
+		description = *t.Description
+	}
+	r.options.Tools = append(r.options.Tools, provider.Tool{Type: provider.ToolTypeFunction, Name: providerName, Description: description, InputSchema: parameters, Strict: t.Strict})
+	return nil
+}
+
+// flatName gives a namespaced function a provider tool name that is valid and
+// unique among the names this request declares. A name that fits and is free
+// is namespace__name; any other gets a short hash of the pair.
+func (r *mappedRequest) flatName(ref toolRef) string {
+	taken := func(name string) bool {
+		_, namespaced := r.toolRefs[name]
+		return namespaced || r.topLevel[name]
+	}
+	base := ref.namespace + "__" + ref.name
+	if len(base) <= 64 && !taken(base) {
+		return base
+	}
+	sum := sha256.Sum256([]byte(ref.namespace + "\x00" + ref.name))
+	suffix := "_" + hex.EncodeToString(sum[:4])
+	if len(base) > 64-len(suffix) {
+		base = base[:64-len(suffix)]
+	}
+	name := base + suffix
+	for i := 1; taken(name); i++ {
+		tail := "_" + strconv.Itoa(i)
+		if len(name)+len(tail) > 64 {
+			name = name[:64-len(tail)]
+		}
+		name += tail
+	}
+	return name
 }
 
 func (r *mappedRequest) mapText() error {

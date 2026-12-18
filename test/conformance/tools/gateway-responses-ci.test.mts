@@ -144,9 +144,10 @@ test("required Responses evidence rejects partial, contradictory or incorrect re
       const items = row.direct.native.requests[1].body.input as Record<string, unknown>[];
       Reflect.deleteProperty(items.find(item => item.type === "reasoning")!, "encrypted_content");
     }, /native request differs/],
-    ["reasoning history leaked to native", ({ artifacts }) => {
+    ["reasoning history dropped before native", ({ artifacts }) => {
       const row = artifacts.find(row => row.result.scenario === "reasoning-tool-use")!;
-      row.mounted.native.requests[1].body.input = row.direct.native.requests[1].body.input;
+      const body = row.mounted.native.requests[1].body;
+      body.input = (body.input as { type: string }[]).filter(item => item.type !== "reasoning");
     }, /native request differs/],
     ["missing Node raw events", ({ artifacts }) => { artifacts.find(row => row.result.client === "openai-node")!.direct.captures[0].wire = []; }, /SDK stream evidence/],
     ["incomplete direct capture", ({ artifacts }) => { artifacts[0].direct.captures[0].final.status = "incomplete"; }, /SDK stream evidence/],

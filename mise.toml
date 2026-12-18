@@ -573,6 +573,12 @@ pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract typecheck
 pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract test
 """
 
+[tasks.test-codex-responses]
+description = "Manual check: run a pinned Codex binary through the Gateway Responses route with a real Anthropic model (needs CODEX_BIN, ANTHROPIC_API_KEY and LIVE_MODEL; not part of CI)"
+run = """
+node ai-gateway/test/openai-responses-codec/codex-live.mjs
+"""
+
 [tasks.test-openai-responses-codec]
 description = "Compare recorded OpenAI Responses inputs directly and through the codec, and drive the Gateway Responses route, with official OpenAI Go and TypeScript clients"
 run = """

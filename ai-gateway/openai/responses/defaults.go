@@ -11,6 +11,8 @@ import (
 
 func translator(r mappedRequest) execution.Translator {
 	return func(target execution.Target, options provider.CallOptions) (provider.CallOptions, error) {
+		r.served.record(target)
+		options = restoreReplays(r, target, options)
 		namespace := target.ProviderName
 		values := map[string]any{}
 		switch target.Type {
