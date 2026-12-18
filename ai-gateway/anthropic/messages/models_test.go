@@ -46,6 +46,7 @@ func serveModels(t *testing.T, lister catalog.ModelLister, query string) *httpte
 	handler, err := NewModels(lister)
 	require.NoError(t, err)
 	request := httptest.NewRequest(http.MethodGet, ModelsPath+query, nil)
+	request.Header.Set("Anthropic-Version", "2023-06-01")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -97,6 +98,48 @@ func TestModels_Format(t *testing.T) {
 		"has_more": false,
 		"last_id": "team-model"
 	}`, response.Body.String())
+}
+
+func TestModels_SelectFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name, header, value, query string
+		wantAnthropic              bool
+	}{
+		{name: "no version header", query: "?limit=1"},
+		{name: "ignored Anthropic cursors and malformed query", query: "?limit=%zz&after_id=a&before_id=z"},
+		{name: "case-insensitive header", header: "aNtHrOpIc-VeRsIoN", value: "2023-06-01", query: "?limit=1", wantAnthropic: true},
+		{name: "empty version", header: "Anthropic-Version", query: "?limit=1", wantAnthropic: true},
+		{name: "unknown version", header: "Anthropic-Version", value: "future", query: "?limit=1", wantAnthropic: true},
+		{name: "beta alone", header: "Anthropic-Beta", value: "custom", query: "?limit=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, err := NewModels(listing(catalog.ModelInfo{
+				ID: "team-model", Name: "Team model", Description: "Catalog metadata", Aliases: []string{"team", "alias"},
+			}))
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodGet, ModelsPath+tc.query, nil)
+			if tc.header != "" {
+				req.Header.Set(tc.header, tc.value)
+			}
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			require.Equal(t, http.StatusOK, resp.Code)
+			assert.Equal(t, "application/json", resp.Header().Get("Content-Type"))
+			assert.Equal(t, "no-store", resp.Header().Get("Cache-Control"))
+			assert.Equal(t, "Anthropic-Version", resp.Header().Get("Vary"))
+			if tc.wantAnthropic {
+				ids, hasMore, _, _ := pageIDs(t, resp)
+				assert.Equal(t, []string{"alias"}, ids)
+				assert.True(t, hasMore)
+				return
+			}
+			assert.JSONEq(t, `{"object":"list","data":[
+				{"id":"alias","object":"model","created":0,"owned_by":"grafana-ai-gateway"},
+				{"id":"team","object":"model","created":0,"owned_by":"grafana-ai-gateway"},
+				{"id":"team-model","object":"model","created":0,"owned_by":"grafana-ai-gateway"}
+			]}`, resp.Body.String())
+		})
+	}
 }
 
 func TestModels_EmptyCatalog(t *testing.T) {
@@ -158,6 +201,13 @@ func TestModels_CatalogLargerThanTheMaximumPage(t *testing.T) {
 	next, hasMore, _, _ := pageIDs(t, serveModels(t, lister, "?limit=1000&after_id="+*lastID))
 	assert.Len(t, next, maxDiscoveryModels-maxModelsLimit)
 	assert.False(t, hasMore)
+
+	handler, err := NewModels(lister)
+	require.NoError(t, err)
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, ModelsPath, nil))
+	all, _, _, _ := pageIDs(t, resp)
+	assert.Len(t, all, maxDiscoveryModels)
 }
 
 func TestModels_Cursors(t *testing.T) {

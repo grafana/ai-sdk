@@ -109,6 +109,38 @@ func TestAPICallError_JSONRoundTrip(t *testing.T) {
 	assert.Equal(t, cause, original.Unwrap())
 }
 
+func TestAPICallError_StreamDetails(t *testing.T) {
+	cause := errors.New("native stream event cause")
+	for _, tc := range []struct {
+		name string
+		kind *string
+		code json.RawMessage
+	}{
+		{name: "string", kind: new("overloaded_error"), code: json.RawMessage(`"503"`)},
+		{name: "numeric", kind: new(""), code: json.RawMessage(`9007199254740993`)},
+		{name: "absent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			details := &StreamErrorDetails{
+				Origin: StreamErrorProvider, Message: "busy", Type: tc.kind, Code: tc.code,
+				StatusCode: 503, IsRetryable: false, Data: json.RawMessage(`"native"`),
+			}
+			api := NewAPICallError(APICallErrorOptions{Message: "legacy", Data: json.RawMessage(`{"error":{}}`), Stream: details, Cause: cause})
+			encoded, err := json.Marshal(StreamPart{Type: PartError, APICallError: api})
+			require.NoError(t, err)
+			assert.Contains(t, string(encoded), `"isRetryable":false`)
+			var part StreamPart
+			require.NoError(t, json.Unmarshal(encoded, &part))
+			require.NotNil(t, part.APICallError)
+			assert.Equal(t, details, part.APICallError.Stream)
+			assert.Equal(t, 0, part.APICallError.StatusCode)
+			assert.Equal(t, api.Data, part.APICallError.Data)
+			assert.ErrorIs(t, api, cause)
+			assert.NoError(t, part.APICallError.Unwrap())
+		})
+	}
+}
+
 func TestAPICallError_JSONShape(t *testing.T) {
 	err := NewAPICallError(APICallErrorOptions{
 		Message:    "boom",

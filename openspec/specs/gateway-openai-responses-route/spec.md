@@ -15,7 +15,7 @@ The Gateway SHALL serve the Responses codec on `POST namespaces/{namespace}/v1/r
 
 #### Scenario: Wrong method
 - **WHEN** a request uses `GET`, `HEAD` or `PUT` on either Responses path
-- **THEN** no access decision, catalog or provider call SHALL occur, and the response SHALL NOT be a Gateway error document
+- **THEN** the plugin SHALL NOT make an access decision, select a catalog or call a provider, and the response SHALL NOT be a Gateway error document
 
 ### Requirement: Responses host composition
 
@@ -33,9 +33,13 @@ The Responses adapter SHALL write a fixed Responses error document for every hos
 - **WHEN** access policy refuses a caller on either Responses route
 - **THEN** the response SHALL be the Responses permission document, and the handler, the catalog and every provider SHALL NOT be called
 
+#### Scenario: Invalid route parent
+- **WHEN** the plugin receives a catalog route request with an absent or mismatched parent
+- **THEN** the response SHALL be the internal `500` Responses error document before the plugin reads the body
+
 #### Scenario: Catalog configuration failure
-- **WHEN** a catalog route finds a parent catalog that fails its checks or lacks a provider key
-- **THEN** the response SHALL be the Responses document for the catalog configuration category, with the status the runtime's catalog configuration category maps to
+- **WHEN** the route resolves a matching catalog but its configuration is unusable, for example because its provider key is missing
+- **THEN** the response SHALL be the catalog configuration `424` Responses error document
 
 ### Requirement: Inbound credentials stay inbound
 
@@ -68,3 +72,8 @@ The route SHALL have tests through `ai-gateway/test/platformhost` that exercise 
 #### Scenario: Missing store
 - **WHEN** a request omits `store` or sets it to `true`
 - **THEN** the response SHALL be a `400` Responses error document whose `param` is `store`
+
+#### Scenario: Public route isolation
+- **WHEN** the same host serves different configured model selections on the namespace and catalog Responses routes
+- **THEN** the tests SHALL check the selected native request's model, credential and unary or streaming mode for each supported call
+- **AND** the tests SHALL check that a caller refused by plugin policy, a request for a model available only on the other route, and a disallowed storage or request field cause no native request on either configured destination

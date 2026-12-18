@@ -183,6 +183,15 @@ knownGaps:
       no raw reason instead. EOF after messageStop remains valid without
       metadata, including empty or unmapped stop reasons. Synthetic HTTP and
       frame tests cover this transport failure; no provider recording is claimed.
+  - id: bedrock-converse-validated-exception-cutoff
+    surface: provider-bedrock
+    status: intentional-deviation
+    description: Go stops reading Converse after a validated exception frame,
+      emits its native error, and reports a failed finish. The pinned upstream
+      transformer could process subsequent frames and a later messageStop.
+      A malformed exception payload at an intact frame boundary is a local
+      decode error, not a native exception or a cutoff. Synthetic frame tests
+      cover this policy; no assertion is made about later frames from AWS.
   - id: bedrock-mantle-chat-provider
     surface: provider-bedrock
     status: gap
@@ -294,6 +303,16 @@ knownGaps:
       unary results and finish parts that carry the overview. All other gateway
       keys, native provider metadata, and content remain compared exactly. The
       direct suite is unaffected.
+  - id: gateway-statusless-stream-error-projection
+    surface: conformance-gateway
+    status: documented-deviation
+    description: A direct SDK parser or validation error may have no native
+      structured details, while ProviderWire projects it as the fixed status-less
+      provider_error envelope. Only in the Gateway candidate comparison, an
+      exact fixed projection (provider stream error, internal_server_error,
+      provider_error) is equivalent to a position-only error on the direct
+      oracle. All other details and both direct provider-parts lanes remain
+      compared, and the public projection is tested separately.
   - id: generate-text-collects-stream
     surface: core-streamtext
     status: documented-deviation
@@ -392,6 +411,15 @@ knownGaps:
       finish, preserving Go's incomplete-stream distinction, where the registered
       upstream reference emits finish with interrupted; complete upstream EOF
       parity is not claimed.
+  - id: openai-responses-error-envelope-compatibility
+    surface: provider-openai
+    status: intentional-deviation
+    description: Go accepts numeric error codes in Responses stream frames
+      in addition to the baseline schema's string codes, and continues to
+      accept an omitted sequence number from compatible backends. Present
+      sequence numbers must be numeric for native error evidence. Codes retain
+      their JSON scalar type. Existing setup classification and fallback
+      eligibility are unchanged.
   - id: pre-model-approval-tool-step-attribution
     surface: core-streamtext
     status: documented-deviation

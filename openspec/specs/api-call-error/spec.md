@@ -11,17 +11,17 @@ Define structured API-call errors that support retry decisions, in-process cause
 `APICallError` SHALL declare every JSON-serialized field as exported with a JSON tag. The unexported `cause error` field MAY remain for in-process `Unwrap()` support but MUST NOT participate in JSON serialization. `RequestBodyValues` SHALL use `json.RawMessage`, not `any`, for round-trip fidelity. `IsRetryable` SHALL indicate eligibility for a fresh call, not safe established-stream replay.
 
 #### Scenario: Serialized API error field schema
-- **WHEN** the exported JSON field schema of `APICallError` is inspected
+- **WHEN** the exported provider-domain JSON field schema of `APICallError` is inspected
 - **THEN** the exported fields and tags SHALL be:
-
-- `Message string` -- `json:"message"`
-- `StatusCode int` -- `json:"statusCode"`
-- `URL string` -- `json:"url,omitempty"`
-- `RequestBodyValues json.RawMessage` -- `json:"requestBodyValues,omitempty"` (changed from `any` to `json.RawMessage` for round-trip fidelity)
-- `ResponseHeaders map[string][]string` -- `json:"responseHeaders,omitempty"`
-- `ResponseBody string` -- `json:"responseBody,omitempty"`
-- `IsRetryable bool` -- `json:"isRetryable"`; indicates eligibility for a fresh call, not whether an established stream can be replayed safely
-- `Data json.RawMessage` -- `json:"data,omitempty"`
+  - `Message string` -- `json:"message"`
+  - `StatusCode int` -- `json:"statusCode"`
+  - `URL string` -- `json:"url,omitempty"`
+  - `RequestBodyValues json.RawMessage` -- `json:"requestBodyValues,omitempty"`
+  - `ResponseHeaders map[string][]string` -- `json:"responseHeaders,omitempty"`
+  - `ResponseBody string` -- `json:"responseBody,omitempty"`
+  - `IsRetryable bool` -- `json:"isRetryable"`
+  - `Data json.RawMessage` -- `json:"data,omitempty"`
+  - `Stream *StreamErrorDetails` -- `json:"stream,omitempty"`
 
 #### Scenario: Field shape
 - **WHEN** the `APICallError` struct is inspected
@@ -121,59 +121,60 @@ establish that no output or effects escaped the failed attempt.
 
 ### Requirement: Anthropic provider wraps API errors
 
-The anthropic provider SHALL wrap all `anthropic-sdk-go` API call failures into `*provider.APICallError`, preserving the original SDK error as the in-process `Unwrap` cause and extracting status from `anthropic.Error`. Every exported field MUST round-trip losslessly through JSON; only the cause chain is process-local. Post-output stream errors MUST use `StreamPart.APICallError`, not the removed `Error error` field.
+The Anthropic provider SHALL wrap SDK API call failures in `*provider.APICallError`, preserving the SDK error as the in-process cause. Initial HTTP 200 semantic error events detected by preflight SHALL remain setup errors and SHALL use the known Anthropic error mapping when available. Post-handoff failures SHALL use `StreamPart.APICallError`.
 
 #### Scenario: DoGenerate wraps API error
 - **WHEN** `DoGenerate` receives a 429 error from the Anthropic API
 - **THEN** the returned error SHALL be a `*provider.APICallError` with `StatusCode` 429, `IsRetryable` true, and the original SDK error accessible via `errors.As` on the cause
 
 #### Scenario: DoGenerate populates Data with structured type
-- **WHEN** `DoGenerate` receives an Anthropic error whose body carries `error.type` (e.g. `rate_limit_error`)
-- **THEN** the returned `*provider.APICallError.Data` SHALL contain the parsed structured error including that `type`
+- **WHEN** `DoGenerate` receives an Anthropic error whose body carries `error.type`
+- **THEN** `APICallError.Data` SHALL retain the structured error including that type
 
 #### Scenario: DoGenerate wraps 400 error
 - **WHEN** `DoGenerate` receives a 400 error from the Anthropic API
-- **THEN** the returned error SHALL be a `*provider.APICallError` with `StatusCode` 400 and `IsRetryable` false
+- **THEN** the returned error SHALL be a non-retryable `*provider.APICallError` with `StatusCode` 400
 
 #### Scenario: Initial HTTP 200 overloaded stream error is promoted
-- **WHEN** Anthropic returns HTTP 200 and the first semantic SSE event is an `overloaded_error`
-- **THEN** `DoStream` SHALL return a synchronous `*provider.APICallError` instead of a stream
-- **AND** the error SHALL have `StatusCode` 529 and `IsRetryable` true
-- **AND** its message, inner provider error body, request URL, and structured `Data` SHALL be preserved
+- **WHEN** the first semantic SSE event is an `overloaded_error` encountered before handoff
+- **THEN** `DoStream` SHALL return a synchronous `*provider.APICallError` with status 529 and retryability true
+- **AND** its message, inner provider error body, request URL, and structured evidence SHALL be retained
+
+#### Scenario: Malformed first semantic SSE event fails setup
+- **WHEN** Anthropic preflight rejects an invalid first semantic event
+- **THEN** it SHALL return a setup error, not a provider event with inferred provider metadata
 
 #### Scenario: Initial HTTP 200 API error is promoted and retryable
-- **WHEN** Anthropic returns HTTP 200 and the first semantic SSE event is an `api_error`
-- **THEN** `DoStream` SHALL return a synchronous `*provider.APICallError` with `StatusCode` 500 and `IsRetryable` true
+- **WHEN** the first semantic SSE event is an `api_error` encountered before handoff
+- **THEN** `DoStream` SHALL return a synchronous `*provider.APICallError` with status 500 and retryability true
 
 #### Scenario: Other initial HTTP 200 stream errors are not retryable by type
-- **WHEN** Anthropic returns HTTP 200 and the first semantic SSE event is a `rate_limit_error` or non-transient error
-- **THEN** `DoStream` SHALL return a synchronous `*provider.APICallError` with `StatusCode` 500 and `IsRetryable` false
+- **WHEN** preflight receives an initial known non-transient or unclassified error
+- **THEN** the setup error SHALL carry the mapped status or default 500, with retryability false
+
+#### Scenario: Initial rate limit uses the known mapping
+- **WHEN** preflight receives an initial `rate_limit_error`
+- **THEN** the setup error SHALL carry status 429 and retryability true
 
 #### Scenario: Post-output transient stream error remains a stream part
-- **WHEN** an Anthropic stream emits model output and later emits an `api_error` or `overloaded_error`
-- **THEN** the established stream SHALL emit a `PartError` carrying a non-nil `*provider.APICallError`
-- **AND** the error SHALL retain HTTP status 200 and have `IsRetryable` true
+- **WHEN** established stream output is followed by an `api_error`, `overloaded_error`, or `rate_limit_error` without explicit overrides
+- **THEN** `PartError` SHALL carry provider stream details, the corresponding status 500, 529, or 429, and retryability true, regardless of the HTTP success status
 
 #### Scenario: Post-output unclassified stream error remains non-retryable
-- **WHEN** an Anthropic stream emits model output and later emits a `rate_limit_error` or non-transient error
-- **THEN** the established stream SHALL emit a `PartError` carrying a non-nil `*provider.APICallError`
-- **AND** the error SHALL retain HTTP status 200 and have `IsRetryable` false
+- **WHEN** an established stream emits a provider error for which neither explicit metadata nor a known mapping or exact-message rule supplies a status or retryability
+- **THEN** `PartError` SHALL retain its provider details, with unset status and retryability false
 
 #### Scenario: Non-200 Anthropic API error retains status inference
 - **WHEN** Anthropic returns a non-200 API error with a structured provider error type
-- **THEN** the wrapped `*provider.APICallError` SHALL retain that HTTP status
-- **AND** retryability SHALL be inferred from the status unless explicitly configured by another existing rule
+- **THEN** the wrapped error SHALL retain the actual HTTP status and existing HTTP retryability inference
 
 #### Scenario: Non-API errors before stream establishment pass through unwrapped
-- **WHEN** `DoGenerate` or `DoStream` encounters a non-API error before returning an established stream (e.g. network timeout or DNS failure)
-- **THEN** the error SHALL NOT be wrapped in `APICallError`
-- **AND** the original error SHALL be returned as-is
+- **WHEN** `DoGenerate` or `DoStream` fails before handoff with a non-API error
+- **THEN** it SHALL return the original error without normalizing it as a provider event
 
 #### Scenario: Non-API errors after stream establishment satisfy the PartError contract
-- **WHEN** an established Anthropic stream encounters a non-API error
-- **THEN** the stream SHALL emit a `PartError` carrying a non-nil `*provider.APICallError`
-- **AND** the original error SHALL remain available as the in-process cause
-- **AND** the error SHALL default to non-retryable when no status or provider classification establishes retry eligibility
+- **WHEN** an established Anthropic stream encounters a local parser or transport error
+- **THEN** `PartError` SHALL carry a non-nil error with its local origin and process-local cause, not a fabricated provider type or code
 
 ### Requirement: Anthropic structured error payload
 
@@ -182,22 +183,6 @@ The anthropic provider SHALL populate `APICallError.Data` with the parsed error 
 #### Scenario: Anthropic structured error payload
 - **WHEN** an Anthropic API error body cannot be parsed
 - **THEN** `Data` MAY be empty but `ResponseBody` SHALL retain the raw body
-
-### Requirement: Anthropic initial semantic event errors
-
-Before returning a successful stream, the provider SHALL inspect the first semantic Anthropic SSE event. An initial error MUST return synchronously from `DoStream` as `*provider.APICallError`, not expose an established stream. Initial `overloaded_error` SHALL normalize to status 529; any other initial error SHALL normalize to 500. Errors after a non-error event SHALL remain `PartError` stream parts.
-
-#### Scenario: Anthropic initial semantic event errors
-- **WHEN** the first semantic SSE event is an error rather than model output
-- **THEN** `DoStream` SHALL return a synchronous `*provider.APICallError`, with status 529 for `overloaded_error` and 500 otherwise
-
-### Requirement: Anthropic streamed error retry classification
-
-The provider MAY classify retry eligibility from structured Anthropic error type when HTTP 200 streaming lacks a useful failure status. HTTP 200 SSE `api_error` and `overloaded_error` SHALL be retryable; `rate_limit_error` and non-transient failures SHALL NOT become retryable solely from streamed type. Ordinary non-200 API responses SHALL continue status-code retryability inference.
-
-#### Scenario: Anthropic streamed error retry classification
-- **WHEN** an established HTTP 200 stream emits `api_error` after a non-error event
-- **THEN** the `PartError` SHALL carry a retryable API-call error without changing the established-stream contract
 
 ### Requirement: Fallback decider uses structured error inspection
 
@@ -257,3 +242,35 @@ The default fallback decider SHALL treat a wrapped unsupported-functionality err
 #### Scenario: Custom decider stops
 - **WHEN** a configured decider returns false for the sentinel
 - **THEN** no later candidate SHALL be invoked
+
+### Requirement: Established stream error origin and provider evidence
+
+`APICallError.Stream` SHALL distinguish provider events, local decoding or validation failures, and stream transport failures. For an accepted provider error it SHALL preserve message, optional provider type and string or numeric code, meaningful status, retryability, and approved raw evidence. These normalized details SHALL NOT override existing setup classification or Gateway projections.
+
+#### Scenario: Structured provider event with explicit metadata
+- **WHEN** an established stream emits an Anthropic-compatible error with `type`, a numeric `code`, a provider `data` value, and explicit status and retryability
+- **THEN** the SDK SHALL retain those fields, honor explicit retryability even when false, and NOT replace the code with the status
+- **AND** provider-domain JSON round-trip SHALL preserve the code as a number and distinguish absent metadata from present values
+- **AND** the stream-specific status and selected payload SHALL NOT overwrite the API call's existing classification or evidence fields
+
+#### Scenario: Payload is malformed or already typed
+- **WHEN** an event fails decoding or validation, or an already-typed error reaches orchestration
+- **THEN** no message-based provider classification SHALL be applied to that error
+- **AND** a local failure SHALL retain its available cause, while an already-typed provider part SHALL be delivered without replacing its error value
+
+#### Scenario: Initial HTTP failure
+- **WHEN** a provider rejects the initial request with HTTP 429
+- **THEN** the setup error SHALL carry the actual HTTP status and existing retry classification and SHALL NOT be an established-stream event
+
+### Requirement: Error evidence does not cross public projections implicitly
+
+Provider-domain evidence SHALL NOT be copied into UI or Gateway errors by default. Each boundary SHALL project only its existing fields under its existing authorization and sanitization rules; internal evidence SHALL NOT bypass credential protection or tenant isolation.
+
+#### Scenario: Provider error contains a credential canary
+- **WHEN** an error embeds a known credential in a raw field or provider detail
+- **THEN** the default UI and Gateway responses SHALL NOT disclose the credential or serialize provider-domain error details wholesale
+- **AND** authorized diagnostics SHALL retain permitted native fields after applying the owning redaction policy
+
+#### Scenario: SDK metadata does not implicitly reclassify a Gateway error
+- **WHEN** the SDK infers status from a compatible error code or retains Anthropic's explicit scalar evidence
+- **THEN** Gateway public classification and authorized native summaries SHALL remain governed by their existing contracts, not by incidental changes in the provider error object

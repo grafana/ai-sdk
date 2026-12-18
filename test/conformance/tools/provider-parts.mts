@@ -44,17 +44,20 @@ export function normalizeProviderPart(part: Part, providerName: string): Part {
       };
     }
     case "error": {
-      const error = part.error as any;
-      return typeof error?.statusCode === "number"
-        ? {
-            type: "error",
-            error: {
-              message: String(error.message),
-              statusCode: error.statusCode,
-              isRetryable: error.isRetryable === true,
-            },
-          }
-        : { type: "error" };
+      if (typeof plain.error?.message !== "string" || Object.prototype.toString.call(part.error) === "[object Error]") {
+        return { type: "error" };
+      }
+      const { message, type, code, statusCode, isRetryable } = plain.error;
+      return {
+        type: "error",
+        error: {
+          message,
+          ...(typeof type === "string" ? { type } : {}),
+          ...(typeof code === "string" || typeof code === "number" ? { code } : {}),
+          ...(typeof statusCode === "number" ? { statusCode } : {}),
+          ...(typeof isRetryable === "boolean" ? { isRetryable } : {}),
+        },
+      };
     }
     case "tool-result":
       return { ...plain, isError: plain.isError === true };

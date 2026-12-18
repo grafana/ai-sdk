@@ -816,7 +816,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		// upstream, while keeping completed steps and their usage on the result.
 		if ctx.Err() != nil && !transformStopped {
 			if completed {
-				r.recordStep(cfg, recorded)
+				r.recordStep(cfg, recorded, nil)
 			}
 			r.abort(ctx, cfg, nil)
 			return
@@ -828,7 +828,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 
 		if !transformStopped || completed {
-			r.recordStep(cfg, recorded)
+			r.recordStep(cfg, recorded, outcome.failure)
 			if transforms != nil {
 				transforms.sourceUsage = addUsage(transforms.sourceUsage, step.Usage)
 			}
@@ -868,7 +868,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 
 		interrupted := step.FinishReason.Unified == provider.FinishReasonInterrupted
-		if transformStopped || interrupted || outcome.toolChoiceViolated || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
+		if transformStopped || interrupted || outcome.failure != nil || outcome.toolChoiceViolated || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
 			r.finishRun(ctx, cfg, recorded, &step.FinishReason)
 			return
 		}
@@ -952,13 +952,16 @@ func (r *StreamTextResult) finishRun(ctx context.Context, cfg *streamConfig, rec
 	}
 }
 
-func (r *StreamTextResult) recordStep(cfg *streamConfig, step StepResult) {
+func (r *StreamTextResult) recordStep(cfg *streamConfig, step StepResult, failure error) {
 	r.mu.Lock()
 	r.steps = append(r.steps, step)
 	r.lastStep = &r.steps[len(r.steps)-1]
 	r.lastResponse = step.Response
 	r.provMeta = step.ProviderMetadata
 	r.allWarnings = append(r.allWarnings, step.Warnings...)
+	if failure != nil && r.firstError == nil {
+		r.firstError = failure
+	}
 	r.mu.Unlock()
 	if cfg.onStepFinish != nil {
 		cfg.onStepFinish(OnStepFinishState{StepResult: step})
@@ -997,6 +1000,7 @@ type stepStreamOutcome struct {
 	terminated         bool
 	hasOutput          bool
 	toolChoiceViolated bool
+	failure            error
 }
 
 type stepDraft struct {
@@ -1053,9 +1057,8 @@ func (r *StreamTextResult) processStep(
 	}
 	activeReasoning := make(map[string]*activeReasoningBlock)
 	var completed bool
-	var terminated bool
 	var hasOutput bool
-	var providerFailed bool
+	var pendingError, nativeFailure, fatalError error
 	withholdToolParts := cfg.toolChoice.Type == provider.ToolChoiceNone
 	var sawWithheldToolCall bool
 	toolNameByID := make(map[string]string)
@@ -1162,6 +1165,7 @@ loop:
 			part.ID = remapStreamPartID(part, reasoningPartIDs, r.usedReasoningIDs, cfg)
 		}
 
+		var processingErr error
 		switch part.Type {
 		case provider.PartTextStart:
 			responseTextIndex[part.ID] = len(step.responseContent)
@@ -1340,7 +1344,8 @@ loop:
 
 		case provider.PartToolResult:
 			if err := r.handleToolResult(part, &step, cfg, providerResultTools); err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			preliminary := part.Preliminary != nil && *part.Preliminary
 			if !preliminary && len(step.toolOutcomes) > 0 {
@@ -1387,7 +1392,8 @@ loop:
 		case provider.PartFile:
 			gf, err := resolveGeneratedFile(ctx, part.Data, part.MediaType)
 			if err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			step.Files = append(step.Files, gf)
 			step.responseContent = append(step.responseContent, provider.ContentPart{
@@ -1403,7 +1409,8 @@ loop:
 		case provider.PartReasoningFile:
 			gf, err := resolveGeneratedFile(ctx, part.Data, part.MediaType)
 			if err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			reasoningBlocks = append(reasoningBlocks, ReasoningFileOutput{File: gf, ProviderMetadata: part.ProviderMetadata})
 			step.responseContent = append(step.responseContent, provider.ContentPart{
@@ -1427,12 +1434,20 @@ loop:
 
 		case provider.PartFinish:
 			completed = true
-			terminated = true
 			if part.Usage != nil {
 				step.Usage = *part.Usage
 			}
+			if part.Disposition == provider.StreamNativeFailedFinish && nativeFailure == nil {
+				nativeFailure = pendingError
+			}
 			if part.FinishReason != nil {
 				step.FinishReason = *part.FinishReason
+				if part.Disposition != provider.StreamNativeFailedFinish {
+					switch part.FinishReason.Unified {
+					case provider.FinishReasonStop, provider.FinishReasonLength, provider.FinishReasonContentFilter, provider.FinishReasonToolCalls, provider.FinishReasonOther:
+						pendingError = nil
+					}
+				}
 			}
 			step.ProviderMetadata = part.ProviderMetadata
 
@@ -1493,8 +1508,6 @@ loop:
 			r.callOnChunk(cfg, tsp)
 
 		case provider.PartError:
-			terminated = true
-			providerFailed = true
 			step.FinishReason.Unified = provider.FinishReasonError
 			// Synthesize a non-retryable APICallError when a producer emits
 			// a PartError without a populated APICallError. Wire boundaries
@@ -1507,18 +1520,26 @@ loop:
 					Message: "PartError received without APICallError details (provider bug or wire decoding issue)",
 				})
 			}
-			tsp := StreamError{Error: partErr}
-			if r.transforms == nil {
-				r.recordStreamError(partErr)
+			if pendingError == nil {
+				pendingError = partErr
 			}
-			r.emit(tsp)
-			r.callOnChunk(cfg, tsp)
-			if r.transforms == nil && cfg.onError != nil {
-				cfg.onError(partErr)
+			if fatalError == nil && part.Disposition == provider.StreamFatalFailure {
+				fatalError = partErr
 			}
+			r.reportStreamError(cfg, partErr)
+		}
+		if processingErr != nil {
+			if ctx.Err() != nil {
+				break loop
+			}
+			if fatalError == nil && nativeFailure == nil {
+				return step, stepStreamOutcome{hasOutput: hasOutput}, processingErr
+			}
+			r.reportStreamError(cfg, processingErr)
 		}
 	}
 
+	terminated := completed || pendingError != nil
 	partialCompleted := !terminated && ctx.Err() == nil && hasOutput
 	if output != nil && outputTextChunk.Len() > 0 && (completed || partialCompleted) {
 		tsp := StreamTextDelta{ID: outputTextChunkID, Text: outputTextChunk.String(), ProviderMetadata: outputTextMeta}
@@ -1552,11 +1573,9 @@ loop:
 	if partialCompleted {
 		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonOther}
 	}
-	if terminated && !completed {
-		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonError}
-	}
+	failure := cmp.Or(fatalError, nativeFailure, pendingError)
 	var choiceViolation error
-	if completed && !providerFailed && ctx.Err() == nil {
+	if completed && failure == nil && ctx.Err() == nil {
 		switch {
 		case sawWithheldToolCall:
 			choiceViolation = errors.New("aisdk: model response contained a tool call even though tool choice was none")
@@ -1572,16 +1591,14 @@ loop:
 			}
 		}
 	}
-	if completed || partialCompleted {
-		if choiceViolation == nil && (r.transforms == nil || ctx.Err() == nil) {
+	if completed || partialCompleted || (terminated && ctx.Err() == nil) {
+		if choiceViolation == nil && failure == nil && ctx.Err() == nil {
 			if err := r.executeTools(ctx, &step, cfg, stepContext, currentMsgs); err != nil {
 				return step, stepStreamOutcome{hasOutput: hasOutput}, err
 			}
 		}
-	}
-	if terminated || partialCompleted {
 		if r.transforms == nil {
-			if (completed || partialCompleted) && len(step.toolOutcomes) > 1 {
+			if len(step.toolOutcomes) > 1 {
 				sortToolResultsByCall(step.ToolCalls, step.toolOutcomes, step.ToolResults)
 			}
 			step.Content = buildContent(step.StepResult, step.toolOutcomes)
@@ -1597,8 +1614,17 @@ loop:
 
 	return step, stepStreamOutcome{
 		completed: completed, terminated: terminated, hasOutput: hasOutput,
-		toolChoiceViolated: choiceViolation != nil,
+		toolChoiceViolated: choiceViolation != nil, failure: failure,
 	}, nil
+}
+
+func (r *StreamTextResult) reportStreamError(cfg *streamConfig, err error) {
+	part := StreamError{Error: err}
+	r.emit(part)
+	r.callOnChunk(cfg, part)
+	if r.transforms == nil && cfg.onError != nil {
+		cfg.onError(err)
+	}
 }
 
 func validateToolChoice(choice provider.ToolChoice, calls []ToolCall) error {
@@ -3065,8 +3091,8 @@ func (r *StreamTextResult) ElementStreamError() error {
 	return r.elementStreamErr
 }
 
-// Err returns the first error encountered during streaming, or nil.
-// Blocks until the stream completes.
+// Err waits for completion and returns the invocation failure, if any.
+// Recovered error events are observable on FullStream and OnError, not Err.
 func (r *StreamTextResult) Err() error {
 	r.Wait()
 	return r.firstError

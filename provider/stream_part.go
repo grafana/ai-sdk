@@ -138,6 +138,19 @@ func (d StreamFileData) dataType() StreamFileDataType {
 	return ""
 }
 
+// StreamDisposition reports failure evidence independent of error origin and finish reason.
+type StreamDisposition string
+
+const (
+	StreamFatalFailure       StreamDisposition = "fatal-stream-failure"
+	StreamNativeFailedFinish StreamDisposition = "native-failed-finish"
+)
+
+func (d StreamDisposition) validFor(partType StreamPartType) bool {
+	return d == "" || (d == StreamFatalFailure && partType == PartError) ||
+		(d == StreamNativeFailedFinish && partType == PartFinish)
+}
+
 // StreamPart is a single event from a provider's streaming response.
 // The Type field determines which other fields are populated.
 //
@@ -146,7 +159,8 @@ func (d StreamFileData) dataType() StreamFileDataType {
 // PartError parts) rather than a Go-native error value, because Go errors
 // are not generally serializable.
 type StreamPart struct {
-	Type StreamPartType `json:"type"`
+	Type        StreamPartType    `json:"type"`
+	Disposition StreamDisposition `json:"disposition,omitempty"`
 
 	ID               string            `json:"id,omitempty"`
 	Delta            string            `json:"delta,omitempty"`
@@ -205,6 +219,9 @@ const streamTimestampLayout = "2006-01-02T15:04:05.000Z"
 // tags except where a variant requires different field names or presence.
 // Zero timestamps and flat metadata replaced by source metadata are not validated.
 func (p StreamPart) MarshalJSON() ([]byte, error) {
+	if !p.Disposition.validFor(p.Type) {
+		return nil, errors.New("provider: invalid stream part disposition")
+	}
 	type alias StreamPart
 	wire := struct {
 		*alias
@@ -282,6 +299,9 @@ func (p *StreamPart) UnmarshalJSON(data []byte) error {
 	}
 
 	*p = StreamPart(wire.alias)
+	if !p.Disposition.validFor(p.Type) {
+		return errors.New("provider: invalid stream part disposition")
+	}
 	switch p.Type {
 	case PartResponseMeta:
 		p.ResponseID, p.ID = p.ID, ""
@@ -311,7 +331,7 @@ func (p *StreamPart) UnmarshalJSON(data []byte) error {
 	case PartError:
 		if len(wire.Error) != 0 && string(wire.Error) != "null" {
 			var ae APICallError
-			if wire.Error[0] == '{' && json.Unmarshal(wire.Error, &ae) == nil && (ae.Message != "" || ae.StatusCode != 0) {
+			if wire.Error[0] == '{' && json.Unmarshal(wire.Error, &ae) == nil && (ae.Message != "" || ae.StatusCode != 0 || ae.Stream != nil) {
 				p.APICallError = &ae
 			} else {
 				p.APICallError = NewAPICallError(APICallErrorOptions{Message: rawErrorMessage(wire.Error)})
