@@ -102,8 +102,10 @@ func (s *streamState) delta(index int, kind deltaType, key, value string) {
 // lifecycle the adapter can represent.
 func (s *streamState) consume(part provider.StreamPart, finish *provider.FinishReason) bool {
 	switch part.Type {
-	case provider.PartStreamStart, provider.PartRaw, provider.PartCustom,
+	case provider.PartStreamStart, provider.PartRaw,
 		provider.PartReasoningStart, provider.PartReasoningDelta, provider.PartReasoningEnd:
+	case provider.PartCustom:
+		return part.Kind == "anthropic.message_start" || part.Kind == "anthropic.fallback"
 	case provider.PartResponseMeta:
 		if part.ResponseID != "" && !s.started {
 			s.id = part.ResponseID
