@@ -1,6 +1,13 @@
-## Decisions
+## Capture boundary
 
-- Keep the existing `record-conformance` entry point. `--cases` reads native payloads; existing provider selectors continue to use the L1 path. Bounded continuations take history and tool IDs from the actual SDK, and use only case-declared local results.
-- Use the pinned official SDKs (OpenAI 7.65.0, Anthropic 1.14.0). The L1 implementation and expectations continue to use the registered Vercel baseline (`ai` 7.1.5, including OpenAI 4.0.134 and Anthropic 4.0.120). The pinned Anthropic converter's thinking/signature and tool-result projections and the pinned OpenAI converter's stateless encrypted reasoning and function-call output explain the continuation fields; the recorder itself uses the native SDK objects.
-- Use the local test-host plugin and its existing native proxy trust hook. Capture native payloads without changing production transports, preserve signed Bedrock request targets, and pass Vertex OAuth separately without retaining the exchange. The per-run certificate does not change host trust.
-- Keep observations separate from expectations. The capture uses the existing ordered `ReplayHTTP` shape; cross-dialect replay enrollment requires independent expected results. Fake backends prove transport behavior, not live model acceptance.
+Use the pinned official SDK to send native request shapes. Later turns derive assistant history, tool IDs, signed thinking and encrypted reasoning from SDK observations. Chat can explicitly use the agent-shaped assistant projection. Store original native response bytes, native requests, allowlisted status and headers, SDK observations and tool/SDK versions; a Gateway observation is not an independent replay oracle.
+
+## Approval and transport
+
+Screen and show the bounded plan before provider I/O. The preflight digest covers the exact requests, destinations, limits, tool revision, output location and any binary directory used by the Gateway. The live run requires that digest or explicit terminal confirmation. Mounted capture verifies the clean revision and runs private copies of the two Gateway binaries. Capture is transactional: reject an incomplete or unsafe run before publication.
+
+Direct Vertex uses the pinned official Anthropic Vertex SDK with in-memory service-account auth. The OAuth exchange uses the approved token endpoint and is not logged or included in capture. The Gateway routes keep the existing native request and authentication checks.
+
+## Diagnostics and replay
+
+Report the screening stage, detector and safe field path without values. Transport diagnostics show allowlisted failure classes or codes; HTTP mismatches show expected and observed status and recognized media, encoding and provider errors, never raw headers or bodies. Replay retains declared status and allowlisted headers without rewriting the body. L1 uses the registered Vercel baseline and legacy mounted replay keeps independently generated evidence.

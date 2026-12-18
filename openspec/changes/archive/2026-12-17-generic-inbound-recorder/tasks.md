@@ -1,6 +1,7 @@
-## 1. Recorder
+## 1. Generic inbound recording
 
-- [x] Preserve the provider recorder and legacy fixture readers; replace API-specific inbound acquisition.
-- [x] Record allowlisted status and headers, native bodies and SDK observations for bounded direct and Gateway cases.
-- [x] Screen the run and its captures without writing credentials or evidence on failure.
-- [x] Verify the pinned SDKs and local native backends, legacy replay, and parity checks without live traffic.
+- [x] Accept bounded native case plans and verify terminal or digest-bound approval.
+- [x] Capture official SDK and Gateway exchanges, with verified binaries for mounted runs.
+- [x] Support direct Vertex with the pinned SDK and separate screened OAuth exchange.
+- [x] Preserve native bytes and HTTP metadata; publish only fully screened evidence.
+- [x] Verify safe screening and transport diagnostics and unchanged L1 and legacy replay.
