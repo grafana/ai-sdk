@@ -14,6 +14,7 @@ var directAnthropicModelIDs = []string{
 	"claude-fable-5",
 	"claude-haiku-4-5",
 	"claude-haiku-4-5-20251001",
+	"claude-haiku-5-5",
 	"claude-opus-4-0",
 	"claude-opus-4-1",
 	"claude-opus-4-1-20250805",
@@ -117,19 +118,16 @@ func DualAvailableModelIDs() []string {
 	return ids
 }
 
-// ResolveVertexModelID maps a model ID accepted by [New] to the canonical model
-// ID form expected by Vertex AI partner-channel requests through [NewVertex].
-// Known models get curated Vertex IDs, date-pinned where applicable; already
-// pinned IDs are returned unchanged; unknown unpinned models get @latest
-// appended.
+// ResolveVertexModelID returns the model ID sent by [NewVertex] and
+// [NewVertexWithCredentials]. It maps curated aliases to their Vertex IDs
+// and returns all other IDs unchanged, including explicit @version suffixes.
+// If you relied on an implicit @latest suffix for an unknown model, include
+// @latest explicitly to keep targeting the same ID.
 func ResolveVertexModelID(modelID string) string {
 	if mapped, ok := vertexModelMap[modelID]; ok {
 		return mapped
 	}
-	if strings.Contains(modelID, "@") {
-		return modelID
-	}
-	return modelID + "@latest"
+	return modelID
 }
 
 // modelCapabilities holds per-model limits and feature flags used when building
@@ -141,9 +139,8 @@ type modelCapabilities struct {
 	rejectsSamplingParams                  bool
 	supportsXHighEffort                    bool
 	rejectsThinkingDisabledAboveHighEffort bool
-	// rejectsThinkingDisabled marks models that reject thinking type
-	// "disabled" and budget-based "enabled" with a 400.
-	rejectsThinkingDisabled bool
+	rejectsThinkingDisabled                bool
+	rejectsBudgetThinking                  bool
 	// rejectsForcedToolUse marks models that reject tool_choice "any" and
 	// named-tool choices with a 400.
 	rejectsForcedToolUse bool
@@ -153,20 +150,30 @@ type modelCapabilities struct {
 	isKnownModel                 bool
 }
 
-var legacyClaudeModelPattern = regexp.MustCompile(`claude-(instant($|-)|v?2($|[-.:])|3($|[-.]))`)
+var (
+	baseFable5ModelPattern   = regexp.MustCompile(`claude-fable-5(?:$|@|-[0-9]{8}(?:$|[-@:]))`)
+	legacyClaudeModelPattern = regexp.MustCompile(`claude-(instant($|-)|v?2($|[-.:])|3($|[-.]))`)
+)
 
 // getModelCapabilities returns metadata for model ID string matching against
 // known Claude families (substring checks, most specific first).
 func getModelCapabilities(modelID string) modelCapabilities {
 	switch {
 	case strings.Contains(modelID, "claude-sonnet-5-5"):
-		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, rejectsSamplingParams: true, supportsXHighEffort: true, rejectsThinkingDisabledAboveHighEffort: true, rejectsThinkingDisabled: true, rejectsForcedToolUse: true, supportsBetweenToolsThinking: true, isKnownModel: true}
-	case strings.Contains(modelID, "claude-opus-5"):
+		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, rejectsSamplingParams: true, supportsXHighEffort: true, rejectsThinkingDisabledAboveHighEffort: true, rejectsThinkingDisabled: true, rejectsBudgetThinking: true, rejectsForcedToolUse: true, supportsBetweenToolsThinking: true, isKnownModel: true}
+	case strings.Contains(modelID, "claude-haiku-5-5"):
+		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, rejectsSamplingParams: true, supportsXHighEffort: true, rejectsThinkingDisabledAboveHighEffort: true, rejectsBudgetThinking: true, isKnownModel: true}
+	case baseFable5ModelPattern.MatchString(modelID):
+		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, rejectsSamplingParams: true, supportsXHighEffort: true, rejectsThinkingDisabled: true, rejectsBudgetThinking: true, isKnownModel: true}
+	case strings.Contains(modelID, "claude-opus-5-5"):
 		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, rejectsSamplingParams: true, supportsXHighEffort: true, rejectsThinkingDisabledAboveHighEffort: true, isKnownModel: true}
+	case strings.Contains(modelID, "claude-opus-5"):
+		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, rejectsSamplingParams: true, supportsXHighEffort: true, rejectsThinkingDisabledAboveHighEffort: true, rejectsBudgetThinking: true, isKnownModel: true}
 	case strings.Contains(modelID, "claude-opus-4-8") ||
 		strings.Contains(modelID, "claude-opus-4-7") ||
-		strings.Contains(modelID, "claude-fable-5") ||
 		strings.Contains(modelID, "claude-sonnet-5"):
+		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, rejectsSamplingParams: true, supportsXHighEffort: true, rejectsBudgetThinking: true, isKnownModel: true}
+	case strings.Contains(modelID, "claude-fable-5"):
 		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, rejectsSamplingParams: true, supportsXHighEffort: true, isKnownModel: true}
 	case strings.Contains(modelID, "claude-sonnet-4-6") || strings.Contains(modelID, "claude-opus-4-6"):
 		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, isKnownModel: true}

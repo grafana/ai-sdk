@@ -267,6 +267,12 @@ func TestRunStream_ThrottlingExceptionEvent(t *testing.T) {
 	require.NotNil(t, errPart.APICallError)
 	assert.True(t, errPart.APICallError.IsRetryable)
 	assert.Contains(t, errPart.APICallError.Message, "rate limited")
+	assert.Empty(t, errPart.Disposition)
+	require.NotNil(t, errPart.APICallError.Stream)
+	assert.Equal(t, new("throttlingException"), errPart.APICallError.Stream.Type)
+	assert.Equal(t, 429, errPart.APICallError.Stream.StatusCode)
+	assert.True(t, errPart.APICallError.Stream.IsRetryable)
+	assert.JSONEq(t, `{"throttlingException":{"message":"rate limited"}}`, string(errPart.APICallError.Stream.Data))
 
 	// A terminal finish event is still emitted (matching upstream), carrying
 	// the error finish reason.
@@ -277,6 +283,87 @@ func TestRunStream_ThrottlingExceptionEvent(t *testing.T) {
 	require.NotNil(t, last.Usage)
 	assert.Nil(t, last.Usage.InputTokens.Total)
 	assert.Nil(t, last.Usage.OutputTokens.Total)
+	assert.Equal(t, provider.StreamNativeFailedFinish, last.Disposition)
+}
+
+func TestRunStream_MalformedExceptionKeepsReading(t *testing.T) {
+	hdr := frameHeader{MessageType: "exception", ExceptionType: "throttlingException"}
+	for _, raw := range []string{`{"message":`, `null`, `[]`} {
+		t.Run(raw, func(t *testing.T) {
+			body := append(encodeFrame(hdr, []byte(raw)), encodeFixture(t, `{"messageStop":{"stopReason":"end_turn"}}`)...)
+			parts := drainStream(t, body, requestMeta{})
+			failures := findParts(parts, provider.PartError)
+			require.Len(t, failures, 1)
+			failure := parts[failures[0]]
+			require.NotNil(t, failure.APICallError.Stream)
+			assert.Empty(t, failure.Disposition)
+			assert.Equal(t, provider.StreamErrorDecode, failure.APICallError.Stream.Origin)
+			assert.NotNil(t, failure.APICallError.Unwrap())
+			assert.Zero(t, failure.APICallError.Stream.StatusCode)
+			assert.False(t, failure.APICallError.Stream.IsRetryable)
+			assert.Equal(t, 429, failure.APICallError.StatusCode)
+			finish := parts[len(parts)-1]
+			require.Equal(t, provider.PartFinish, finish.Type)
+			assert.Empty(t, finish.Disposition)
+			assert.Equal(t, provider.FinishReasonStop, finish.FinishReason.Unified)
+		})
+	}
+}
+
+func TestRunStream_MalformedExceptionRetainsTransformedRawPart(t *testing.T) {
+	hdr := frameHeader{MessageType: "exception", ExceptionType: "throttlingException"}
+	body := append(encodeFrame(hdr, []byte(`[]`)), encodeFixture(t, `{"messageStop":{"stopReason":"end_turn"}}`)...)
+	var evidence json.RawMessage
+	m := &model{streamException: func(_ context.Context, _ string, err *provider.APICallError, raw json.RawMessage) (*provider.APICallError, json.RawMessage) {
+		evidence = raw
+		return err, json.RawMessage(`["sanitized"]`)
+	}}
+	out := make(chan provider.StreamPart, streamBufferSize)
+	m.runStream(t.Context(), bytes.NewReader(body), nil, requestMeta{}, nil, true, out)
+	close(out)
+	var parts []provider.StreamPart
+	for part := range out {
+		parts = append(parts, part)
+	}
+	assert.JSONEq(t, `[]`, string(evidence))
+	failures := findParts(parts, provider.PartError)
+	require.Len(t, failures, 1)
+	i := failures[0]
+	require.Positive(t, i)
+	assert.Equal(t, provider.PartRaw, parts[i-1].Type)
+	assert.JSONEq(t, `["sanitized"]`, string(parts[i-1].RawValue))
+	assert.Equal(t, provider.StreamErrorDecode, parts[i].APICallError.Stream.Origin)
+	last := parts[len(parts)-1]
+	assert.Equal(t, provider.PartFinish, last.Type)
+	assert.Equal(t, provider.FinishReasonStop, last.FinishReason.Unified)
+}
+
+func TestBedrockException_StatusAndRetryability(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		retry  bool
+	}{
+		{"modelStreamErrorException", 424, true},
+		{"ModelStreamErrorException", 424, true},
+		{"serviceUnavailableException", 503, true},
+		{"ServiceUnavailableException", 503, true},
+		{"internalServerException", 500, true},
+		{"InternalServerException", 500, true},
+		{"throttlingException", 429, true},
+		{"ThrottlingException", 429, true},
+		{"validationException", 400, false},
+		{"ValidationException", 400, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := drainStream(t, encodeFrame(frameHeader{MessageType: "exception", ExceptionType: tc.name}, []byte(`{"message":"test"}`)), requestMeta{})
+			failures := findParts(parts, provider.PartError)
+			require.Len(t, failures, 1)
+			err := parts[failures[0]].APICallError
+			assert.Equal(t, tc.status, err.StatusCode)
+			assert.Equal(t, tc.retry, err.IsRetryable)
+		})
+	}
 }
 
 func TestRunStream_ValidationExceptionNotRetryable(t *testing.T) {
@@ -316,6 +403,7 @@ func TestRunStream_MidStreamTransportFailureEmitsRetryable(t *testing.T) {
 			require.Len(t, errIdx, 1)
 			require.NotNil(t, parts[errIdx[0]].APICallError)
 			assert.True(t, parts[errIdx[0]].APICallError.IsRetryable)
+			assert.Equal(t, provider.StreamFatalFailure, parts[errIdx[0]].Disposition)
 			assert.Empty(t, findParts(parts, provider.PartFinish))
 		})
 	}
@@ -445,6 +533,16 @@ func TestRunStream_IncludeRawChunksEmitsRawPerFrame(t *testing.T) {
 	require.NotEmpty(t, findParts(withRaw, provider.PartTextDelta))
 	last := withRaw[len(withRaw)-1]
 	require.Equal(t, provider.PartFinish, last.Type)
+}
+
+func TestRunStream_IgnoresSmithyProtocolErrorFrames(t *testing.T) {
+	protocolError := encodeFrame(frameHeader{MessageType: "error"}, []byte(`{"message":"dummy transport diagnostic"}`))
+	body := append(protocolError, encodeFixture(t, `{"messageStop":{"stopReason":"end_turn"}}`)...)
+	parts := drainStreamRaw(t, body, requestMeta{}, true)
+	raw := findParts(parts, provider.PartRaw)
+	require.Len(t, raw, 1)
+	assert.JSONEq(t, `{"messageStop":{"stopReason":"end_turn"}}`, string(parts[raw[0]].RawValue))
+	assert.Empty(t, findParts(parts, provider.PartError))
 }
 
 func TestRunStream_IncludeRawChunksOnException(t *testing.T) {

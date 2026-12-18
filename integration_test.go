@@ -236,9 +236,13 @@ func TestE2EProviderExecutedToolErrorFlow(t *testing.T) {
 
 	steps := result.Steps()
 	require.Len(t, steps, 1)
-	require.Len(t, steps[0].ToolResults, 1)
-	assert.True(t, steps[0].ToolResults[0].IsError)
-	assert.JSONEq(t, `"failed"`, string(steps[0].ToolResults[0].Output))
+	assert.Empty(t, steps[0].ToolResults)
+	require.Len(t, steps[0].Content, 2)
+	errorContent, ok := steps[0].Content[1].(ToolErrorContent)
+	require.True(t, ok)
+	raw, ok := errorContent.Error.(json.RawMessage)
+	require.True(t, ok)
+	assert.JSONEq(t, `"failed"`, string(raw))
 	require.Len(t, steps[0].Response.Messages, 1)
 	assert.Equal(t, provider.ToolOutputErrorJSON, steps[0].Response.Messages[0].Content[1].Output.Type)
 	assert.JSONEq(t, `"failed"`, string(steps[0].Response.Messages[0].Content[1].Output.JSON))
@@ -314,7 +318,7 @@ func TestE2EProviderExecutedPreliminaryToolResults(t *testing.T) {
 		}
 	}
 	require.Len(t, streamed, 2)
-	assert.False(t, streamed[0].Preliminary)
+	assert.True(t, streamed[0].Preliminary)
 	assert.False(t, streamed[1].Preliminary)
 
 	steps := result.Steps()

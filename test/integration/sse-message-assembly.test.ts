@@ -8,7 +8,10 @@ import {
 } from "ai";
 import { fetchScenario } from "./helpers.js";
 
-async function readScenarioMessages(name: string): Promise<UIMessage[]> {
+async function readScenarioMessages(
+  name: string,
+  onChunk?: (chunk: UIMessageChunk) => void,
+): Promise<UIMessage[]> {
   const res = await fetchScenario(name);
   expect(res.status).toBe(200);
 
@@ -27,6 +30,7 @@ async function readScenarioMessages(name: string): Promise<UIMessage[]> {
           controller.error(value.error);
           return;
         }
+        onChunk?.(value.value);
         controller.enqueue(value.value);
       }
       controller.close();
@@ -57,6 +61,23 @@ describe("SSE message assembly", () => {
 
     const fullText = textParts.map(part => part.text).join("");
     expect(fullText).toBe("Hello, world!");
+  });
+
+  it("assembles interleaved text when a precise partial flushes its buffered delta", async () => {
+    const deltas: Extract<UIMessageChunk, { type: "text-delta" }>[] = [];
+    const messages = await readScenarioMessages("partial-output-equality", chunk => {
+      if (chunk.type === "text-delta") deltas.push(chunk);
+    });
+    expect(deltas).toEqual([
+      { type: "text-delta", id: "text-1", delta: '{"n":9007199254740992' },
+      { type: "text-delta", id: "text-1", delta: ',"n":9007199254740993' },
+      { type: "text-delta", id: "text-2", delta: "note" },
+      { type: "text-delta", id: "text-1", delta: "}" },
+    ]);
+    expect(messages.at(-1)?.parts.filter(part => part.type === "text")).toMatchObject([
+      { text: '{"n":9007199254740992,"n":9007199254740993}', state: "done" },
+      { text: "note", state: "done" },
+    ]);
   });
 
   it("preserves reasoning block IDs in assembled messages", async () => {

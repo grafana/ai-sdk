@@ -11,16 +11,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 	"github.com/grafana/grafana-app-sdk/plugin"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/hashicorp/go-hclog"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 func TestPluginID_MatchesPluginMetadata(t *testing.T) {
@@ -56,7 +61,7 @@ func newStartupEnvironment(t *testing.T, providerURL string) *startupEnvironment
 }
 
 func (e *startupEnvironment) lookup(name string) (string, bool) {
-	if name == "ANTHROPIC_SECRET" || name == "GF_PLUGIN_AGENTO11Y_TOKEN" {
+	if name == "ANTHROPIC_SECRET" || name == "GF_PLUGIN_AGENTO11Y_TOKEN" || name == extensionSecretVariable {
 		e.secrets[name]++
 	}
 	value, ok := e.values[name]
@@ -65,8 +70,13 @@ func (e *startupEnvironment) lookup(name string) (string, bool) {
 
 func (e *startupEnvironment) start(t *testing.T) (*Gateway, string, error) {
 	t.Helper()
+	return e.startWith(t, nil, nil)
+}
+
+func (e *startupEnvironment) startWith(t *testing.T, extensions []extension.Definition, mandatory []string) (*Gateway, string, error) {
+	t.Helper()
 	var logs bytes.Buffer
-	gw, err := New(Options{LookupEnv: e.lookup, Logger: slog.New(slog.NewJSONHandler(&logs, nil)), Registerer: prometheus.NewRegistry()})
+	gw, err := New(Options{LookupEnv: e.lookup, Logger: slog.New(slog.NewJSONHandler(&logs, nil)), Registerer: prometheus.NewRegistry(), Extensions: extensions, Mandatory: mandatory, TenantTypes: typesOf(extensions)})
 	if gw != nil {
 		t.Cleanup(gw.Close)
 	}
@@ -98,14 +108,14 @@ func TestNew_ValidatesBeforeSecrets(t *testing.T) {
 	}{
 		{name: "missing access mode", change: func(env map[string]string) { delete(env, "GF_PLUGIN_ACCESS_MODE") }, message: "access mode is required"},
 		{name: "unknown access mode", change: func(env map[string]string) { env["GF_PLUGIN_ACCESS_MODE"] = "hybrid" }, message: "cloud or self-hosted"},
-		{name: "allowlist in self-hosted mode", change: func(env map[string]string) {
+		{name: "invalid allowlist in self-hosted mode", change: func(env map[string]string) {
 			env["GF_PLUGIN_ACCESS_MODE"] = "self-hosted"
-			env["GF_PLUGIN_ACCESS_INTERNAL_SERVICES"] = "svc-a"
-		}, message: "requires cloud access mode"},
+			env["GF_PLUGIN_ACCESS_INTERNAL_SERVICES"] = "svc-a,"
+		}, message: "must not be empty"},
 		{name: "no signing keys with insecure skip", change: func(env map[string]string) {
 			delete(env, "GRAFANA_JWKS")
-			env[plugin.EnvVarInsecureSkipAuthentication] = "true"
-		}, message: "GRAFANA_JWKS_URL or GRAFANA_JWKS"},
+			env[pluginauth.EnvVarInsecureSkipAuthentication] = "true"
+		}, message: "GF_JWKS_URL or GF_JWKS"},
 		{name: "both signing key sources", change: func(env map[string]string) { env["GRAFANA_JWKS_URL"] = "https://auth.example/jwks" }, message: "only one"},
 		{name: "unparsable scalar", change: func(env map[string]string) {
 			env["GF_PLUGIN_AGENTO11Y_TLS"] = "password"
@@ -122,14 +132,14 @@ func TestNew_ValidatesBeforeSecrets(t *testing.T) {
 		{name: "unsupported provider scheme", url: "ftp://provider.example", message: "must use http or https"},
 		{name: "credential-bearing provider endpoint", url: "https://user:password@provider.example", message: "userinfo"},
 		{name: "malformed credential-bearing provider endpoint", url: "https://user:password@provider.example:port", message: "not a valid URL"},
-		{name: "missing model catalog", change: func(env map[string]string) {
-			delete(env, "GF_PLUGIN_MODEL_CATALOG")
-		}, message: "GF_PLUGIN_MODEL_CATALOG is required"},
 		{name: "invalid model catalog", change: func(env map[string]string) {
 			env["GF_PLUGIN_MODEL_CATALOG"] += "unknown: backend-private\n"
 		}, message: "invalid YAML fields or values"},
 		{name: "oversized model catalog", change: func(env map[string]string) {
 			env["GF_PLUGIN_MODEL_CATALOG"] += "#" + strings.Repeat("x", 64<<10)
+		}, message: "GF_PLUGIN_MODEL_CATALOG exceeds 65536 bytes"},
+		{name: "oversized blank model catalog", change: func(env map[string]string) {
+			env["GF_PLUGIN_MODEL_CATALOG"] = strings.Repeat(" ", 64<<10+1)
 		}, message: "GF_PLUGIN_MODEL_CATALOG exceeds 65536 bytes"},
 	}
 	for _, tc := range tests {
@@ -156,6 +166,73 @@ func TestNew_ValidatesBeforeSecrets(t *testing.T) {
 	}
 }
 
+func TestNew_BedrockDoesNotRetrieveWorkloadCredentials(t *testing.T) {
+	var calls atomic.Int64
+	credentials := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer credentials.Close()
+	isolateOperatorBedrockAWS(t, credentials.URL)
+	for _, tc := range []struct{ fields, wantErr string }{
+		{"region: us-east-2", ""},
+		{"region: invalid.region", ".region"},
+		{"region: us-east-2, serveAllModels: true", "only accept type and region"},
+		{"region: us-east-2, modelBlocklist: ['amazon.nova-lite-v1:0']", "only accept type and region"},
+	} {
+		env := newStartupEnvironment(t, "")
+		env.values["GF_PLUGIN_MODEL_CATALOG"] = "providers:\n  aws: {type: bedrock, " + tc.fields + "}\nmodels:\n  assistant:\n    name: Assistant\n    primary: {provider: aws, model: 'amazon.nova-lite-v1:0'}"
+		gw, logs, err := env.start(t)
+		if tc.wantErr == "" {
+			require.NoError(t, err)
+			assert.False(t, gw.Idle())
+		} else {
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.NotContains(t, err.Error(), credentials.URL)
+		}
+		assert.NotContains(t, logs, credentials.URL)
+		assert.Empty(t, env.secrets)
+		assert.Zero(t, calls.Load())
+	}
+}
+
+func isolateOperatorBedrockAWS(t *testing.T, credentialsURL string) {
+	t.Helper()
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AWS_") {
+			t.Setenv(name, "")
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", dir+"/credentials")
+	t.Setenv("AWS_CONFIG_FILE", dir+"/config")
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", credentialsURL)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", credentialsURL)
+}
+
+func TestNew_StartsWithoutModelCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(map[string]string)
+	}{
+		{name: "unset", change: func(env map[string]string) { delete(env, "GF_PLUGIN_MODEL_CATALOG") }},
+		{name: "empty", change: func(env map[string]string) { env["GF_PLUGIN_MODEL_CATALOG"] = "" }},
+		{name: "whitespace", change: func(env map[string]string) { env["GF_PLUGIN_MODEL_CATALOG"] = " \n\t" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newStartupEnvironment(t, "https://provider.example")
+			tc.change(env.values)
+			gw, _, err := env.start(t)
+			require.NoError(t, err)
+			assert.False(t, gw.Idle())
+			require.NotNil(t, gw.Handler())
+			assert.Empty(t, env.secrets)
+		})
+	}
+}
+
 func TestNew_StartsIdleWithoutSigningKeys(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -167,7 +244,7 @@ func TestNew_StartsIdleWithoutSigningKeys(t *testing.T) {
 			env["GF_PLUGIN_ACCESS_MODE"] = "hybrid"
 			env["GF_PLUGIN_MODEL_CATALOG"] += "unknown: backend-private\n"
 		}},
-		{name: "insecure skip disabled", change: func(env map[string]string) { env[plugin.EnvVarInsecureSkipAuthentication] = "false" }},
+		{name: "insecure skip disabled", change: func(env map[string]string) { env[pluginauth.EnvVarInsecureSkipAuthentication] = "false" }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -312,7 +389,7 @@ type pluginProcess struct {
 func launchPlugin(t *testing.T, binary string, env map[string]string) *pluginProcess {
 	t.Helper()
 	data := manifestdata.LocalManifest().ManifestData
-	host, err := platformhost.New(platformhost.Config{Topology: platformhost.TopologyCloud, PluginID: PluginID, Group: data.Group, Version: data.PreferredVersion})
+	host, err := platformhost.New(platformhost.Config{Topology: platformhost.TopologyCloud, PluginID: PluginID, Group: data.Group, Version: data.PreferredVersion, Kinds: data.Versions[0].Kinds})
 	require.NoError(t, err)
 	fake := newFakeAnthropic(t)
 	environment := []string{
@@ -345,17 +422,20 @@ func (p *pluginProcess) url(route string) string {
 }
 
 func TestPluginProcess_ServesThroughThePluginProtocol(t *testing.T) {
-	p := launchPlugin(t, buildPlugin(t), nil)
+	p := launchPlugin(t, buildPlugin(t), map[string]string{plugin.EnvVarTarget: "unrelated-startup-target"})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	status, message, err := p.process.CheckHealth(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "OK", status)
-	assert.NotEmpty(t, message)
+	assert.Equal(t, "ok", message)
 
 	token, err := p.host.ServiceToken(testInternalService, testNamespace)
 	require.NoError(t, err)
+	checkConfiguredPluginHealth(t, ctx, p.process, token)
+	checkPluginV3TokenRefusals(t, ctx, p.host, p.process, false)
+	assert.Zero(t, p.fake.requests.Load())
 	code, body := do(t, languageRequest(t, ctx, p.url("language-model"), unaryBody, false, accessToken(token)))
 	assert.Equal(t, http.StatusOK, code, body)
 	assert.Contains(t, body, "hello")
@@ -371,12 +451,13 @@ func TestPluginProcess_ServesThroughThePluginProtocol(t *testing.T) {
 func TestPluginProcess_StartsIdleWithoutSigningKeys(t *testing.T) {
 	binary := buildPlugin(t)
 	data := manifestdata.LocalManifest().ManifestData
-	host, err := platformhost.New(platformhost.Config{Topology: platformhost.TopologyCloud, PluginID: PluginID, Group: data.Group, Version: data.PreferredVersion})
+	host, err := platformhost.New(platformhost.Config{Topology: platformhost.TopologyCloud, PluginID: PluginID, Group: data.Group, Version: data.PreferredVersion, Kinds: data.Versions[0].Kinds})
 	require.NoError(t, err)
 	logs := &syncBuffer{}
 	process, err := host.LaunchPlugin(platformhost.PluginConfig{
 		Binary:             binary,
 		WithoutSigningKeys: true,
+		Env:                []string{plugin.EnvVarTarget + "=unrelated-startup-target"},
 		Logger:             hclog.New(&hclog.LoggerOptions{Name: "plugin", Level: hclog.Info, Output: logs, JSONFormat: true}),
 	})
 	require.NoError(t, err)
@@ -388,21 +469,43 @@ func TestPluginProcess_StartsIdleWithoutSigningKeys(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	status, _, err := process.CheckHealth(ctx)
+	status, message, err := process.CheckHealth(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "OK", status)
+	assert.Equal(t, "ok", message)
 
 	token, err := host.ServiceToken(testInternalService, testNamespace)
 	require.NoError(t, err)
+	health, message, err := process.CheckHealthWithToken(ctx, testNamespace, "Bearer "+token)
+	require.Error(t, err)
+	assert.Equal(t, codes.Unauthenticated, grpcstatus.Code(err))
+	assert.ErrorContains(t, err, "plugin has no authenticator configured to verify the access token")
+	assert.NotContains(t, err.Error(), token)
+	assert.Empty(t, health)
+	assert.Empty(t, message)
+	checkPluginV3TokenRefusals(t, ctx, host, process, true)
 	route := server.URL + strings.Replace(RoutePrefix(), "{namespace}", testNamespace, 1) + "/language-model"
 	code, body := do(t, languageRequest(t, ctx, route, unaryBody, false, accessToken(token)))
 	assert.Equal(t, http.StatusInternalServerError, code, body)
 	assert.Contains(t, body, "plugin has no authenticator configured")
 
+	catalog := catalogDocument(t, map[string]any{"anthropic": map[string]any{"type": "anthropic"}}, map[string]any{"anthropic": map[string]any{"create": catalogKey}})
+	code, body = sendObject(t, ctx, http.MethodPost, catalogURL(server.URL, ""), token, catalog)
+	assert.Equal(t, http.StatusInternalServerError, code, body)
+	assert.Contains(t, body, "admission hook for ModelCatalog failed")
+	code, body = sendObject(t, ctx, http.MethodGet, catalogURL(server.URL, "default"), token, "")
+	assert.Equal(t, http.StatusNotFound, code, body)
+	code, body = sendObject(t, ctx, http.MethodPost, middlewareURL(server.URL, ""), token, middlewareDocument("model-access", "model-access", true, `"modelAccess":{"note":"`+middlewareSentinel+`"}`))
+	assert.Equal(t, http.StatusInternalServerError, code, body)
+	assert.Contains(t, body, "admission hook for Middleware failed")
+
 	process.Stop()
 	assert.Contains(t, logs.String(), `"event":"plugin_idle"`)
-	assert.Contains(t, logs.String(), "no authenticator configured")
+	assert.Contains(t, logs.String(), "no platform signing keys configured: serving no requests")
+	assert.NotContains(t, logs.String(), token)
 	assert.NotContains(t, logs.String(), "startup_failure")
+	assert.NotContains(t, logs.String(), catalogKey)
+	assert.NotContains(t, logs.String(), middlewareSentinel)
 }
 
 func TestPluginProcess_LogsThroughTheHostProtocol(t *testing.T) {

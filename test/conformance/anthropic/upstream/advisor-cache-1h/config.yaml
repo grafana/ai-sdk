@@ -1,0 +1,11 @@
+# "preserves recorded Advisor 1h cache writes on stream" in anthropic-language-model.test.ts
+model: claude-sonnet-4-6
+prompt: Hello
+providerTools:
+  advisor:
+    id: anthropic.advisor_20260301
+    args:
+      model: claude-opus-4-8
+      caching:
+        type: ephemeral
+        ttl: 1h

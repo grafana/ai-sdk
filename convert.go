@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 
+	"github.com/grafana/ai-sdk/internal/dataurl"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -307,25 +309,26 @@ func ConvertToModelMessages(messages []UIMessage, opts ...ConvertOption) ([]prov
 	return result, nil
 }
 
-func filePartData(url string, mediaType string, reference map[string]string) (provider.DataContent, string, error) {
+func filePartData(rawURL string, mediaType string, reference map[string]string) (provider.DataContent, string, error) {
 	if reference != nil {
 		data, err := providerReferenceFileData(reference)
 		return data, mediaType, err
 	}
 
-	const prefix = "data:"
-	const base64Marker = ";base64,"
-
-	if strings.HasPrefix(url, prefix) {
-		if base64Index := strings.Index(url, base64Marker); base64Index > len(prefix) {
+	if strings.HasPrefix(rawURL, "data:") {
+		if parsed, ok := dataurl.Parse(rawURL); ok && parsed.Base64Marker == "base64" && parsed.MediaHeader != "" {
 			if mediaType == "" || mediaType == "image/*" {
-				mediaType = url[len(prefix):base64Index]
+				mediaType = parsed.MediaHeader
 			}
-			return provider.Base64DataContent(url[base64Index+len(base64Marker):]), mediaType, nil
+			payload := parsed.Payload
+			if decoded, err := url.PathUnescape(payload); err == nil {
+				payload = decoded
+			}
+			return provider.Base64DataContent(payload), mediaType, nil
 		}
 	}
 
-	return provider.DataContent{URL: url}, mediaType, nil
+	return provider.DataContent{URL: rawURL}, mediaType, nil
 }
 
 func providerReferenceFileData(reference map[string]string) (provider.DataContent, error) {
@@ -490,7 +493,7 @@ func createToolModelOutput(tp toolPartFields, tools ToolSet) (*provider.ToolResu
 // toolSetToProviderTools converts a ToolSet map to a sorted slice of provider.Tool.
 // Tools are sorted by name for deterministic provider calls.
 func toolSetToProviderTools(tools ToolSet) ([]provider.Tool, []provider.Warning) {
-	if tools == nil {
+	if len(tools) == 0 {
 		return nil, nil
 	}
 	names := slices.Sorted(maps.Keys(tools))

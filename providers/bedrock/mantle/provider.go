@@ -10,8 +10,8 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/grafana/ai-sdk/provider"
 	openaiprovider "github.com/grafana/ai-sdk/providers/openai"
-	openaibedrock "github.com/openai/openai-go/v3/bedrock"
-	"github.com/openai/openai-go/v3/option"
+	openaibedrock "github.com/openai/openai-go/v4/bedrock"
+	"github.com/openai/openai-go/v4/option"
 )
 
 const responsesProviderName = "bedrock-mantle.responses"
@@ -117,11 +117,13 @@ func applyDefaultBaseURL(ctx context.Context, modelID string, cfg *Config) error
 	}
 
 	cfg.AWSRegion = region
-	cfg.BaseURL = defaultBaseURL(region, modelID)
+	cfg.BaseURL = RegionalBaseURL(region, modelID)
 	return nil
 }
 
-func defaultBaseURL(region, modelID string) string {
+// RegionalBaseURL returns the native Mantle base URL for a validated AWS region
+// and model ID, independently of environment overrides.
+func RegionalBaseURL(region, modelID string) string {
 	path := "/v1"
 	if _, ok := openAICompatibilityPathModels[modelID]; ok {
 		path = "/openai/v1"

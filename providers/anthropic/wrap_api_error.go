@@ -5,8 +5,9 @@ import (
 	"errors"
 	"net/http"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/shared"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/shared"
+	"github.com/grafana/ai-sdk/internal/streamerror"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -91,7 +92,46 @@ func wrapInitialStreamError(err error, body any) error {
 
 // wrapStreamErrorFrame wraps an error frame received after the stream started.
 func wrapStreamErrorFrame(err error) *provider.APICallError {
-	return wrapErrorFrame(wrapAsAPICallError(err, "", nil), err, midStreamErrorDefaultStatus)
+	callErr := wrapErrorFrame(wrapAsAPICallError(err, "", nil), err, midStreamErrorDefaultStatus)
+	callErr.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
+	var sdkErr *sdk.Error
+	if !errors.As(err, &sdkErr) {
+		return callErr
+	}
+	var envelope struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal([]byte(sdkErr.RawJSON()), &envelope) != nil {
+		return callErr
+	}
+	var native struct {
+		streamerror.Payload
+		StatusCode *float64        `json:"statusCode"`
+		Retryable  *bool           `json:"isRetryable"`
+		Data       json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(envelope.Error, &native) != nil || native.Type == nil || !native.Valid() {
+		return callErr
+	}
+	mapping, known := streamErrorMetadata(shared.ErrorType(*native.Type))
+	status := mapping.statusCode
+	if native.StatusCode != nil {
+		status = 0
+		v := *native.StatusCode
+		if v >= 400 && v <= 599 && float64(int(v)) == v {
+			status = int(v)
+		}
+	}
+	retryable := native.Retryable
+	if retryable == nil && known {
+		retryable = &mapping.retryable
+	}
+	data := native.Data
+	if len(data) == 0 {
+		data = envelope.Error
+	}
+	callErr.Stream = native.Details(data, status, retryable)
+	return callErr
 }
 
 // wrapErrorFrame gives an Anthropic error frame upstream's classification: the

@@ -98,7 +98,6 @@ func mapGenerateResultWithIdentity(params provider.CallOptions, result *provider
 	}
 
 	generation := agento11y.Generation{
-		ResponseModel:       start.Model.Name,
 		UserID:              ctxInfo.UserID,
 		AgentName:           ctxInfo.AgentName,
 		AgentVersion:        ctxInfo.AgentVersion,
@@ -116,6 +115,7 @@ func mapGenerateResultWithIdentity(params provider.CallOptions, result *provider
 	}
 
 	if result != nil {
+		generation.ResponseModel = start.Model.Name
 		generation.Output = contentToAgento11yOutputWithTools(result.Content, params.Tools)
 		generation.Usage = usageToAgento11y(result.Usage)
 		generation.StopReason = finishReasonToAgento11yStop(result.FinishReason)

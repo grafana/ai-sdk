@@ -48,6 +48,13 @@ Approved deployments, provider fallback, external tool access, and residency
 restrictions remain application and infrastructure policy. Creating this model
 does not establish a residency guarantee.
 
+## Use Foundry through AI Gateway
+
+The Gateway's [operator catalog supports Foundry](grafana-gateway.md#configure-claude-on-microsoft-foundry)
+with named, API-key-authenticated instances and listed Claude deployments.
+The Gateway does not expose the Go provider's Entra bearer token or credential
+callback options.
+
 ## Compatibility
 
 This module composes the published Anthropic provider and supports its existing

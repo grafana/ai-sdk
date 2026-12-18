@@ -1,0 +1,90 @@
+{
+  "reference": {
+    "client": "openai-node",
+    "version": "7.65.0"
+  },
+  "inputs": {
+    "config.yaml": "6121213bb03a9c978f797302bde879bbae399879db1b937209f15a4d6240ff72",
+    "input.chunks.txt": "7222e0b148432b29728a46dd06ec386683a8266e5d3135cb4389439fef2415c1",
+    "recorded-requests.jsonl": "ffe25daa9fd98f8e6274584a7aa5e8080b6f22244bd30e19df2d2fa78ebbeb1c",
+    "recorded-sdk.json": "f188e3a076244f2d6de3ceee0561019c6b18a5c3f5c81829595e1f42b412a2fb",
+    "recording.json": "f3c9d16b672040fa1e49550cfd948e8b40fe9c8972894f9c7fd510d33a550ac1"
+  },
+  "capture": {
+    "id": "chatcmpl-EtB6btIHSWeUYZpFrL09aZxLOx3wa",
+    "model": "gpt-4.1-mini-2025-04-14",
+    "created": 1796819437,
+    "choices": [
+      {
+        "index": 0,
+        "text": "{\"status\":\"ok\",\"count\":2}",
+        "tools": []
+      }
+    ],
+    "finishes": [
+      {
+        "index": 0,
+        "reason": "stop"
+      }
+    ],
+    "usage": [
+      {
+        "prompt": 74,
+        "completion": 9,
+        "total": 83
+      }
+    ],
+    "completed": true
+  },
+  "nativeRequest": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "gpt-4.1-mini",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Represent a completed toy robot check with status ok and count 2."
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "response_format": {
+        "type": "json_schema",
+        "json_schema": {
+          "name": "robot_check",
+          "description": "Status and count from the public toy example.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "pending"
+                ]
+              },
+              "count": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "status",
+              "count"
+            ],
+            "additionalProperties": false
+          },
+          "strict": true
+        }
+      },
+      "store": false,
+      "max_tokens": 32
+    }
+  }
+}

@@ -14,7 +14,7 @@ import (
 
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -91,7 +91,7 @@ func panicStreamModel(body io.ReadCloser, opts ...Option) provider.LanguageModel
 	client := &http.Client{Transport: panicRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body, Request: req}, nil
 	})}
-	opts = append(opts, WithRequestOptions(option.WithBaseURL("http://provider.invalid/v1/"), option.WithHTTPClient(client), option.WithMaxRetries(0)))
+	opts = append(opts, WithRequestOptions(option.WithBaseURL("https://provider.invalid/v1/"), option.WithHTTPClient(client), option.WithMaxRetries(0)))
 	return NewResponses("key", "gpt-4o", opts...)
 }
 
@@ -114,6 +114,9 @@ func assertSinglePanicError(t *testing.T, parts []provider.StreamPart) {
 	require.Len(t, errs, 1)
 	assert.Equal(t, provider.PartError, parts[len(parts)-1].Type, "nothing may follow the panic error")
 	require.NotNil(t, errs[0].APICallError)
+	require.NotNil(t, errs[0].APICallError.Stream)
+	assert.Equal(t, provider.StreamErrorDecode, errs[0].APICallError.Stream.Origin)
+	assert.Equal(t, provider.StreamFatalFailure, errs[0].Disposition)
 	assert.True(t, errors.Is(errs[0].APICallError, streamrecover.ErrPanic))
 	assert.False(t, errs[0].APICallError.IsRetryable)
 	assert.NotContains(t, errs[0].APICallError.Error(), "secret-panic-value")

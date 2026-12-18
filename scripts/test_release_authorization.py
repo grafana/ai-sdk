@@ -41,7 +41,7 @@ class MergedAuthorizationTest(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "candidate")
         self.head = self.git("rev-parse", "HEAD")
-        self.git("checkout", "--detach", self.base)
+        self.git("switch", "-c", "test-merge", self.base)
         self.git("merge", "--no-ff", "-m", "test merge", self.head)
         repo = {"id": readiness.REPOSITORY_ID, "full_name": "grafana/ai-sdk"}
         self.pr = {"number": 10, "state": "open", "draft": False,
@@ -52,7 +52,7 @@ class MergedAuthorizationTest(unittest.TestCase):
                    "base": {"sha": self.base, "ref": "main", "repo": repo}}
         with patch.dict(os.environ, {"GITHUB_RUN_ID": "200", "GITHUB_RUN_ATTEMPT": "1"}):
             self.record = readiness.readiness_record(self.pr, {".": "0.1.0-alpha.2"})
-        self.git("checkout", "--detach", self.base)
+        self.git("switch", "-c", "squash", self.base)
         self.git("merge", "--squash", self.head)
         self.git("commit", "-qm", "squash")
         self.merge = self.git("rev-parse", "HEAD")
@@ -94,7 +94,7 @@ class MergedAuthorizationTest(unittest.TestCase):
         Path("later.md").write_text("later unrelated merge")
         self.git("add", ".")
         self.git("commit", "-qm", "later")
-        self.git("checkout", "--detach", self.merge)
+        self.git("switch", "-c", "inspect", self.merge)
         authorization.verify_merged(self.candidate, self.pr, self.record)
 
     def test_mutable_metadata_and_unbound_evidence_are_rejected(self):
@@ -131,7 +131,7 @@ class MergedAuthorizationTest(unittest.TestCase):
             authorization.verify_merged(self.candidate, self.pr, self.record)
 
     def test_merge_commit_topology_is_not_accepted_as_a_squash(self):
-        self.git("checkout", "--detach", self.record["mergeSha"])
+        self.git("switch", "-c", "inspect", self.record["mergeSha"])
         self.candidate["mergeSha"] = self.pr["merge_commit_sha"] = self.record["mergeSha"]
         with self.assertRaisesRegex(ValueError, "squash parent"):
             authorization.verify_merged(self.candidate, self.pr, self.record)
@@ -168,7 +168,7 @@ class CombinedAuthorizationTest(unittest.TestCase):
         git("add", ".")
         git("commit", "-qm", "candidate")
         self.head = git("rev-parse", "HEAD")
-        git("checkout", "--detach", self.base)
+        git("switch", "-c", "test-merge", self.base)
         git("merge", "--no-ff", "-m", "test merge", self.head)
         repo = {"id": readiness.REPOSITORY_ID, "full_name": "grafana/ai-sdk"}
         body = ("Header\n---\n\n\n<details><summary>0.2.0</summary>\n\n" + self.notes["."] + "\n</details>\n\n"
@@ -179,7 +179,7 @@ class CombinedAuthorizationTest(unittest.TestCase):
                    "base": {"sha": self.base, "ref": "main", "repo": repo}}
         with patch.dict(os.environ, {"GITHUB_RUN_ID": "200", "GITHUB_RUN_ATTEMPT": "1"}):
             self.record = readiness.readiness_record(self.pr, dict(self.after))
-        git("checkout", "--detach", self.base)
+        git("switch", "-c", "squash", self.base)
         git("merge", "--squash", self.head)
         git("commit", "-qm", "squash")
         self.merge = git("rev-parse", "HEAD")

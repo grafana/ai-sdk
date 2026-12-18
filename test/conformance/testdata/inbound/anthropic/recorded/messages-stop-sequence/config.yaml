@@ -1,0 +1,9 @@
+model: claude-haiku-4-5-20251001
+operation: generate
+prompt: "Write a short sentence about a bookmark. Then append the marker END_BOOKMARK."
+maxRetries: 0
+providerOptions:
+  anthropic-messages:
+    max_tokens: 64
+    stop_sequences: [END_BOOKMARK]
+    stopReason: stop_sequence

@@ -1,0 +1,12 @@
+services:
+  grafana:
+    build:
+      args:
+        grafana_image: grafana-enterprise
+        grafana_version: 13.4.0@sha256:a57df624913e2ac2895b5dc7106064a17f3641a4dd410941e3696000a6583f9e
+    environment:
+      GF_AUTH_MANAGED_SERVICE_ACCOUNTS_ENABLED: 'true'
+      GF_FEATURE_TOGGLES_externalServiceAccounts: 'true'
+      GF_ENTERPRISE_LICENSE_TEXT: ${GRAFANA_LICENSE_TOKEN:?run mise run serve-ai-gateway-enterprise with a Grafana Enterprise license}
+      GF_SERVER_ROOT_URL: ${GF_SERVER_ROOT_URL:?run mise run serve-ai-gateway-enterprise to derive the root URL}
+      GF_LOG_FILTERS: settings:warn plugin.grafana-aigateway-app:debug

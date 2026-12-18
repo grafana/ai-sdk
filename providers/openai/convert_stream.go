@@ -7,22 +7,35 @@ import (
 
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 )
 
-func consumeStream(ctx context.Context, items <-chan responseStreamItem, buffered []responseStreamItem, ch chan<- provider.StreamPart, warnings []provider.Warning, br buildResult, requestBody responses.ResponseNewParams, response *http.Response, generateID func() string, providerName string) {
+func consumeStream(ctx context.Context, items <-chan responseStreamItem, buffered []responseStreamItem, ch chan<- provider.StreamPart, warnings []provider.Warning, br buildResult, requestBody responses.ResponseNewParams, response *http.Response, generateID func() string, providerName string, diagnostics *hostedToolDiagnostics) {
+	protectCredentials := diagnostics != nil && diagnostics.protected()
 	parts := make(chan provider.StreamPart, 64)
 	go func() {
 		defer close(parts)
 		defer streamrecover.Recover(func() { parts <- streamrecover.Part() })
 		consumeStreamParts(items, buffered, parts, warnings, br, requestBody, response, generateID, providerName)
 	}()
-
 	for {
 		select {
 		case part, ok := <-parts:
 			if !ok {
 				return
+			}
+			if protectCredentials {
+				if part.APICallError != nil {
+					part.APICallError = diagnostics.safeAPIError(part.APICallError)
+				}
+				if part.Type == provider.PartResponseMeta && response != nil {
+					part.ResponseHeaders = flattenHeaders(diagnostics.safeHeaders(response.Header))
+				}
+				if part.Type == provider.PartFinish {
+					part.ProviderMetadata = nil
+					part.FinishReason.Raw = ""
+					part.Usage.Raw = nil
+				}
 			}
 			select {
 			case ch <- part:
@@ -50,20 +63,32 @@ func consumeStreamParts(items <-chan responseStreamItem, buffered []responseStre
 		if item.recoverable {
 			retryable := false
 			adapter.recordStreamError("")
-			ch <- provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{Message: item.err.Error(), Cause: item.err, IsRetryable: &retryable})}
+			ch <- provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{
+				Message: item.err.Error(), Cause: item.err, IsRetryable: &retryable,
+				Stream: &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
+			})}
 			return true
 		}
 		if item.err != nil {
-			wrapped := wrapStreamTransportError(item.err, requestBody, response)
-			apiErr, ok := wrapped.(*provider.APICallError)
-			if !ok {
-				apiErr = provider.NewAPICallError(provider.APICallErrorOptions{Message: wrapped.Error(), Cause: wrapped})
+			if errors.Is(item.err, streamrecover.ErrPanic) {
+				ch <- streamrecover.Part()
+				return false
 			}
+			apiErr := wrapStreamTransportError(item.err, requestBody, response, true)
 			adapter.recordStreamError("error")
-			ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
-			return !errors.Is(item.err, streamrecover.ErrPanic)
+			part := provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
+			if apiErr.Stream == nil {
+				apiErr.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorTransport}
+			}
+			if apiErr.Stream.Origin != provider.StreamErrorProvider {
+				part.Disposition = provider.StreamFatalFailure
+			}
+			ch <- part
+			return true
 		}
-		if item.event != nil {
+		if item.startupErr != nil {
+			adapter.emitErrorEvent(wrapStreamTransportError(item.startupErr, requestBody, response, true), ch)
+		} else if item.event != nil {
 			adapter.handleEvent(*item.event, ch)
 		}
 		return true

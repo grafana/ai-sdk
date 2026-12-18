@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,6 +23,85 @@ var (
 	_ provider.ProviderOption = AnthropicSystemMessageOptions{}
 	_ provider.ProviderOption = AnthropicCacheControl{}
 )
+
+func requestMessageContent(t *testing.T, message sdk.BetaMessageParam) []sdk.BetaContentBlockParamUnion {
+	t.Helper()
+	if message.OfUser != nil {
+		return message.OfUser.Content
+	}
+	require.NotNil(t, message.OfAssistant)
+	return message.OfAssistant.Content
+}
+
+func requestJSON(t *testing.T, params sdk.BetaMessageNewParams) map[string]json.RawMessage {
+	t.Helper()
+	data, err := json.Marshal(params)
+	require.NoError(t, err)
+	var body map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &body))
+	return body
+}
+
+func TestSamplingSDKTransport(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			bodies := make(chan map[string]json.RawMessage, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "2023-06-01", r.Header.Get("anthropic-version"))
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				bodies <- body
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"captured"}}`))
+			}))
+			defer server.Close()
+
+			model := New("test", "claude-sonnet-4-6", WithRequestOptions(option.WithBaseURL(server.URL)))
+			opts := provider.CallOptions{
+				Prompt:          []provider.Message{provider.UserText("hello")},
+				Reasoning:       provider.ReasoningNone,
+				MaxOutputTokens: new(64),
+				TopK:            new(3),
+			}
+			for _, useTemperature := range []bool{false, true} {
+				if useTemperature {
+					opts.Temperature = new(0.0)
+					opts.TopP = nil
+				} else {
+					opts.TopP = new(0.75)
+				}
+				var err error
+				if stream {
+					_, err = model.DoStream(t.Context(), opts)
+				} else {
+					_, err = model.DoGenerate(t.Context(), opts)
+				}
+				require.ErrorContains(t, err, "captured")
+				select {
+				case body := <-bodies:
+					assert.Equal(t, "3", string(body["top_k"]))
+					if useTemperature {
+						assert.Equal(t, "0", string(body["temperature"]))
+						assert.NotContains(t, body, "top_p")
+					} else {
+						assert.Equal(t, "0.75", string(body["top_p"]))
+						assert.NotContains(t, body, "temperature")
+					}
+					if stream {
+						assert.Equal(t, "true", string(body["stream"]))
+					} else {
+						assert.NotContains(t, body, "stream")
+					}
+				default:
+					t.Fatal("missing request body")
+				}
+			}
+		})
+	}
+}
 
 func TestSafeguardsSDKOverlayTransport(t *testing.T) {
 	for _, vertex := range []bool{false, true} {
@@ -254,6 +333,49 @@ func TestWebTool_HTTPNumberProjection(t *testing.T) {
 				server.Close()
 			}
 		})
+	}
+}
+
+func TestWebTool_HTTPNumberProjectionAfterForcedChoiceFallback(t *testing.T) {
+	tools := []provider.Tool{
+		{Type: provider.ToolTypeProvider, ID: "anthropic.web_search_20250305", Name: "web_search", Args: map[string]json.RawMessage{"maxUses": json.RawMessage(`1.5`)}},
+		{Type: provider.ToolTypeFunction, Name: "lookup", InputSchema: json.RawMessage(`{"type":"object"}`)},
+	}
+	for _, stream := range []bool{false, true} {
+		requests := make(chan map[string]json.RawMessage, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			requests <- body
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"captured"}}`))
+		}))
+		model := New("test-key", "claude-sonnet-5-5", WithRequestOptions(option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithMaxRetries(0)))
+		maxTokens := 1024
+		opts := provider.CallOptions{
+			MaxOutputTokens: &maxTokens,
+			Prompt:          []provider.Message{provider.UserText("hello")},
+			Tools:           tools,
+			ToolChoice:      &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: "lookup"},
+		}
+		if stream {
+			_, err := model.DoStream(context.Background(), opts)
+			require.Error(t, err)
+		} else {
+			_, err := model.DoGenerate(context.Background(), opts)
+			require.Error(t, err)
+		}
+		body := <-requests
+		want := `[{"name":"lookup","input_schema":{"type":"object"}}]`
+		if stream {
+			want = `[{"name":"lookup","input_schema":{"type":"object"},"eager_input_streaming":true}]`
+		}
+		assert.JSONEq(t, want, string(body["tools"]), "stream=%v", stream)
+		server.Close()
 	}
 }
 
@@ -491,48 +613,25 @@ func TestWebTool_HTTPBetaHeaders(t *testing.T) {
 	}
 }
 
-func TestBuildParams_WebToolValidation(t *testing.T) {
-	cases := []struct {
-		id, args string
-	}{
-		{"anthropic.web_search_20250305", `{"maxUses":"two"}`},
-		{"anthropic.web_search_20260318", `{"maxUses":"1.5"}`},
-		{"anthropic.web_fetch_20260318", `{"maxContentTokens":"2.5"}`},
-		{"anthropic.web_search_20260209", `{"maxUses":null}`},
-		{"anthropic.web_fetch_20250910", `{"maxContentTokens":"large"}`},
-		{"anthropic.web_fetch_20260209", `{"maxUses":null}`},
-		{"anthropic.web_search_20260318", `{"userLocation":{}}`},
-		{"anthropic.web_search_20250305", `{"userLocation":{}}`},
-		{"anthropic.web_fetch_20250910", `{"citations":{}}`},
-		{"anthropic.web_search_20260318", `{"userLocation":{"type":"precise"}}`},
-		{"anthropic.web_search_20260318", `{"userLocation":{"type":"approximate","city":42}}`},
-		{"anthropic.web_search_20260318", `{"allowedDomains":["valid.com",4]}`},
-		{"anthropic.web_search_20260318", `{"blockedDomains":null}`},
-		{"anthropic.web_search_20260318", `{"responseInclusion":"invalid"}`},
-		{"anthropic.web_fetch_20260318", `{"citations":{}}`},
-		{"anthropic.web_fetch_20260318", `{"citations":{"enabled":"yes"}}`},
-		{"anthropic.web_fetch_20260318", `{"useCache":"false"}`},
-		{"anthropic.web_fetch_20260318", `{"responseInclusion":null}`},
+func TestBuildParams_JSONToolFallbackValidatesOnlyRetainedWebToolArgs(t *testing.T) {
+	opts := provider.CallOptions{
+		ResponseFormat: &provider.ResponseFormat{Type: provider.ResponseFormatJSON, Schema: json.RawMessage(`{"type":"object","additionalProperties":true}`)},
+		ToolChoice:     &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: "lookup"},
+		Tools: []provider.Tool{
+			{Type: provider.ToolTypeFunction, Name: "lookup", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`)},
+			{Type: provider.ToolTypeProvider, ID: "anthropic.web_fetch_20260318", Name: "fetch", Args: map[string]json.RawMessage{"maxUses": json.RawMessage(`"invalid"`)}},
+		},
 	}
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		w.WriteHeader(http.StatusBadRequest)
-	}))
-	defer server.Close()
-	model := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithMaxRetries(0)))
-	for _, tc := range cases {
-		t.Run(tc.id+"/"+tc.args, func(t *testing.T) {
-			var args map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal([]byte(tc.args), &args))
-			opts := provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, Tools: []provider.Tool{{Type: provider.ToolTypeProvider, ID: tc.id, Name: "web", Args: args}}}
-			_, err := model.DoGenerate(context.Background(), opts)
-			require.ErrorContains(t, err, "invalid")
-			_, err = model.DoStream(context.Background(), opts)
-			require.ErrorContains(t, err, "invalid")
-			assert.Zero(t, calls.Load())
-		})
-	}
+	p, _, _, br, err := buildParams("claude-sonnet-4-6", opts, false)
+	require.NoError(t, err)
+	require.True(t, br.usesJsonResponseTool)
+	require.Len(t, p.Tools, 2)
+	assert.Equal(t, "lookup", *p.Tools[0].GetName())
+	assert.Equal(t, "json", *p.Tools[1].GetName())
+
+	opts.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: "fetch"}
+	_, _, _, _, err = buildParams("claude-sonnet-4-6", opts, false)
+	require.ErrorContains(t, err, "maxUses")
 }
 
 func TestWebTool_HTTPVersionMatrix(t *testing.T) {
@@ -666,7 +765,8 @@ func TestBuildParams_DatedModelCapabilities(t *testing.T) {
 					}
 				} else {
 					assert.Equal(t, tc.wantMax, p.MaxTokens)
-					assert.Equal(t, tc.wantSampling, p.Temperature.Valid())
+					_, hasTemperature := requestJSON(t, p)["temperature"]
+					assert.Equal(t, tc.wantSampling, hasTemperature)
 					assert.Equal(t, !tc.wantSampling, containsWarningFeature(warnings, "temperature"))
 				}
 			}
@@ -719,13 +819,15 @@ func TestBuildParams_SystemMessage(t *testing.T) {
 		require.Len(t, p.System, 1)
 		assert.Equal(t, "You are helpful", p.System[0].Text)
 		require.Len(t, p.Messages, 4)
-		assert.EqualValues(t, "user", p.Messages[0].Role)
-		assert.EqualValues(t, "assistant", p.Messages[1].Role)
-		assert.Equal(t, sdk.BetaMessageParamRoleSystem, p.Messages[2].Role)
-		require.Len(t, p.Messages[2].Content, 1)
-		require.NotNil(t, p.Messages[2].Content[0].OfText)
-		assert.Equal(t, "Reply concisely", p.Messages[2].Content[0].OfText.Text)
-		assert.EqualValues(t, "user", p.Messages[3].Role)
+		assert.Equal(t, new("user"), p.Messages[0].GetRole())
+		assert.Equal(t, new("assistant"), p.Messages[1].GetRole())
+		assert.Equal(t, new("system"), p.Messages[2].GetRole())
+		system := p.Messages[2].OfSystem
+		require.NotNil(t, system)
+		require.Len(t, system.Content, 1)
+		require.NotNil(t, system.Content[0].OfText)
+		assert.Equal(t, "Reply concisely", system.Content[0].OfText.Text)
+		assert.Equal(t, new("user"), p.Messages[3].GetRole())
 		assert.Contains(t, p.Betas, midConversationSystemBeta)
 	})
 
@@ -752,13 +854,13 @@ func TestBuildParams_SystemMessage(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, warnings)
 		require.Len(t, p.Messages, 3)
-		data, err := json.Marshal(p.Messages[2].Content)
+		data, err := json.Marshal(p.Messages[2])
 		require.NoError(t, err)
-		assert.JSONEq(t, `[
+		assert.JSONEq(t, `{"role":"system","content":[
 			{"type":"text","text":"tools changed"},
 			{"type":"tool_addition","tool":{"type":"tool_reference","name":"forecast"}},
 			{"type":"tool_removal","tool":{"type":"tool_reference","name":"weather"}}
-		]`, string(data))
+		]}`, string(data))
 		assert.Contains(t, p.Betas, midConversationSystemBeta)
 		assert.Contains(t, p.Betas, midConversationToolChangesBeta)
 	})
@@ -773,9 +875,9 @@ func TestBuildParams_SystemMessage(t *testing.T) {
 		}}, false)
 		require.NoError(t, err)
 		require.Len(t, p.Messages, 2)
-		data, err := json.Marshal(p.Messages[1].Content)
+		data, err := json.Marshal(p.Messages[1])
 		require.NoError(t, err)
-		assert.JSONEq(t, `[{"type":"tool_removal","tool":{"type":"tool_reference","name":"weather"}}]`, string(data))
+		assert.JSONEq(t, `{"role":"system","content":[{"type":"tool_removal","tool":{"type":"tool_reference","name":"weather"}}]}`, string(data))
 	})
 
 	t.Run("initial tool changes are dropped with warning", func(t *testing.T) {
@@ -802,10 +904,12 @@ func TestBuildParams_SystemMessage(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, p.System)
 		require.Len(t, p.Messages, 2)
-		assert.EqualValues(t, sdk.BetaMessageParamRoleSystem, p.Messages[1].Role)
-		require.Len(t, p.Messages[1].Content, 1)
-		require.NotNil(t, p.Messages[1].Content[0].OfText)
-		assert.Equal(t, "later", p.Messages[1].Content[0].OfText.Text)
+		assert.Equal(t, new("system"), p.Messages[1].GetRole())
+		system := p.Messages[1].OfSystem
+		require.NotNil(t, system)
+		require.Len(t, system.Content, 1)
+		require.NotNil(t, system.Content[0].OfText)
+		assert.Equal(t, "later", system.Content[0].OfText.Text)
 		assert.Contains(t, p.Betas, midConversationSystemBeta)
 		require.Len(t, warnings, 1)
 	})
@@ -834,7 +938,7 @@ func TestBuildParams_SystemMessage(t *testing.T) {
 		}}, false, vertexProviderCapabilities)
 		require.NoError(t, err)
 		require.Len(t, p.Messages, 1)
-		assert.EqualValues(t, sdk.BetaMessageParamRoleUser, p.Messages[0].Role)
+		assert.Equal(t, new("user"), p.Messages[0].GetRole())
 		assert.NotContains(t, p.Betas, midConversationSystemBeta)
 		require.Len(t, warnings, 1)
 		assert.Equal(t, "providerOptions.anthropic.toolChanges", warnings[0].Feature)
@@ -851,9 +955,9 @@ func TestBuildParams_SystemMessage(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, warnings)
 		require.Len(t, p.Messages, 2)
-		data, err := json.Marshal(p.Messages[1].Content)
+		data, err := json.Marshal(p.Messages[1])
 		require.NoError(t, err)
-		assert.JSONEq(t, `[{"type":"tool_removal","tool":{"type":"tool_reference","name":"weather"}}]`, string(data))
+		assert.JSONEq(t, `{"role":"system","content":[{"type":"tool_removal","tool":{"type":"tool_reference","name":"weather"}}]}`, string(data))
 	})
 
 	for _, tc := range []struct {
@@ -1016,10 +1120,10 @@ func TestBuildParams_UserTextMessage(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1)
-	assert.EqualValues(t, "user", p.Messages[0].Role)
-	require.Len(t, p.Messages[0].Content, 1)
-	require.NotNil(t, p.Messages[0].Content[0].OfText)
-	assert.Equal(t, "Hello", p.Messages[0].Content[0].OfText.Text)
+	assert.Equal(t, new("user"), p.Messages[0].GetRole())
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfText)
+	assert.Equal(t, "Hello", requestMessageContent(t, p.Messages[0])[0].OfText.Text)
 }
 
 func TestBuildParams_UserImageMessage(t *testing.T) {
@@ -1036,8 +1140,8 @@ func TestBuildParams_UserImageMessage(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1)
-	require.Len(t, p.Messages[0].Content, 1)
-	block := p.Messages[0].Content[0]
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+	block := requestMessageContent(t, p.Messages[0])[0]
 	require.NotNil(t, block.OfImage)
 	require.NotNil(t, block.OfImage.Source.OfBase64)
 	assert.Equal(t, "abc123", block.OfImage.Source.OfBase64.Data)
@@ -1058,8 +1162,8 @@ func TestBuildParams_AssistantWithToolCall(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1)
-	msg := p.Messages[0]
-	assert.EqualValues(t, "assistant", msg.Role)
+	msg := p.Messages[0].OfAssistant
+	require.NotNil(t, msg)
 	require.Len(t, msg.Content, 2)
 	require.NotNil(t, msg.Content[0].OfText, "expected text block first")
 	require.NotNil(t, msg.Content[1].OfToolUse, "expected tool_use block second")
@@ -1080,8 +1184,8 @@ func TestBuildParams_AssistantWithInvalidToolCallInput(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1)
-	require.Len(t, p.Messages[0].Content, 1)
-	block := p.Messages[0].Content[0].OfToolUse
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+	block := requestMessageContent(t, p.Messages[0])[0].OfToolUse
 	require.NotNil(t, block)
 	input, err := json.Marshal(block.Input)
 	require.NoError(t, err)
@@ -1107,9 +1211,9 @@ func TestBuildParams_AssistantWithMappedProviderToolCall(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1)
-	require.Len(t, p.Messages[0].Content, 1)
-	require.NotNil(t, p.Messages[0].Content[0].OfToolUse)
-	assert.Equal(t, "web_search", p.Messages[0].Content[0].OfToolUse.Name)
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfToolUse)
+	assert.Equal(t, "web_search", requestMessageContent(t, p.Messages[0])[0].OfToolUse.Name)
 	assert.Equal(t, "web_search", mapping.toProviderToolName("search_docs"))
 	assert.Equal(t, "search_docs", mapping.toCustomToolName("web_search"))
 }
@@ -1127,9 +1231,9 @@ func TestBuildParams_AssistantWithReasoning(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	require.Len(t, p.Messages[0].Content, 2)
-	require.NotNil(t, p.Messages[0].Content[0].OfThinking)
-	assert.Equal(t, "thinking...", p.Messages[0].Content[0].OfThinking.Thinking)
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 2)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfThinking)
+	assert.Equal(t, "thinking...", requestMessageContent(t, p.Messages[0])[0].OfThinking.Thinking)
 }
 
 func TestBuildParams_AssistantPrefillWhitespace(t *testing.T) {
@@ -1166,6 +1270,23 @@ func TestBuildParams_AssistantPrefillWhitespace(t *testing.T) {
 			want: []string{"\u0085Final assistant prefill\u0085"},
 		},
 		{
+			name: "ECMAScript line separators are trimmed only at the edges",
+			prompt: []provider.Message{
+				provider.NewAssistantMessage(
+					provider.TextPart(" \u2028earlier\u2029 "),
+					provider.TextPart(" \u2028a\u2029b\u2029 "),
+				),
+			},
+			want: []string{" \u2028earlier\u2029 ", "a\u2029b"},
+		},
+		{
+			name: "nonempty whitespace-only text still retains a block",
+			prompt: []provider.Message{
+				provider.AssistantText(" \ufeff\u2028\u2029 "),
+			},
+			want: []string{""},
+		},
+		{
 			name: "text before final tool call is preserved",
 			prompt: []provider.Message{
 				provider.UserText("Question"),
@@ -1185,10 +1306,10 @@ func TestBuildParams_AssistantPrefillWhitespace(t *testing.T) {
 
 			var got []string
 			for _, message := range p.Messages {
-				if message.Role != sdk.BetaMessageParamRoleAssistant {
+				if message.OfAssistant == nil {
 					continue
 				}
-				for _, part := range message.Content {
+				for _, part := range message.OfAssistant.Content {
 					if part.OfText != nil {
 						got = append(got, part.OfText.Text)
 					}
@@ -1212,8 +1333,8 @@ func TestBuildParams_AssistantCompaction(t *testing.T) {
 		}, false)
 		require.NoError(t, err)
 		require.Len(t, p.Messages, 2)
-		require.Len(t, p.Messages[1].Content, 1)
-		block := p.Messages[1].Content[0]
+		require.Len(t, requestMessageContent(t, p.Messages[1]), 1)
+		block := requestMessageContent(t, p.Messages[1])[0]
 		require.NotNil(t, block.OfCompaction)
 		assert.Nil(t, block.OfText)
 		assert.True(t, block.OfCompaction.Content.Valid())
@@ -1232,8 +1353,8 @@ func TestBuildParams_AssistantCompaction(t *testing.T) {
 		}, false)
 		require.NoError(t, err)
 		require.Len(t, p.Messages, 2)
-		require.Len(t, p.Messages[1].Content, 1)
-		assert.Equal(t, "Summary", p.Messages[1].Content[0].OfText.Text)
+		require.Len(t, requestMessageContent(t, p.Messages[1]), 1)
+		assert.Equal(t, "Summary", requestMessageContent(t, p.Messages[1])[0].OfText.Text)
 	})
 
 	t.Run("omits assistant message with only empty compaction", func(t *testing.T) {
@@ -1248,8 +1369,8 @@ func TestBuildParams_AssistantCompaction(t *testing.T) {
 		}, false)
 		require.NoError(t, err)
 		require.Len(t, p.Messages, 2)
-		assert.Equal(t, "user", string(p.Messages[0].Role))
-		assert.Equal(t, "user", string(p.Messages[1].Role))
+		assert.Equal(t, new("user"), p.Messages[0].GetRole())
+		assert.Equal(t, new("user"), p.Messages[1].GetRole())
 	})
 }
 
@@ -1272,8 +1393,8 @@ func TestBuildParams_AssistantTextCitations(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 2)
-	require.Len(t, p.Messages[0].Content, 1)
-	block := p.Messages[0].Content[0]
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+	block := requestMessageContent(t, p.Messages[0])[0]
 	require.NotNil(t, block.OfText)
 	require.Len(t, block.OfText.Citations, 5)
 	webCitation := block.OfText.Citations[0].OfWebSearchResultLocation
@@ -1315,8 +1436,8 @@ func TestBuildParams_ToolMessage(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1)
-	require.NotNil(t, p.Messages[0].Content[0].OfToolResult)
-	assert.Equal(t, "call_1", p.Messages[0].Content[0].OfToolResult.ToolUseID)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfToolResult)
+	assert.Equal(t, "call_1", requestMessageContent(t, p.Messages[0])[0].OfToolResult.ToolUseID)
 }
 
 func TestBuildParams_ToolMessage_EmptyFileData(t *testing.T) {
@@ -1335,7 +1456,7 @@ func TestBuildParams_ToolMessage_EmptyFileData(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	result := p.Messages[0].Content[0].OfToolResult
+	result := requestMessageContent(t, p.Messages[0])[0].OfToolResult
 	require.NotNil(t, result)
 	require.Len(t, result.Content, 1)
 	require.NotNil(t, result.Content[0].OfImage)
@@ -1359,7 +1480,7 @@ func TestBuildParams_ToolMessage_FileURLsAndPDF(t *testing.T) {
 	}, false)
 	require.NoError(t, err)
 	require.Len(t, p.Messages, 1)
-	result := p.Messages[0].Content[0].OfToolResult
+	result := requestMessageContent(t, p.Messages[0])[0].OfToolResult
 	require.NotNil(t, result)
 	require.Len(t, result.Content, 3)
 	require.NotNil(t, result.Content[0].OfImage)
@@ -1400,7 +1521,7 @@ func TestBuildParams_ToolResultPDFBeta(t *testing.T) {
 			}, false)
 			require.NoError(t, err)
 			require.Len(t, p.Messages, 1)
-			block := p.Messages[0].Content[0].OfToolResult
+			block := requestMessageContent(t, p.Messages[0])[0].OfToolResult
 			require.NotNil(t, block)
 			require.Len(t, block.Content, 1)
 			require.NotNil(t, block.Content[0].OfDocument)
@@ -1978,8 +2099,9 @@ func TestBuildParams_ProviderOptions_DisabledThinking(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NotNil(t, p.Thinking.OfDisabled)
-		assert.Equal(t, 0.5, p.Temperature.Value)
-		assert.Equal(t, int64(1), p.TopK.Value)
+		body := requestJSON(t, p)
+		assert.Equal(t, "0.5", string(body["temperature"]))
+		assert.Equal(t, "1", string(body["top_k"]))
 		assert.Empty(t, warnings)
 	})
 }
@@ -2360,11 +2482,6 @@ func TestSerializeToolOutput_FileEntries(t *testing.T) {
 	reference := func(mediaType, raw string) provider.ToolResultContentValue {
 		return file(mediaType, provider.ReferenceDataContent(json.RawMessage(raw)))
 	}
-	legacy := func(t *testing.T, raw string) provider.ToolResultContentValue {
-		var entry provider.ToolResultContentValue
-		require.NoError(t, json.Unmarshal([]byte(raw), &entry))
-		return entry
-	}
 	text := provider.ToolResultContentValue{Type: provider.ToolContentText, Text: "attachments"}
 	tests := []struct {
 		name         string
@@ -2455,14 +2572,6 @@ func TestSerializeToolOutput_FileEntries(t *testing.T) {
 				return []provider.ToolResultContentValue{reference("application/pdf", `{"anthropic":"f","openai":"g"}`)}
 			},
 			wantContent: `[{"type":"document","source":{"type":"file","file_id":"f"}}]`,
-			wantBetas:   []sdk.AnthropicBeta{filesAPIBeta},
-		},
-		{
-			name: "legacy file-reference entry",
-			entries: func(t *testing.T) []provider.ToolResultContentValue {
-				return []provider.ToolResultContentValue{legacy(t, `{"type":"file-reference","mediaType":"image/png","providerReference":{"anthropic":"file_legacy"}}`)}
-			},
-			wantContent: `[{"type":"image","source":{"type":"file","file_id":"file_legacy"}}]`,
 			wantBetas:   []sdk.AnthropicBeta{filesAPIBeta},
 		},
 		{
@@ -2611,7 +2720,7 @@ func TestBuildParams_ToolResultOutputCacheControl(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, warnings)
 
-			result := p.Messages[0].Content[0].OfToolResult
+			result := requestMessageContent(t, p.Messages[0])[0].OfToolResult
 			require.NotNil(t, result)
 			if tc.wantCache == "" {
 				assert.Empty(t, result.CacheControl.Type)
@@ -2652,7 +2761,7 @@ func TestBuildParams_UserImageFromBytes(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := p.Messages[0].Content[0]
+	block := requestMessageContent(t, p.Messages[0])[0]
 	require.NotNil(t, block.OfImage)
 	require.NotNil(t, block.OfImage.Source.OfBase64)
 	assert.NotEmpty(t, block.OfImage.Source.OfBase64.Data)
@@ -2671,29 +2780,44 @@ func TestBuildParams_UserImageFromURL(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := p.Messages[0].Content[0]
+	block := requestMessageContent(t, p.Messages[0])[0]
 	require.NotNil(t, block.OfImage)
 	require.NotNil(t, block.OfImage.Source.OfURL)
 	assert.Equal(t, "https://example.com/image.png", block.OfImage.Source.OfURL.URL)
 }
 
 func TestBuildParams_UserImageWildcardMediaType(t *testing.T) {
+	const pngPrefix = "iVBORw=="
+	const unrecognized = "abc123"
 	opts := provider.CallOptions{
 		Prompt: []provider.Message{
-			provider.NewUserMessage(provider.ContentPart{Type: provider.ContentPartTypeFile,
-				Data:      &provider.DataContent{Base64: "abc123"},
-				MediaType: "image/*",
-			}),
+			provider.NewUserMessage(
+				provider.FilePart("image/*", provider.DataContent{Base64: pngPrefix}),
+				provider.FilePart("image/*", provider.DataContent{Base64: unrecognized}),
+				provider.FilePart("image/png", provider.DataContent{Base64: pngPrefix}),
+				provider.FilePart("video", provider.DataContent{Base64: "GkXfow=="}),
+				provider.FilePart("audio", provider.DataContent{Base64: "//s="}),
+			),
 		},
 	}
 
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := p.Messages[0].Content[0]
-	require.NotNil(t, block.OfImage)
-	require.NotNil(t, block.OfImage.Source.OfBase64)
-	assert.EqualValues(t, "image/jpeg", block.OfImage.Source.OfBase64.MediaType)
+	content := requestMessageContent(t, p.Messages[0])
+	want := []struct{ mediaType, data string }{
+		{"image/jpeg", pngPrefix},
+		{"image/jpeg", unrecognized},
+		{"image/png", pngPrefix},
+	}
+	require.Len(t, content, len(want))
+	for i, tc := range want {
+		require.NotNil(t, content[i].OfImage)
+		source := content[i].OfImage.Source.OfBase64
+		require.NotNil(t, source)
+		assert.EqualValues(t, tc.mediaType, source.MediaType)
+		assert.Equal(t, tc.data, source.Data)
+	}
 }
 
 func TestBuildParams_FileFromURL(t *testing.T) {
@@ -2709,7 +2833,7 @@ func TestBuildParams_FileFromURL(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := p.Messages[0].Content[0]
+	block := requestMessageContent(t, p.Messages[0])[0]
 	require.NotNil(t, block.OfDocument)
 	require.NotNil(t, block.OfDocument.Source.OfURL)
 	assert.Equal(t, "https://example.com/doc.pdf", block.OfDocument.Source.OfURL.URL)
@@ -2746,7 +2870,7 @@ func TestBuildParams_UserTextCacheControl(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := p.Messages[0].Content[0]
+	block := requestMessageContent(t, p.Messages[0])[0]
 	require.NotNil(t, block.OfText)
 	assert.EqualValues(t, "ephemeral", block.OfText.CacheControl.Type)
 	assert.EqualValues(t, "1h", block.OfText.CacheControl.TTL)
@@ -2789,12 +2913,12 @@ func TestBuildParams_LastPartCascade(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	require.Len(t, p.Messages[0].Content, 2)
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 2)
 
-	first := p.Messages[0].Content[0].OfText
+	first := requestMessageContent(t, p.Messages[0])[0].OfText
 	assert.NotEqualValues(t, "ephemeral", first.CacheControl.Type, "first part should NOT inherit message-level cache_control")
 
-	last := p.Messages[0].Content[1].OfText
+	last := requestMessageContent(t, p.Messages[0])[1].OfText
 	assert.EqualValues(t, "ephemeral", last.CacheControl.Type, "last part should inherit message-level cache_control")
 }
 
@@ -2816,7 +2940,7 @@ func TestBuildParams_PartOverridesMessageCascade(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := p.Messages[0].Content[0].OfText
+	block := requestMessageContent(t, p.Messages[0])[0].OfText
 	assert.EqualValues(t, "5m", block.CacheControl.TTL, "part-level should override message-level")
 }
 
@@ -2850,7 +2974,7 @@ func TestBuildParams_BreakpointLimit(t *testing.T) {
 		}
 	}
 	for _, msg := range p.Messages {
-		for _, block := range msg.Content {
+		for _, block := range requestMessageContent(t, msg) {
 			if block.OfText != nil && block.OfText.CacheControl.Type == "ephemeral" {
 				cached++
 			}
@@ -2884,7 +3008,7 @@ func TestBuildParams_UserImageCacheControl(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := p.Messages[0].Content[0]
+	block := requestMessageContent(t, p.Messages[0])[0]
 	require.NotNil(t, block.OfImage)
 	assert.EqualValues(t, "ephemeral", block.OfImage.CacheControl.Type)
 }
@@ -2904,7 +3028,7 @@ func TestBuildParams_UserFileCacheControl(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := p.Messages[0].Content[0]
+	block := requestMessageContent(t, p.Messages[0])[0]
 	require.NotNil(t, block.OfDocument)
 	assert.EqualValues(t, "ephemeral", block.OfDocument.CacheControl.Type)
 	assert.EqualValues(t, "1h", block.OfDocument.CacheControl.TTL)
@@ -2928,7 +3052,7 @@ func TestBuildParams_ToolCallPartCacheControl(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := p.Messages[0].Content[0]
+	block := requestMessageContent(t, p.Messages[0])[0]
 	require.NotNil(t, block.OfToolUse)
 	assert.EqualValues(t, "ephemeral", block.OfToolUse.CacheControl.Type)
 }
@@ -2949,7 +3073,7 @@ func TestBuildParams_ToolResultPartCacheControl(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := p.Messages[0].Content[0]
+	block := requestMessageContent(t, p.Messages[0])[0]
 	require.NotNil(t, block.OfToolResult)
 	assert.EqualValues(t, "ephemeral", block.OfToolResult.CacheControl.Type)
 }
@@ -3004,8 +3128,8 @@ func TestBuildParams_ToolResultIsError(t *testing.T) {
 			p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 			require.NoError(t, err)
 			require.Len(t, p.Messages, 1)
-			require.Len(t, p.Messages[0].Content, 1)
-			block := p.Messages[0].Content[0].OfToolResult
+			require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+			block := requestMessageContent(t, p.Messages[0])[0].OfToolResult
 			require.NotNil(t, block)
 
 			if tc.expectIsErrSet {
@@ -3062,10 +3186,10 @@ func TestBuildParams_AssistantLastPartCascade(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	first := p.Messages[0].Content[0].OfText
+	first := requestMessageContent(t, p.Messages[0])[0].OfText
 	assert.NotEqualValues(t, "ephemeral", first.CacheControl.Type, "first part should NOT inherit message-level cache_control")
 
-	last := p.Messages[0].Content[1].OfToolUse
+	last := requestMessageContent(t, p.Messages[0])[1].OfToolUse
 	assert.EqualValues(t, "ephemeral", last.CacheControl.Type, "last tool_use part should inherit message-level cache_control")
 }
 
@@ -3086,11 +3210,18 @@ func TestBuildParams_ToolMessageLastPartCascade(t *testing.T) {
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	first := p.Messages[0].Content[0].OfToolResult
+	first := requestMessageContent(t, p.Messages[0])[0].OfToolResult
 	assert.NotEqualValues(t, "ephemeral", first.CacheControl.Type, "first tool result should NOT inherit message-level cache_control")
 
-	last := p.Messages[0].Content[1].OfToolResult
+	last := requestMessageContent(t, p.Messages[0])[1].OfToolResult
 	assert.EqualValues(t, "ephemeral", last.CacheControl.Type, "last tool result should inherit message-level cache_control")
+}
+
+func convertTools(t *testing.T, v *cacheControlValidator, tools []provider.Tool, defaultEagerInputStreaming bool) ([]sdk.BetaToolUnionParam, []provider.Warning, []string) {
+	t.Helper()
+	params, warnings, betas, err := convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, true)
+	require.NoError(t, err)
+	return params, warnings, betas
 }
 
 func TestConvertTools_WebSearchWithArgs(t *testing.T) {
@@ -3106,7 +3237,7 @@ func TestConvertTools_WebSearchWithArgs(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 1)
 	ws := result[0].OfWebSearchTool20250305
@@ -3125,7 +3256,7 @@ func TestConvertTools_WebSearchNoArgs(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 1)
 	require.NotNil(t, result[0].OfWebSearchTool20250305)
@@ -3139,7 +3270,7 @@ func TestConvertTools_ToolSearchBm25(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 1)
 	require.NotNil(t, result[0].OfToolSearchToolBm25_20251119)
@@ -3153,7 +3284,7 @@ func TestConvertTools_ToolSearchRegex(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 1)
 	require.NotNil(t, result[0].OfToolSearchToolRegex20251119)
@@ -3167,7 +3298,7 @@ func TestConvertTools_UnrecognizedProviderDefined(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, result, 0)
 	require.Len(t, warnings, 1)
 	assert.Equal(t, provider.WarnUnsupported, warnings[0].Type)
@@ -3186,7 +3317,7 @@ func TestConvertTools_MixedFunctionAndProviderDefined(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 2)
 	assert.NotNil(t, result[0].OfTool, "first tool should be OfTool (function)")
@@ -3203,7 +3334,7 @@ func TestConvertTools_FunctionToolProducesOfTool(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 1)
 	require.NotNil(t, result[0].OfTool)
@@ -3367,8 +3498,8 @@ func TestBuildParams_MCPMarkerRequiresProviderOwnership(t *testing.T) {
 			params, _, _, _, err := buildParams("claude-sonnet-4-6", provider.CallOptions{Prompt: []provider.Message{provider.NewAssistantMessage(call)}}, false)
 			require.NoError(t, err)
 			require.Len(t, params.Messages, 1)
-			require.Len(t, params.Messages[0].Content, 1)
-			block := params.Messages[0].Content[0]
+			require.Len(t, requestMessageContent(t, params.Messages[0]), 1)
+			block := requestMessageContent(t, params.Messages[0])[0]
 			if owned {
 				require.NotNil(t, block.OfMCPToolUse)
 				assert.Equal(t, "echo", block.OfMCPToolUse.ServerName)
@@ -3401,8 +3532,8 @@ func TestBuildParams_MCPToolCallRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Len(t, p.Messages, 1)
-		require.Len(t, p.Messages[0].Content, 1)
-		block := p.Messages[0].Content[0]
+		require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+		block := requestMessageContent(t, p.Messages[0])[0]
 		require.NotNil(t, block.OfMCPToolUse, "expected OfMCPToolUse block")
 		assert.Nil(t, block.OfToolUse, "should NOT emit OfToolUse for MCP")
 		assert.Equal(t, "tc_1", block.OfMCPToolUse.ID)
@@ -3457,8 +3588,8 @@ func TestBuildParams_MCPToolCallRoundTrip(t *testing.T) {
 
 		require.Len(t, p.Messages, 2)
 
-		require.Len(t, p.Messages[1].Content, 1)
-		block := p.Messages[1].Content[0]
+		require.Len(t, requestMessageContent(t, p.Messages[1]), 1)
+		block := requestMessageContent(t, p.Messages[1])[0]
 		require.NotNil(t, block.OfToolResult, "tool-message results stay tool_result blocks")
 		assert.Nil(t, block.OfMCPToolResult)
 		assert.Equal(t, "tc_1", block.OfToolResult.ToolUseID)
@@ -3488,9 +3619,9 @@ func TestBuildParams_MCPToolCallRoundTrip(t *testing.T) {
 			assert.Equal(t, "https://mcp.example.test/tools", p.MCPServers[0].URL)
 			assert.Equal(t, "dummy", p.MCPServers[0].AuthorizationToken.Value)
 			require.Len(t, p.Messages, 1)
-			require.Len(t, p.Messages[0].Content, 2)
-			assert.Equal(t, "echo", p.Messages[0].Content[0].OfMCPToolUse.ServerName)
-			assert.Equal(t, "tc_1", p.Messages[0].Content[1].OfMCPToolResult.ToolUseID)
+			require.Len(t, requestMessageContent(t, p.Messages[0]), 2)
+			assert.Equal(t, "echo", requestMessageContent(t, p.Messages[0])[0].OfMCPToolUse.ServerName)
+			assert.Equal(t, "tc_1", requestMessageContent(t, p.Messages[0])[1].OfMCPToolResult.ToolUseID)
 		}
 	})
 
@@ -3507,11 +3638,11 @@ func TestBuildParams_MCPToolCallRoundTrip(t *testing.T) {
 		p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 		require.NoError(t, err)
 
-		assistantBlock := p.Messages[0].Content[0]
+		assistantBlock := requestMessageContent(t, p.Messages[0])[0]
 		require.NotNil(t, assistantBlock.OfToolUse, "regular tool should use OfToolUse")
 		assert.Nil(t, assistantBlock.OfMCPToolUse)
 
-		toolBlock := p.Messages[1].Content[0]
+		toolBlock := requestMessageContent(t, p.Messages[1])[0]
 		require.NotNil(t, toolBlock.OfToolResult, "regular tool result should use OfToolResult")
 		assert.Nil(t, toolBlock.OfMCPToolResult)
 	})
@@ -3540,12 +3671,12 @@ func TestBuildParams_MCPToolCallRoundTrip(t *testing.T) {
 		p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 		require.NoError(t, err)
 
-		assistantBlocks := p.Messages[0].Content
+		assistantBlocks := requestMessageContent(t, p.Messages[0])
 		require.Len(t, assistantBlocks, 2)
 		assert.NotNil(t, assistantBlocks[0].OfMCPToolUse)
 		assert.NotNil(t, assistantBlocks[1].OfToolUse)
 
-		toolBlocks := p.Messages[1].Content
+		toolBlocks := requestMessageContent(t, p.Messages[1])
 		require.Len(t, toolBlocks, 2)
 		assert.NotNil(t, toolBlocks[0].OfToolResult)
 		assert.NotNil(t, toolBlocks[1].OfToolResult)
@@ -3586,7 +3717,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.True(t, result[0].OfTool.DeferLoading.Valid())
@@ -3604,7 +3735,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.Equal(t, []string{"direct", "code_execution_20250825"}, result[0].OfTool.AllowedCallers)
@@ -3618,7 +3749,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 			ProviderOptions: makeProviderOpts(`{"allowedCallers": []}`),
 		}}
 
-		result, _, betas := convertTools(&cacheControlValidator{}, tools, false)
+		result, _, betas := convertTools(t, &cacheControlValidator{}, tools, false)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.NotNil(t, result[0].OfTool.AllowedCallers)
@@ -3641,7 +3772,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.True(t, result[0].OfTool.EagerInputStreaming.Valid())
@@ -3657,7 +3788,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, true)
+		result, _, _ := convertTools(t, v, tools, true)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.True(t, result[0].OfTool.EagerInputStreaming.Valid())
@@ -3675,7 +3806,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		tp := result[0].OfTool
 		require.NotNil(t, tp)
@@ -3696,7 +3827,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		tp := result[0].OfTool
 		require.NotNil(t, tp)
@@ -3718,7 +3849,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, warnings, _ := convertTools(v, tools, false)
+		result, warnings, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		tp := result[0].OfTool
 		require.NotNil(t, tp)
@@ -3744,7 +3875,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		tp := result[0].OfTool
 		require.NotNil(t, tp)
@@ -3761,7 +3892,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 			InputExamples: []provider.InputExample{},
 		}}
 
-		result, _, betas := convertTools(&cacheControlValidator{}, tools, false)
+		result, _, betas := convertTools(t, &cacheControlValidator{}, tools, false)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.NotNil(t, result[0].OfTool.InputExamples)
@@ -3786,7 +3917,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		_, _, betas := convertTools(v, tools, false)
+		_, _, betas := convertTools(t, v, tools, false)
 		assert.Contains(t, betas, "advanced-tool-use-2025-11-20")
 	})
 
@@ -3801,7 +3932,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		_, _, betas := convertTools(v, tools, false)
+		_, _, betas := convertTools(t, v, tools, false)
 		assert.Contains(t, betas, "advanced-tool-use-2025-11-20")
 	})
 
@@ -3819,7 +3950,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		_, _, betas := convertTools(v, tools, false)
+		_, _, betas := convertTools(t, v, tools, false)
 		count := 0
 		for _, b := range betas {
 			if b == "advanced-tool-use-2025-11-20" {
@@ -3838,7 +3969,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, betas := convertTools(v, tools, false)
+		result, _, betas := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		assert.NotNil(t, result[0].OfWebSearchTool20250305, "should still convert as web search tool")
 		assert.Nil(t, result[0].OfTool, "should not be converted as a function tool")
@@ -3870,8 +4001,8 @@ func TestBuildParams_UnsupportedContentWarnings(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Len(t, p.Messages, 1)
-		require.Len(t, p.Messages[0].Content, 1, "custom content should be skipped")
-		require.NotNil(t, p.Messages[0].Content[0].OfText)
+		require.Len(t, requestMessageContent(t, p.Messages[0]), 1, "custom content should be skipped")
+		require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfText)
 		assert.Empty(t, warnings, "unknown assistant custom kinds are skipped without a warning")
 	})
 
@@ -3910,8 +4041,8 @@ func TestBuildParams_UnsupportedContentWarnings(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Len(t, p.Messages, 1)
-		require.Len(t, p.Messages[0].Content, 1, "approval response should be skipped")
-		require.NotNil(t, p.Messages[0].Content[0].OfToolResult)
+		require.Len(t, requestMessageContent(t, p.Messages[0]), 1, "approval response should be skipped")
+		require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfToolResult)
 		assert.False(t, hasUnsupportedWarning(warnings, "toolApprovalResponse"), "local approval responses should not warn")
 	})
 
@@ -3929,10 +4060,39 @@ func TestBuildParams_UnsupportedContentWarnings(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Len(t, p.Messages, 1)
-		require.Len(t, p.Messages[0].Content, 1, "approval request should be stripped")
-		require.NotNil(t, p.Messages[0].Content[0].OfText)
+		require.Len(t, requestMessageContent(t, p.Messages[0]), 1, "approval request should be stripped")
+		require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfText)
 		assert.False(t, hasUnsupportedWarning(warnings, "toolApprovalRequest"), "local approval requests should not warn")
 	})
+}
+
+func TestBuildParams_NativeOutputRetainsRootRefDefinitions(t *testing.T) {
+	for _, key := range []string{"definitions", "$defs"} {
+		t.Run(key, func(t *testing.T) {
+			raw := fmt.Sprintf(`{
+				"$ref": "#/%[1]s/Answer",
+				"title": "discarded",
+				"%[1]s": {
+					"Answer": {"type": "object", "properties": {"value": {"$ref": "#/%[1]s/Value", "title": "discarded"}}},
+					"Value": {"type": "string", "minLength": 2}
+				}
+			}`, key)
+			p, _, _, br, err := buildParams("claude-sonnet-4-5", provider.CallOptions{
+				ResponseFormat: &provider.ResponseFormat{Type: provider.ResponseFormatJSON, Schema: json.RawMessage(raw)},
+			}, false)
+			require.NoError(t, err)
+			assert.False(t, br.usesJsonResponseTool)
+			format, err := json.Marshal(p.OutputConfig.Format)
+			require.NoError(t, err)
+			assert.JSONEq(t, fmt.Sprintf(`{"type":"json_schema","schema":{
+				"$ref": "#/%[1]s/Answer",
+				"%[1]s": {
+					"Answer": {"type": "object", "properties": {"value": {"$ref": "#/%[1]s/Value"}}, "additionalProperties": false},
+					"Value": {"type": "string", "description": "min length: 2."}
+				}
+			}}`, key), string(format))
+		})
+	}
 }
 
 func TestBuildParams_StructuredOutput(t *testing.T) {
@@ -4488,24 +4648,24 @@ func TestBuildParams_StructuredOutput(t *testing.T) {
 func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 	t.Run("code_execution_20250522", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.code_execution_20250522"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfCodeExecutionTool20250522)
 		assert.Equal(t, []string{"code-execution-2025-05-22"}, betas)
 	})
 
 	t.Run("code_execution_20250825", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.code_execution_20250825"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfCodeExecutionTool20250825)
 		assert.Equal(t, []string{"code-execution-2025-08-25"}, betas)
 	})
 
 	t.Run("code_execution_20260120_no_beta", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.code_execution_20260120"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfCodeExecutionTool20260120)
 		assert.Nil(t, betas)
 	})
@@ -4519,8 +4679,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"displayNumber":   json.RawMessage(`1`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfComputerUseTool20241022)
 		assert.Equal(t, int64(1920), result.OfComputerUseTool20241022.DisplayWidthPx)
 		assert.Equal(t, int64(1080), result.OfComputerUseTool20241022.DisplayHeightPx)
@@ -4537,8 +4697,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"enableZoom":      json.RawMessage(`true`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfComputerUseTool20251124)
 		assert.True(t, result.OfComputerUseTool20251124.EnableZoom.Value)
 		assert.Equal(t, []string{"computer-use-2025-11-24"}, betas)
@@ -4546,8 +4706,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 
 	t.Run("text_editor_20241022", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.text_editor_20241022"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfTextEditor20241022)
 		assert.Equal(t, []string{"computer-use-2024-10-22"}, betas)
 	})
@@ -4561,8 +4721,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"displayNumber":   json.RawMessage(`2`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfComputerUseTool20250124)
 		assert.Equal(t, int64(1920), result.OfComputerUseTool20250124.DisplayWidthPx)
 		assert.Equal(t, int64(1080), result.OfComputerUseTool20250124.DisplayHeightPx)
@@ -4572,16 +4732,16 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 
 	t.Run("text_editor_20250124", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.text_editor_20250124"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfTextEditor20250124)
 		assert.Equal(t, []string{"computer-use-2025-01-24"}, betas)
 	})
 
 	t.Run("text_editor_20250429_uses_correct_beta", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.text_editor_20250429"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfTextEditor20250429)
 		assert.Equal(t, []string{"computer-use-2025-01-24"}, betas)
 	})
@@ -4593,8 +4753,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"maxCharacters": json.RawMessage(`50000`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfTextEditor20250728)
 		assert.Equal(t, int64(50000), result.OfTextEditor20250728.MaxCharacters.Value)
 		assert.Nil(t, betas, "text_editor_20250728 should have no beta")
@@ -4602,24 +4762,24 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 
 	t.Run("bash_20241022", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.bash_20241022"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfBashTool20241022)
 		assert.Equal(t, []string{"computer-use-2024-10-22"}, betas)
 	})
 
 	t.Run("bash_20250124", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.bash_20250124"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfBashTool20250124)
 		assert.Equal(t, []string{"computer-use-2025-01-24"}, betas)
 	})
 
 	t.Run("memory_20250818", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.memory_20250818"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfMemoryTool20250818)
 		assert.Equal(t, []string{"context-management-2025-06-27"}, betas)
 	})
@@ -4635,8 +4795,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"maxContentTokens": json.RawMessage(`10000`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfWebFetchTool20250910)
 		assert.Equal(t, int64(5), result.OfWebFetchTool20250910.MaxUses.Value)
 		assert.Equal(t, []string{"example.com"}, result.OfWebFetchTool20250910.AllowedDomains)
@@ -4654,8 +4814,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"allowedDomains": json.RawMessage(`["docs.example.com"]`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfWebFetchTool20260209)
 		assert.Equal(t, int64(3), result.OfWebFetchTool20260209.MaxUses.Value)
 		assert.Equal(t, []string{"docs.example.com"}, result.OfWebFetchTool20260209.AllowedDomains)
@@ -4672,8 +4832,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"userLocation":   json.RawMessage(`{"type":"approximate","city":"Berlin","country":"DE"}`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfWebSearchTool20260209)
 		assert.Equal(t, int64(10), result.OfWebSearchTool20260209.MaxUses.Value)
 		assert.Equal(t, []string{"example.com"}, result.OfWebSearchTool20260209.AllowedDomains)
@@ -4691,7 +4851,7 @@ func TestConvertTools_BetasFromProviderTools(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	_, _, betas := convertTools(v, tools, false)
+	_, _, betas := convertTools(t, v, tools, false)
 
 	assert.Contains(t, betas, "code-execution-2025-08-25")
 	assert.Contains(t, betas, "computer-use-2025-01-24")
@@ -5529,9 +5689,9 @@ func TestBuildParams_DocumentMediaTypes(t *testing.T) {
 		p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 		require.NoError(t, err)
 		require.Len(t, p.Messages, 1)
-		require.Len(t, p.Messages[0].Content, 1)
+		require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
 
-		block := p.Messages[0].Content[0]
+		block := requestMessageContent(t, p.Messages[0])[0]
 		require.NotNil(t, block.OfDocument, "PDF must map to a document block")
 		require.NotNil(t, block.OfDocument.Source.OfBase64, "base64 PDF must use base64 source")
 		assert.Equal(t, "JVBERi0=", block.OfDocument.Source.OfBase64.Data)
@@ -5558,8 +5718,8 @@ func TestBuildParams_DocumentMediaTypes(t *testing.T) {
 		}, false)
 		require.NoError(t, err)
 		require.Len(t, p.Messages, 1)
-		require.Len(t, p.Messages[0].Content, 1)
-		block := p.Messages[0].Content[0]
+		require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+		block := requestMessageContent(t, p.Messages[0])[0]
 		require.NotNil(t, block.OfDocument)
 		require.NotNil(t, block.OfDocument.Source.OfText)
 		assert.Empty(t, block.OfDocument.Source.OfText.Data)
@@ -5577,8 +5737,8 @@ func TestBuildParams_DocumentMediaTypes(t *testing.T) {
 			}, false)
 			require.NoError(t, err)
 			require.Len(t, p.Messages, 1)
-			require.Len(t, p.Messages[0].Content, 1)
-			block := p.Messages[0].Content[0]
+			require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+			block := requestMessageContent(t, p.Messages[0])[0]
 			require.NotNil(t, block.OfDocument)
 			require.NotNil(t, block.OfDocument.Source.OfText)
 			assert.Equal(t, "document text", block.OfDocument.Source.OfText.Data)
@@ -5599,7 +5759,7 @@ func TestBuildParams_DocumentMediaTypes(t *testing.T) {
 		}
 		p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 		require.NoError(t, err)
-		block := p.Messages[0].Content[0]
+		block := requestMessageContent(t, p.Messages[0])[0]
 		require.NotNil(t, block.OfDocument)
 		require.NotNil(t, block.OfDocument.Source.OfURL)
 		assert.Equal(t, "https://example.com/r.pdf", block.OfDocument.Source.OfURL.URL)
@@ -5623,7 +5783,7 @@ func TestBuildParams_DocumentMediaTypes(t *testing.T) {
 
 		p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 		require.NoError(t, err)
-		block := p.Messages[0].Content[0]
+		block := requestMessageContent(t, p.Messages[0])[0]
 		require.NotNil(t, block.OfDocument, "text/plain must map to a document block")
 		require.NotNil(t, block.OfDocument.Source.OfText, "byte data must use plain-text source, not base64")
 		assert.Equal(t, "hello world", block.OfDocument.Source.OfText.Data)
@@ -5650,7 +5810,7 @@ func TestBuildParams_DocumentMediaTypes(t *testing.T) {
 		p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 		require.NoError(t, err)
 		require.Len(t, p.Messages, 1)
-		assert.Empty(t, p.Messages[0].Content, "unsupported media types must be silently dropped, not misencoded as PDF")
+		assert.Empty(t, requestMessageContent(t, p.Messages[0]), "unsupported media types must be silently dropped, not misencoded as PDF")
 	})
 }
 
@@ -5675,9 +5835,10 @@ func TestBuildParams_ThinkingClearsSamplingParams(t *testing.T) {
 	p, _, warnings, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	assert.False(t, p.Temperature.Valid(), "temperature must be cleared when thinking is enabled")
-	assert.False(t, p.TopP.Valid(), "topP must be cleared when thinking is enabled")
-	assert.False(t, p.TopK.Valid(), "topK must be cleared when thinking is enabled")
+	body := requestJSON(t, p)
+	assert.NotContains(t, body, "temperature", "temperature must be cleared when thinking is enabled")
+	assert.NotContains(t, body, "top_p", "topP must be cleared when thinking is enabled")
+	assert.NotContains(t, body, "top_k", "topK must be cleared when thinking is enabled")
 
 	features := map[string]bool{}
 	for _, w := range warnings {
@@ -5697,8 +5858,7 @@ func TestBuildParams_SamplingNormalization(t *testing.T) {
 		}, false)
 		require.NoError(t, err)
 
-		assert.True(t, p.Temperature.Valid())
-		assert.Equal(t, 1.0, p.Temperature.Value)
+		assert.Equal(t, "1", string(requestJSON(t, p)["temperature"]))
 		assert.Contains(t, warningFeatures(warnings), "temperature")
 	})
 
@@ -5710,8 +5870,7 @@ func TestBuildParams_SamplingNormalization(t *testing.T) {
 		}, false)
 		require.NoError(t, err)
 
-		assert.True(t, p.Temperature.Valid())
-		assert.Equal(t, 0.0, p.Temperature.Value)
+		assert.Equal(t, "0", string(requestJSON(t, p)["temperature"]))
 		assert.Contains(t, warningFeatures(warnings), "temperature")
 	})
 
@@ -5725,8 +5884,9 @@ func TestBuildParams_SamplingNormalization(t *testing.T) {
 		}, false)
 		require.NoError(t, err)
 
-		assert.True(t, p.Temperature.Valid())
-		assert.False(t, p.TopP.Valid())
+		body := requestJSON(t, p)
+		assert.Equal(t, "0.7", string(body["temperature"]))
+		assert.NotContains(t, body, "top_p")
 		assert.Contains(t, warningFeatures(warnings), "topP")
 	})
 }
@@ -5746,9 +5906,10 @@ func TestBuildParams_Opus47RejectsSamplingParams(t *testing.T) {
 	p, _, warnings, _, err := buildParams("claude-opus-4-7", opts, false)
 	require.NoError(t, err)
 
-	assert.False(t, p.Temperature.Valid(), "temperature must be cleared for claude-opus-4-7")
-	assert.False(t, p.TopP.Valid(), "topP must be cleared for claude-opus-4-7")
-	assert.False(t, p.TopK.Valid(), "topK must be cleared for claude-opus-4-7")
+	body := requestJSON(t, p)
+	assert.NotContains(t, body, "temperature", "temperature must be cleared for claude-opus-4-7")
+	assert.NotContains(t, body, "top_p", "topP must be cleared for claude-opus-4-7")
+	assert.NotContains(t, body, "top_k", "topK must be cleared for claude-opus-4-7")
 
 	features := map[string]string{}
 	for _, w := range warnings {
@@ -5831,13 +5992,13 @@ func TestBuildParams_UserMessageWithToolResult(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1, "single user message expected")
-	assert.EqualValues(t, "user", p.Messages[0].Role)
-	require.Len(t, p.Messages[0].Content, 2, "tool_result and text must both appear")
+	assert.Equal(t, new("user"), p.Messages[0].GetRole())
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 2, "tool_result and text must both appear")
 
-	require.NotNil(t, p.Messages[0].Content[0].OfToolResult, "first block must be tool_result")
-	assert.Equal(t, "call_1", p.Messages[0].Content[0].OfToolResult.ToolUseID)
-	require.NotNil(t, p.Messages[0].Content[1].OfText, "second block must be text")
-	assert.Equal(t, "then text", p.Messages[0].Content[1].OfText.Text)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfToolResult, "first block must be tool_result")
+	assert.Equal(t, "call_1", requestMessageContent(t, p.Messages[0])[0].OfToolResult.ToolUseID)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[1].OfText, "second block must be text")
+	assert.Equal(t, "then text", requestMessageContent(t, p.Messages[0])[1].OfText.Text)
 }
 
 // TestBuildParams_ConsecutiveUserAndToolMessagesMerge covers the
@@ -5855,12 +6016,12 @@ func TestBuildParams_ConsecutiveUserAndToolMessagesMerge(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1, "user + tool must merge into one Anthropic user message")
-	assert.EqualValues(t, "user", p.Messages[0].Role)
-	require.Len(t, p.Messages[0].Content, 2)
-	require.NotNil(t, p.Messages[0].Content[0].OfText)
-	assert.Equal(t, "hi", p.Messages[0].Content[0].OfText.Text)
-	require.NotNil(t, p.Messages[0].Content[1].OfToolResult)
-	assert.Equal(t, "call_1", p.Messages[0].Content[1].OfToolResult.ToolUseID)
+	assert.Equal(t, new("user"), p.Messages[0].GetRole())
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 2)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfText)
+	assert.Equal(t, "hi", requestMessageContent(t, p.Messages[0])[0].OfText.Text)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[1].OfToolResult)
+	assert.Equal(t, "call_1", requestMessageContent(t, p.Messages[0])[1].OfToolResult.ToolUseID)
 }
 
 // TestBuildParams_ConsecutiveToolAndUserMessagesMerge covers the reverse
@@ -5878,12 +6039,12 @@ func TestBuildParams_ConsecutiveToolAndUserMessagesMerge(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1, "tool + user must merge into one Anthropic user message")
-	assert.EqualValues(t, "user", p.Messages[0].Role)
-	require.Len(t, p.Messages[0].Content, 2)
-	require.NotNil(t, p.Messages[0].Content[0].OfToolResult)
-	assert.Equal(t, "call_1", p.Messages[0].Content[0].OfToolResult.ToolUseID)
-	require.NotNil(t, p.Messages[0].Content[1].OfText)
-	assert.Equal(t, "ok", p.Messages[0].Content[1].OfText.Text)
+	assert.Equal(t, new("user"), p.Messages[0].GetRole())
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 2)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfToolResult)
+	assert.Equal(t, "call_1", requestMessageContent(t, p.Messages[0])[0].OfToolResult.ToolUseID)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[1].OfText)
+	assert.Equal(t, "ok", requestMessageContent(t, p.Messages[0])[1].OfText.Text)
 }
 
 // TestBuildParams_AssistantToolUserGrouping covers the canonical multi-step
@@ -5904,17 +6065,17 @@ func TestBuildParams_AssistantToolUserGrouping(t *testing.T) {
 
 	require.Len(t, p.Messages, 2, "assistant + (tool + user) must produce two Anthropic messages")
 
-	assert.EqualValues(t, "assistant", p.Messages[0].Role)
-	require.Len(t, p.Messages[0].Content, 1)
-	require.NotNil(t, p.Messages[0].Content[0].OfToolUse)
-	assert.Equal(t, "call_1", p.Messages[0].Content[0].OfToolUse.ID)
+	assert.Equal(t, new("assistant"), p.Messages[0].GetRole())
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfToolUse)
+	assert.Equal(t, "call_1", requestMessageContent(t, p.Messages[0])[0].OfToolUse.ID)
 
-	assert.EqualValues(t, "user", p.Messages[1].Role)
-	require.Len(t, p.Messages[1].Content, 2)
-	require.NotNil(t, p.Messages[1].Content[0].OfToolResult)
-	assert.Equal(t, "call_1", p.Messages[1].Content[0].OfToolResult.ToolUseID)
-	require.NotNil(t, p.Messages[1].Content[1].OfText)
-	assert.Equal(t, "ok", p.Messages[1].Content[1].OfText.Text)
+	assert.Equal(t, new("user"), p.Messages[1].GetRole())
+	require.Len(t, requestMessageContent(t, p.Messages[1]), 2)
+	require.NotNil(t, requestMessageContent(t, p.Messages[1])[0].OfToolResult)
+	assert.Equal(t, "call_1", requestMessageContent(t, p.Messages[1])[0].OfToolResult.ToolUseID)
+	require.NotNil(t, requestMessageContent(t, p.Messages[1])[1].OfText)
+	assert.Equal(t, "ok", requestMessageContent(t, p.Messages[1])[1].OfText.Text)
 }
 
 // TestBuildParams_StandaloneToolMessage is a regression guard: a single
@@ -5931,10 +6092,10 @@ func TestBuildParams_StandaloneToolMessage(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1)
-	assert.EqualValues(t, "user", p.Messages[0].Role)
-	require.Len(t, p.Messages[0].Content, 1)
-	require.NotNil(t, p.Messages[0].Content[0].OfToolResult)
-	assert.Equal(t, "call_1", p.Messages[0].Content[0].OfToolResult.ToolUseID)
+	assert.Equal(t, new("user"), p.Messages[0].GetRole())
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfToolResult)
+	assert.Equal(t, "call_1", requestMessageContent(t, p.Messages[0])[0].OfToolResult.ToolUseID)
 }
 
 // TestBuildParams_ConsecutiveAssistantMessagesMerge mirrors upstream's
@@ -5952,12 +6113,12 @@ func TestBuildParams_ConsecutiveAssistantMessagesMerge(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1, "consecutive assistant messages must merge")
-	assert.EqualValues(t, "assistant", p.Messages[0].Role)
-	require.Len(t, p.Messages[0].Content, 2)
-	require.NotNil(t, p.Messages[0].Content[0].OfText)
-	assert.Equal(t, "hi", p.Messages[0].Content[0].OfText.Text)
-	require.NotNil(t, p.Messages[0].Content[1].OfToolUse)
-	assert.Equal(t, "c1", p.Messages[0].Content[1].OfToolUse.ID)
+	assert.Equal(t, new("assistant"), p.Messages[0].GetRole())
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 2)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfText)
+	assert.Equal(t, "hi", requestMessageContent(t, p.Messages[0])[0].OfText.Text)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[1].OfToolUse)
+	assert.Equal(t, "c1", requestMessageContent(t, p.Messages[0])[1].OfToolUse.ID)
 }
 
 // TestBuildParams_ThreeConsecutiveToolMessagesMerge ensures the merge
@@ -5975,10 +6136,10 @@ func TestBuildParams_ThreeConsecutiveToolMessagesMerge(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1, "three adjacent tool messages must merge into one user message")
-	require.Len(t, p.Messages[0].Content, 3)
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 3)
 	for i, expectID := range []string{"c1", "c2", "c3"} {
-		require.NotNil(t, p.Messages[0].Content[i].OfToolResult, "block %d must be tool_result", i)
-		assert.Equal(t, expectID, p.Messages[0].Content[i].OfToolResult.ToolUseID)
+		require.NotNil(t, requestMessageContent(t, p.Messages[0])[i].OfToolResult, "block %d must be tool_result", i)
+		assert.Equal(t, expectID, requestMessageContent(t, p.Messages[0])[i].OfToolResult.ToolUseID)
 	}
 }
 
@@ -6001,9 +6162,9 @@ func TestBuildParams_ApprovalResponseInUserMessageSilentlySkipped(t *testing.T) 
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1)
-	require.Len(t, p.Messages[0].Content, 1, "approval response must produce no block")
-	require.NotNil(t, p.Messages[0].Content[0].OfText)
-	assert.Equal(t, "hello", p.Messages[0].Content[0].OfText.Text)
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 1, "approval response must produce no block")
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfText)
+	assert.Equal(t, "hello", requestMessageContent(t, p.Messages[0])[0].OfText.Text)
 
 	for _, w := range warnings {
 		assert.NotEqual(t, "toolApprovalResponse", w.Feature, "user-role approval response must NOT add a warning (only the tool-role path warns)")
@@ -6038,12 +6199,12 @@ func TestBuildParams_CacheControlCascadePreservedAcrossMerge(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1, "tool + user merge into one user message")
-	require.Len(t, p.Messages[0].Content, 2)
-	require.NotNil(t, p.Messages[0].Content[0].OfToolResult)
-	assert.EqualValues(t, "ephemeral", p.Messages[0].Content[0].OfToolResult.CacheControl.Type,
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 2)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfToolResult)
+	assert.EqualValues(t, "ephemeral", requestMessageContent(t, p.Messages[0])[0].OfToolResult.CacheControl.Type,
 		"first block (tool_result) must inherit its source-message cache_control")
-	require.NotNil(t, p.Messages[0].Content[1].OfText)
-	assert.EqualValues(t, "ephemeral", p.Messages[0].Content[1].OfText.CacheControl.Type,
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[1].OfText)
+	assert.EqualValues(t, "ephemeral", requestMessageContent(t, p.Messages[0])[1].OfText.CacheControl.Type,
 		"second block (text) must inherit its own source-message cache_control")
 }
 
@@ -6070,12 +6231,12 @@ func TestBuildParams_CacheControlSourceMessageScoped(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 1)
-	require.Len(t, p.Messages[0].Content, 2)
-	require.NotNil(t, p.Messages[0].Content[0].OfToolResult)
-	assert.EqualValues(t, "ephemeral", p.Messages[0].Content[0].OfToolResult.CacheControl.Type,
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 2)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfToolResult)
+	assert.EqualValues(t, "ephemeral", requestMessageContent(t, p.Messages[0])[0].OfToolResult.CacheControl.Type,
 		"tool_result (last part of first source message) must inherit cache_control")
-	require.NotNil(t, p.Messages[0].Content[1].OfText)
-	assert.NotEqualValues(t, "ephemeral", p.Messages[0].Content[1].OfText.CacheControl.Type,
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[1].OfText)
+	assert.NotEqualValues(t, "ephemeral", requestMessageContent(t, p.Messages[0])[1].OfText.CacheControl.Type,
 		"text (last part of second source message, which has no cache_control) must NOT have cache_control")
 }
 
@@ -6182,10 +6343,10 @@ func TestBuildParams_MCPToolResultInUserMessage(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, p.Messages, 2)
-	require.Len(t, p.Messages[1].Content, 1)
-	require.NotNil(t, p.Messages[1].Content[0].OfToolResult)
-	assert.Nil(t, p.Messages[1].Content[0].OfMCPToolResult)
-	assert.Equal(t, "mcp-1", p.Messages[1].Content[0].OfToolResult.ToolUseID)
+	require.Len(t, requestMessageContent(t, p.Messages[1]), 1)
+	require.NotNil(t, requestMessageContent(t, p.Messages[1])[0].OfToolResult)
+	assert.Nil(t, requestMessageContent(t, p.Messages[1])[0].OfMCPToolResult)
+	assert.Equal(t, "mcp-1", requestMessageContent(t, p.Messages[1])[0].OfToolResult.ToolUseID)
 }
 
 // TestBuildParams_NonGroupingPromptUnchanged is a regression guard: a
@@ -6207,14 +6368,14 @@ func TestBuildParams_NonGroupingPromptUnchanged(t *testing.T) {
 	require.Len(t, p.System, 1)
 	assert.Equal(t, "you are helpful", p.System[0].Text)
 	require.Len(t, p.Messages, 2)
-	assert.EqualValues(t, "user", p.Messages[0].Role)
-	require.Len(t, p.Messages[0].Content, 1)
-	require.NotNil(t, p.Messages[0].Content[0].OfText)
-	assert.Equal(t, "hi", p.Messages[0].Content[0].OfText.Text)
-	assert.EqualValues(t, "assistant", p.Messages[1].Role)
-	require.Len(t, p.Messages[1].Content, 1)
-	require.NotNil(t, p.Messages[1].Content[0].OfText)
-	assert.Equal(t, "hello there", p.Messages[1].Content[0].OfText.Text)
+	assert.Equal(t, new("user"), p.Messages[0].GetRole())
+	require.Len(t, requestMessageContent(t, p.Messages[0]), 1)
+	require.NotNil(t, requestMessageContent(t, p.Messages[0])[0].OfText)
+	assert.Equal(t, "hi", requestMessageContent(t, p.Messages[0])[0].OfText.Text)
+	assert.Equal(t, new("assistant"), p.Messages[1].GetRole())
+	require.Len(t, requestMessageContent(t, p.Messages[1]), 1)
+	require.NotNil(t, requestMessageContent(t, p.Messages[1])[0].OfText)
+	assert.Equal(t, "hello there", requestMessageContent(t, p.Messages[1])[0].OfText.Text)
 }
 
 // TestGroupIntoBlocks_GroupingRules unit-tests the pre-pass directly.
@@ -6294,7 +6455,7 @@ func TestGroupIntoBlocks_GroupingRules(t *testing.T) {
 
 func ptrInt(i int) *int { return &i }
 
-func TestHasWebTool20260209WithoutCodeExecution(t *testing.T) {
+func TestHasDynamicFilteringWebToolWithoutCodeExecution(t *testing.T) {
 	tests := []struct {
 		name  string
 		tools []provider.Tool
@@ -6360,7 +6521,9 @@ func TestHasWebTool20260209WithoutCodeExecution(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, hasWebTool20260209WithoutCodeExecution(tc.tools))
+			tools, warnings, _ := convertTools(t, &cacheControlValidator{}, tc.tools, false)
+			require.Empty(t, warnings)
+			assert.Equal(t, tc.want, hasDynamicFilteringWebToolWithoutCodeExecution(tools))
 		})
 	}
 }
@@ -6388,11 +6551,36 @@ func TestBuildParams_MarkCodeExecutionDynamic(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, br.markCodeExecutionDynamic)
 	})
+
+	for _, tc := range []struct {
+		name       string
+		selectedID string
+		excludedID string
+	}{
+		{name: "keep web fetch and exclude explicit code execution", selectedID: "anthropic.web_fetch_20260209", excludedID: "anthropic.code_execution_20260120"},
+		{name: "keep March web fetch and exclude February web search", selectedID: "anthropic.web_fetch_20260318", excludedID: "anthropic.web_search_20260209"},
+		{name: "keep March web search and exclude February web fetch", selectedID: "anthropic.web_search_20260318", excludedID: "anthropic.web_fetch_20260209"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := provider.CallOptions{
+				ResponseFormat: &provider.ResponseFormat{Type: provider.ResponseFormatJSON, Schema: json.RawMessage(`{"type":"object","additionalProperties":true}`)},
+				ToolChoice:     &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: "selected"},
+				Tools: []provider.Tool{
+					{Type: provider.ToolTypeProvider, ID: tc.selectedID, Name: "selected"},
+					{Type: provider.ToolTypeProvider, ID: tc.excludedID, Name: "excluded"},
+				},
+			}
+			p, _, _, br, err := buildParams("claude-sonnet-4-6", opts, false)
+			require.NoError(t, err)
+			require.True(t, br.usesJsonResponseTool)
+			require.Len(t, p.Tools, 2)
+			assert.True(t, br.markCodeExecutionDynamic)
+		})
+	}
 }
 
-// TestConvertResponse_CodeExecutionDynamic exercises the upstream
-// hasWebTool20260209WithoutCodeExecution mark on non-streaming responses.
-// Mirrors upstream anthropic-language-model.ts:1043-1047.
+// TestConvertResponse_CodeExecutionDynamic exercises the dynamic marker
+// on non-streaming responses.
 func TestConvertResponse_CodeExecutionDynamic(t *testing.T) {
 	msg := unmarshalMessage(t, `{
 		"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-6",
@@ -6542,7 +6730,7 @@ func TestBuildParams_CustomToolResultContent(t *testing.T) {
 			p, _, warnings, _, err := buildParams("claude-sonnet-4-6", opts, false)
 			require.NoError(t, err)
 
-			result := p.Messages[0].Content[0].OfToolResult
+			result := requestMessageContent(t, p.Messages[0])[0].OfToolResult
 			require.NotNil(t, result)
 			encoded, err := json.Marshal(result.Content)
 			require.NoError(t, err)
@@ -6552,6 +6740,100 @@ func TestBuildParams_CustomToolResultContent(t *testing.T) {
 				return
 			}
 			assert.Equal(t, []provider.Warning{{Type: provider.WarnOther, Message: tc.wantWarning}}, warnings)
+		})
+	}
+}
+
+func TestBuildParams_ContainerSkills(t *testing.T) {
+	codeExecution := func(id string) []provider.Tool {
+		return []provider.Tool{{Type: provider.ToolTypeProvider, ID: id, Name: "code_execution"}}
+	}
+	skillsWarning := provider.Warning{Type: provider.WarnOther, Message: "code execution tool is required when using skills"}
+	tests := []struct {
+		name          string
+		options       string
+		tools         []provider.Tool
+		wantContainer string
+		wantBetas     []sdk.AnthropicBeta
+		wantWarnings  []provider.Warning
+		wantErr       string
+	}{
+		{
+			name:          "anthropic and custom skills",
+			options:       `{"container":{"id":"test-container-id","skills":[{"type":"anthropic","skillId":"pptx","version":"latest"},{"type":"custom","providerReference":{"anthropic":"skill_01Xud7kLMsjLfc7Aa6RvigZf"},"version":"1.0"}]}}`,
+			tools:         codeExecution("anthropic.code_execution_20250825"),
+			wantContainer: `{"id":"test-container-id","skills":[{"skill_id":"pptx","type":"anthropic","version":"latest"},{"skill_id":"skill_01Xud7kLMsjLfc7Aa6RvigZf","type":"custom","version":"1.0"}]}`,
+			wantBetas:     []sdk.AnthropicBeta{"code-execution-2025-08-25", "skills-2025-10-02", filesAPIBeta},
+		},
+		{
+			name:          "code execution 20260120 needs no warning",
+			options:       `{"container":{"skills":[{"type":"anthropic","skillId":"pptx"}]}}`,
+			tools:         codeExecution("anthropic.code_execution_20260120"),
+			wantContainer: `{"skills":[{"skill_id":"pptx","type":"anthropic"}]}`,
+			wantBetas:     []sdk.AnthropicBeta{"code-execution-2025-08-25", "skills-2025-10-02", filesAPIBeta},
+		},
+		{
+			name:          "skills without code execution warn",
+			options:       `{"container":{"id":"test-container-id","skills":[{"type":"anthropic","skillId":"pptx","version":"latest"},{"type":"custom","providerReference":{"anthropic":"skill_01Xud7kLMsjLfc7Aa6RvigZf"},"version":"1.0"}]}}`,
+			wantContainer: `{"id":"test-container-id","skills":[{"skill_id":"pptx","type":"anthropic","version":"latest"},{"skill_id":"skill_01Xud7kLMsjLfc7Aa6RvigZf","type":"custom","version":"1.0"}]}`,
+			wantBetas:     []sdk.AnthropicBeta{"code-execution-2025-08-25", "skills-2025-10-02", filesAPIBeta},
+			wantWarnings:  []provider.Warning{skillsWarning},
+		},
+		{
+			name:          "empty version is omitted",
+			options:       `{"container":{"skills":[{"type":"anthropic","skillId":"pptx","version":""}]}}`,
+			tools:         codeExecution("anthropic.code_execution_20250825"),
+			wantContainer: `{"skills":[{"skill_id":"pptx","type":"anthropic"}]}`,
+			wantBetas:     []sdk.AnthropicBeta{"code-execution-2025-08-25", "skills-2025-10-02", filesAPIBeta},
+		},
+		{
+			name:          "container ID without skills is unchanged",
+			options:       `{"container":{"id":"test-container-id"}}`,
+			wantContainer: `{"id":"test-container-id"}`,
+		},
+		{
+			name:    "custom reference without anthropic",
+			options: `{"container":{"skills":[{"type":"anthropic","skillId":"pptx"},{"type":"custom","providerReference":{"openai":"skill_1"}}]}}`,
+			wantErr: "anthropic: invalid provider options: container skill 1: no provider reference found for provider anthropic; available providers: openai",
+		},
+		{
+			name:    "custom skill by skill ID",
+			options: `{"container":{"skills":[{"type":"custom","skillId":"external"}]}}`,
+			wantErr: "anthropic: invalid provider options: container skill 0: no provider reference found for provider anthropic; available providers: ",
+		},
+		{
+			name:    "empty custom reference",
+			options: `{"container":{"skills":[{"type":"custom","providerReference":{"anthropic":""}}]}}`,
+			wantErr: "anthropic: invalid provider options: container skill 0: empty provider reference for provider anthropic",
+		},
+		{
+			name:    "null custom reference",
+			options: `{"container":{"skills":[{"type":"custom","providerReference":{"anthropic":null}}]}}`,
+			wantErr: "anthropic: invalid provider options: container skill 0: empty provider reference for provider anthropic",
+		},
+		{
+			name:    "unknown skill type",
+			options: `{"container":{"skills":[{"type":"workspace","skillId":"pptx"}]}}`,
+			wantErr: `anthropic: invalid provider options: container skill 0: unsupported type "workspace"`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _, warnings, _, err := buildParams("claude-sonnet-4-5", provider.CallOptions{
+				Prompt:          []provider.Message{provider.UserText("Hello")},
+				Tools:           tc.tools,
+				ProviderOptions: provider.ProviderOptions{"anthropic": provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(tc.options)}},
+			}, false)
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			container, err := json.Marshal(p.Container)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.wantContainer, string(container))
+			assert.ElementsMatch(t, tc.wantBetas, p.Betas)
+			assert.Equal(t, tc.wantWarnings, warnings)
 		})
 	}
 }

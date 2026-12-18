@@ -8,19 +8,84 @@ import (
 	"slices"
 
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	"github.com/grafana/ai-sdk/provider"
 )
 
 // Selection is the executable model a selector chose for one request, with its
-// logical identity. A selection built by [CatalogSelector],
-// [ConfiguredSelection] or [AccountSelection] carries the expected attempts its
-// execution overview is projected from; any other selection publishes no overview.
+// logical identity and its source. A selection built by [CatalogSelector],
+// [ConfiguredSelection], [StackCatalogSelection] or [AccountSelection] carries
+// the expected attempts its execution overview is projected from; any other
+// selection publishes no overview.
 type Selection struct {
-	ID          string
-	Model       provider.LanguageModel
-	attribution attribution
-	expected    []ExpectedAttempt
+	ID    string
+	Model provider.LanguageModel
+	// Source names where the selected model and its provider keys come from.
+	Source Source
+	// Catalog is the stack catalog's name for [SourceStackCatalog], and empty
+	// for every other source.
+	Catalog                        string
+	attribution                    attribution
+	expected                       []ExpectedAttempt
+	keys                           []string
+	capture                        *attemptCapture
+	omitCustomerCatalogIdentifiers bool
 }
+
+// RequestedID returns the model ID the call requested, as sent. Only the
+// selection the runtime passes to its [ModelComposer] has one.
+func (s Selection) RequestedID() string {
+	if s.capture == nil {
+		return ""
+	}
+	return s.capture.requested
+}
+
+// CanonicalID returns the requested model's canonical ID: the selection's ID,
+// or empty for an [AccountSelection].
+func (s Selection) CanonicalID() string {
+	if s.attribution == attributionAccounts {
+		return ""
+	}
+	return s.ID
+}
+
+// Expected returns a copy of the attempts the selection's chain is expected to
+// make, in order.
+func (s Selection) Expected() []ExpectedAttempt { return slices.Clone(s.expected) }
+
+// Attempts returns the physical attempts of the selection's call so far, as its
+// overview would publish them for an outcome that failed with err, or
+// succeeded when err is nil, [ErrInvalidOutput] or an extension outcome. It
+// does not seal the call's capture, and it still sees the attempts observed
+// before the capture was sealed. It returns nil before the selected model is
+// entered, when no overview could be projected, and for a selection the
+// runtime has not passed to its [ModelComposer].
+func (s Selection) Attempts(err error) []Attempt {
+	if s.capture == nil {
+		return nil
+	}
+	overview := s.capture.current(err)
+	if overview == nil {
+		return nil
+	}
+	return overview.Attempts
+}
+
+// Source names where a selection's model and provider keys come from. A
+// [ModelComposer] chooses the per-call layers of a selection by its source.
+type Source = extension.Source
+
+const (
+	// SourceOperatorCatalog is the operator's configured model catalog, with
+	// server-held provider keys.
+	SourceOperatorCatalog = extension.SourceOperatorCatalog
+	// SourceRequestBYOK is the request's own provider accounts.
+	SourceRequestBYOK = extension.SourceRequestBYOK
+	// SourceStackCatalog is a stack's stored model catalog, with that
+	// catalog's provider keys for the request.
+	SourceStackCatalog = extension.SourceStackCatalog
+)
 
 type attribution uint8
 
@@ -40,37 +105,56 @@ type ExpectedAttempt struct {
 	// Destination is the expected destination. A request-account destination
 	// has only a provider and model.
 	Destination catalog.ConfiguredCandidate
+	// ListedStackModel identifies destinations declared in the stored stack catalog.
+	ListedStackModel bool
 }
 
-// ConfiguredSelection returns the selection for model, which tries the expected
-// attempts in order. id is the requested model's canonical ID, which is the
+// ConfiguredSelection returns the [SourceOperatorCatalog] selection for model,
+// which tries the expected attempts in order. id is the requested model's canonical ID, which is the
 // overview's canonical identity even when none of that model's candidates were
 // composed. The overview attributes each attempt to the configured destination
 // expected at its position; without expected attempts, attempts keep their
 // decision identity.
 func ConfiguredSelection(id string, model provider.LanguageModel, expected []ExpectedAttempt) Selection {
-	return Selection{ID: id, Model: model, attribution: attributionConfigured, expected: slices.Clone(expected)}
+	return Selection{ID: id, Model: model, Source: SourceOperatorCatalog, attribution: attributionConfigured, expected: slices.Clone(expected)}
 }
 
-// AccountSelection returns the selection for model, which tries the request's
-// accounts in the order of expected. Its overview names the call's requested
+// StackCatalogSelection returns the [SourceStackCatalog] selection for model
+// from the stack catalog named catalog. It is attributed like
+// [ConfiguredSelection]. keys are that catalog's provider keys, which the
+// call's native failure summaries redact along with the configured keys.
+func StackCatalogSelection(id, catalog string, model provider.LanguageModel, expected []ExpectedAttempt, keys []string) Selection {
+	return Selection{ID: id, Model: model, Source: SourceStackCatalog, Catalog: catalog, attribution: attributionConfigured, expected: slices.Clone(expected), keys: slices.Clone(keys)}
+}
+
+// AccountSelection returns the [SourceRequestBYOK] selection for model, which
+// tries the request's accounts in the order of expected. Its overview names the call's requested
 // model ID, has no canonical model or provider instance, and lists each account
 // attempt with its native destination. An attempt for another destination than
 // the one expected at its position, or more attempts than expected, omits the
 // overview.
 func AccountSelection(id string, model provider.LanguageModel, expected []ExpectedAttempt) Selection {
-	return Selection{ID: id, Model: model, attribution: attributionAccounts, expected: slices.Clone(expected)}
+	return Selection{ID: id, Model: model, Source: SourceRequestBYOK, attribution: attributionAccounts, expected: slices.Clone(expected)}
 }
 
 // RequestSelector chooses the model for a request from its model ID, its mapped
 // options and the raw call-level gateway controls, which are nil when absent.
 type RequestSelector func(ctx context.Context, modelID string, options provider.CallOptions, gateway json.RawMessage) (Selection, error)
 
+// ModelComposer returns the model one call invokes for a valid selection: the
+// selected model inside the host's per-call layers, such as logical observers.
+// It runs once per call, after selection and before the model is invoked. Its
+// selection carries the call's [Selection.RequestedID] and
+// [Selection.Attempts].
+type ModelComposer func(selected Selection) (provider.LanguageModel, error)
+
 var (
 	// ErrReservedProviderOptions reports gateway controls a selector does not accept.
 	ErrReservedProviderOptions = errors.New("execution: reserved provider options")
 	// ErrInvalidBYOK reports invalid or unsupported BYOK credentials.
 	ErrInvalidBYOK = errors.New("execution: invalid BYOK credentials")
+	// ErrBedrockSessionToken reports a submitted session token on a Bedrock request account.
+	ErrBedrockSessionToken = errors.New("execution: bedrock BYOK session token is unsupported")
 	// ErrInvalidBYOKSelector reports a model ID that BYOK cannot select.
 	ErrInvalidBYOKSelector = errors.New("execution: invalid BYOK model selector")
 	// ErrUnsupportedGatewayControl reports a gateway control the caller's access
@@ -86,10 +170,14 @@ var (
 	ErrRoutingAttemptBound = errors.New("execution: routing exceeds the attempt bound")
 	// ErrUnknownFallbackModel reports a models entry that is not an available model.
 	ErrUnknownFallbackModel = errors.New("execution: unknown fallback model")
+	// ErrCatalogConfiguration reports a stored stack catalog that fails its
+	// checks, or a catalog provider without a key.
+	ErrCatalogConfiguration = errors.New("execution: invalid stack catalog configuration")
 )
 
-// CatalogSelector selects configured models from resolver. It refuses gateway
-// controls, and returns nil for a nil resolver.
+// CatalogSelector selects configured models from resolver as
+// [SourceOperatorCatalog] selections. It refuses gateway controls, and returns
+// nil for a nil resolver.
 func CatalogSelector(resolver catalog.ModelResolver) RequestSelector {
 	if isNilInterface(resolver) {
 		return nil
@@ -102,7 +190,7 @@ func CatalogSelector(resolver catalog.ModelResolver) RequestSelector {
 		if err != nil {
 			return Selection{}, err
 		}
-		return Selection{ID: resolved.ID, Model: resolved.Model, attribution: attributionConfigured, expected: configuredExpected(modelID, resolved.ID, resolved.Candidates)}, nil
+		return Selection{ID: resolved.ID, Model: resolved.Model, Source: SourceOperatorCatalog, attribution: attributionConfigured, expected: configuredExpected(modelID, resolved.ID, resolved.Candidates)}, nil
 	}
 }
 

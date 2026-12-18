@@ -78,22 +78,28 @@ The provider SHALL expose a single constructor `New(modelID string, opts ...Opti
 
 ### Requirement: AWS authentication
 
-Without a bearer token, the provider SHALL SigV4-sign outbound POST requests with bodies using configured `aws.CredentialsProvider` credentials or the AWS SDK v2 default chain. Bodyless or non-POST requests MUST be unsigned. Per request, `WithSigningService` SHALL override host inference: `bedrock-mantle.<region>.api.aws` selects `bedrock-mantle`; other hosts select `bedrock`. Service resolution MUST NOT affect bearer authentication.
+Without a bearer token, or when explicitly configured for SigV4 only, the provider SHALL SigV4-sign outbound POST requests with bodies using configured `aws.CredentialsProvider` credentials or the AWS SDK v2 default chain. Bodyless or non-POST requests MUST be unsigned. Per request, `WithSigningService` SHALL override host inference: `bedrock-mantle.<region>.api.aws` selects `bedrock-mantle`; other hosts select `bedrock`. Service resolution MUST NOT affect bearer authentication.
 
 #### Scenario: Default credential chain
 
-- **WHEN** the consumer constructs the provider without `WithCredentials` or `WithBearerToken`
+- **WHEN** the consumer constructs the provider without `WithCredentials` or `WithBearerToken` and no bearer token is selected
 - **THEN** the provider uses AWS SDK v2's default credential resolution (env vars, shared config, EC2/IRSA, etc.) at request time
 
 #### Scenario: Explicit credentials provider
 
-- **WHEN** the consumer passes `WithCredentials(cp)` where `cp` is an `aws.CredentialsProvider`
+- **WHEN** the consumer passes `WithCredentials(cp)` where `cp` is an `aws.CredentialsProvider` and SigV4 is selected
 - **THEN** the provider signs requests using credentials returned by `cp.Retrieve(ctx)` for the configured region
 
 #### Scenario: Bearer token via environment
 
-- **WHEN** the env var `AWS_BEARER_TOKEN_BEDROCK` is set and `WithBearerToken` is not used
+- **WHEN** the env var `AWS_BEARER_TOKEN_BEDROCK` is set and neither `WithBearerToken` nor SigV4-only mode is used
 - **THEN** the provider sends `Authorization: Bearer <env value>` and skips SigV4
+
+#### Scenario: Explicit SigV4 is not displaced by bearer credentials
+
+- **WHEN** a consumer opts into SigV4-only mode and bearer credentials are present, whether ambient or explicitly supplied
+- **THEN** the provider uses SigV4 independent of bearer settings or constructor option order
+- **AND** if the signing credentials are unavailable, it fails without trying bearer authentication
 
 #### Scenario: SigV4 service and region
 
@@ -132,9 +138,16 @@ The provider SHALL translate `provider.CallOptions` into the AWS Bedrock Convers
 
 #### Scenario: Top-level inline media type resolution
 
-- **WHEN** an inline user file part supplies only the top-level media type `image` or `application`
-- **THEN** request conversion detects the full media type from the inline bytes before selecting the image or document request shape
-- **AND** recognized PNG and PDF signatures resolve to `image/png` and `application/pdf` respectively
+- **WHEN** an inline user file part supplies raw bytes or base64 with an incomplete media type
+- **THEN** request conversion checks the existing Converse inference signatures for the declared top-level type at byte offset zero
+- **AND** base64 detection decodes only the first 24 encoded characters, while emitted request blocks retain the original attachment bytes
+- **AND** recognized PNG, PDF, and WebM signatures under their corresponding top-level types produce image, document, and video blocks, respectively
+- **AND** recognizing a signature does not add a Converse format; an inferred BMP produces an unsupported-image error
+
+#### Scenario: General-purpose detection does not expand Bedrock inference
+
+- **WHEN** raw or successfully prefix-decoded base64 data with an incomplete media type supplies an audio file declared as audio, an AVI declared as video, or a signature that appears only after an ID3 tag
+- **THEN** request conversion returns the missing-subtype error before issuing an HTTP request
 
 #### Scenario: Inline text document data
 
@@ -168,13 +181,37 @@ The provider SHALL translate `provider.CallOptions` into the AWS Bedrock Convers
 
 #### Scenario: Final assistant prefill whitespace
 
-- **WHEN** the prompt ends with an assistant block whose final message's final content part is text containing surrounding whitespace
+- **WHEN** the final prompt block is an assistant block and its final source message ends with text containing surrounding whitespace after foreign empty text is filtered
 - **THEN** that final text is trimmed before it is emitted to Converse, while every other retained text part and signed reasoning text are emitted byte-for-byte unchanged
+- **AND** both prefill trimming and the whitespace-only text check use ECMAScript `String.prototype.trim()` semantics, which remove U+FEFF, U+2028, U+2029, and ordinary spaces at the edges but keep U+0085 and interior whitespace
+
+#### Scenario: Foreign empty assistant text is not replayed
+
+- **WHEN** an assistant text part is exactly empty and has non-nil provider options with no non-null `amazonBedrock` or `bedrock` entry
+- **THEN** the part SHALL be removed before determining the source's last part for prefill trimming and message cache placement, even alongside signed reasoning
+- **AND** the handling of empty text with native Bedrock options or with no provider options SHALL remain unchanged
+
+Current wire limitation: Go retains the native empty text slot next to signed reasoning but encodes it as `{}` rather than the pinned upstream converter's `{"text":""}`. This filtering does not change that representation. Synthetic request tests verify signed bytes and slot placement; they do not establish service acceptance of the empty slot.
 
 #### Scenario: Assistant tool call
 
 - **WHEN** the prompt contains an `AssistantMessage` with a `ToolCallPart` of name `lookup` and input `{"q": "x"}`
 - **THEN** the assistant message content includes `{toolUse: {toolUseId, name: "lookup", input: {"q": "x"}}}`
+
+#### Scenario: Assistant tool call with serialized object input
+
+- **WHEN** a tool call in assistant history has string-valued input that parses once to a JSON object accepted by the registered upstream parser
+- **THEN** the request SHALL use that object as `toolUse.input`
+
+#### Scenario: Structured replay uses Go JSON value handling
+
+- **WHEN** accepted input text decodes to an object
+- **THEN** Converse conversion SHALL serialize it without rounding JSON numbers through a floating-point type, keep the last value for duplicate members, and use ordinary Go JSON decoding for Unicode (unpaired surrogate escapes become U+FFFD)
+
+#### Scenario: Assistant tool call with malformed or non-object input text
+
+- **WHEN** the call has input text that is malformed, rejected by the parser, or parses to an array, scalar, or null
+- **THEN** the request SHALL set `toolUse.input` to an object with `rawInvalidInput` set to the original string
 
 #### Scenario: Tool result message
 
@@ -187,7 +224,7 @@ The provider SHALL translate `provider.CallOptions` into the AWS Bedrock Convers
 - **THEN** each run of tool results is emitted as user-role `toolResult` content between the assistant content before and after it, preserving part order
 - **AND** the results use the same output conversion, tool call ID normalization, document naming and rejection rules as tool-role results
 - **AND** user content that follows a user message carrying tool results is appended to that message, while a leading tool result after plain user content still starts a separate user message, matching upstream
-- **AND** an assistant message cache point follows the tool results when the message ends with one, and otherwise follows that message's trailing assistant content when it emits any
+- **AND** after filtering foreign empty text, an assistant message cache point follows the tool results when the source message ends with one, and otherwise follows that source message's trailing assistant content when it emits any
 
 #### Scenario: Inference config mapping
 
@@ -199,10 +236,10 @@ The provider SHALL translate `provider.CallOptions` into the AWS Bedrock Convers
 - **WHEN** the consumer supplies function tools and `ToolChoice = required`
 - **THEN** the request body includes `toolConfig.tools` with each tool's name, description, and JSON schema, and `toolConfig.toolChoice = {any: {}}`
 
-#### Scenario: Specific tool choice
+#### Scenario: Specific tool choice on a non-Anthropic model
 
-- **WHEN** the consumer sets `ToolChoice` to a specific tool named `weather`
-- **THEN** the request body includes `toolConfig.toolChoice = {tool: {name: "weather"}}`
+- **WHEN** the consumer supplies function tools to a non-Anthropic model and the effective tool choice after response-format routing is the tool named `weather`
+- **THEN** `toolConfig.tools` SHALL contain only `weather` and `toolConfig.toolChoice` SHALL be `{tool: {name: "weather"}}`
 
 #### Scenario: Auto tool choice
 
@@ -299,12 +336,17 @@ When a non-streaming Converse response reports `stopReason: guardrail_intervened
 
 ### Requirement: Top-level Converse provider option pass-through
 
-The provider SHALL pass additional raw `amazonBedrock` properties to the Converse request top level. Absent/null `amazonBedrock` SHALL fall back to legacy `bedrock`; non-null modern options SHALL take complete precedence without merging. `reasoningConfig`, `additionalModelRequestFields`, and `serviceTier` SHALL be excluded from direct pass-through so specialized conversion remains authoritative.
+The provider SHALL pass unmatched `amazonBedrock` properties to the Converse request top level without changing their names or interpreting their values. Absent/null `amazonBedrock` SHALL fall back to legacy `bedrock`; non-null modern options SHALL take complete precedence without merging. `reasoningConfig`, `additionalModelRequestFields`, `serviceTier`, `structuredOutputMode`, and `requestMetadata` SHALL be excluded from direct pass-through so specialized conversion remains authoritative.
 
 #### Scenario: Guardrail configuration pass-through
 
 - **WHEN** raw `amazonBedrock` provider options include `guardrailConfig` with identifier, version, trace, and stream processing mode fields
 - **THEN** the request body includes the unchanged `guardrailConfig` object at the top level
+
+#### Scenario: Forwarded known options
+
+- **WHEN** a caller supplies supported call-level `anthropicBeta` or `cachePoint` options
+- **THEN** the request includes their typed values under their canonical top-level names
 
 #### Scenario: Legacy namespace pass-through
 
@@ -438,9 +480,8 @@ For custom `provider.CallOptions.Reasoning` other than `none`, Anthropic Bedrock
 
 #### Scenario: Reasoning none disables Anthropic thinking
 
-- **WHEN** root reasoning is `none` for an Anthropic Bedrock model that does not support `between_tools` thinking
-- **THEN** the derived reasoning configuration SHALL disable thinking
-- **AND** the request SHALL NOT include a derived reasoning budget or effort
+- **WHEN** root reasoning is `none` for an Anthropic Bedrock model that accepts disabled thinking, such as Claude Sonnet 4.5
+- **THEN** the request SHALL send `additionalModelRequestFields.thinking = {type: "disabled"}` without a derived reasoning budget or effort
 
 #### Scenario: Partial provider config preserves adaptive derivation
 
@@ -461,23 +502,30 @@ For custom `provider.CallOptions.Reasoning` other than `none`, Anthropic Bedrock
 
 #### Scenario: Reasoning none overrides partial provider config
 
-- **WHEN** root reasoning is `none` for an Anthropic model and provider reasoning config only sets display
-- **THEN** the request SHALL omit thinking and effort fields
+- **WHEN** root reasoning is `none` for Claude Sonnet 4.5 and provider reasoning config only sets display
+- **THEN** the request SHALL send `thinking = {type: "disabled"}` without display or effort
 
 #### Scenario: Reasoning none on Sonnet 5.5 uses between_tools thinking
 
 - **WHEN** root reasoning is `none` for `global.anthropic.claude-sonnet-5-5`, with or without a partial provider reasoning config
 - **THEN** `additionalModelRequestFields.thinking` SHALL equal `{type: "between_tools"}`
 - **AND** the request SHALL NOT include a derived reasoning budget or effort
+- **AND** the provider SHALL warn `compatibility` for `reasoning`
 
 ### Requirement: Native structured output for supported Anthropic models
 
-For JSON with a schema, the provider SHALL select native `output_config.format`, synthetic JSON tool, or JSON instruction by effective `structuredOutputMode`. `auto` SHALL use native output only for Anthropic models with reliable native support (strict-tool allowlist minus Sonnet 4.6, Haiku 4.5) and capability, thinking, or Anthropic family; `outputFormat` bypasses it. Outside `jsonTool`, unknown Claude IDs, and models lacking strict tools with caller tools, SHALL use the JSON instruction.
+For JSON schemas, the provider SHALL select native output, a JSON tool or a JSON instruction by effective `structuredOutputMode`. `auto` SHALL use native output only for representable schemas on Anthropic models with reliable native support (strict-tool allowlist minus Sonnet 4.6/Haiku 4.5) and capability, thinking, or Anthropic family; `outputFormat` bypasses it. Outside `jsonTool`, unknown Claude IDs, and models lacking strict tools with caller tools, SHALL use the JSON instruction.
 
 #### Scenario: Native JSON output on supported Anthropic model
 
 - **WHEN** the model supports structured output and `ResponseFormat.Type = json` with a schema
-- **THEN** the request body includes `additionalModelRequestFields.output_config.format = {type: "json_schema", schema: <schema>}` and no synthetic `json` tool
+- **THEN** the request body includes `additionalModelRequestFields.output_config.format = {type: "json_schema", schema: <sanitized schema>}` and no synthetic `json` tool
+
+#### Scenario: Native output retains root reference definitions
+
+- **WHEN** a native response schema has a root `$ref` alongside `definitions` or `$defs`
+- **THEN** `output_config.format.schema` SHALL keep the reference and recursively sanitize each sibling definition map
+- **AND** it SHALL drop all other sibling keywords
 
 #### Scenario: JSON-tool fallback on unsupported model
 
@@ -497,8 +545,42 @@ For JSON with a schema, the provider SHALL select native `output_config.format`,
 
 #### Scenario: Known Claude outside native auto routing keeps JSON tool
 
-- **WHEN** Haiku 5.5 or a legacy Claude model receives a JSON response schema in `auto` mode without user tools and, for Haiku 5.5, with or without thinking
+- **WHEN** a legacy Claude model receives a JSON response schema in `auto` mode without user tools
 - **THEN** the synthetic `json` tool and required choice are emitted; legacy Claude with thinking uses native output
+
+#### Scenario: Claude 5 native output
+
+- **WHEN** Opus 5, Opus 5.5, Sonnet 5, Sonnet 5.5 or Haiku 5.5 receives a representable JSON response schema in `auto` mode, with or without thinking or user tools
+- **THEN** `output_config.format` contains the sanitized schema, no synthetic `json` tool is sent, and caller tools are unchanged
+
+#### Scenario: Unrepresentable schema falls back
+
+- **WHEN** a model that would use native output in `auto` receives an open-object, self-referencing, or more-than-ten-optional-property schema
+- **THEN** `output_config.format` is absent; a model that accepts forced tool use receives the synthetic `json` tool with required choice, and a model that rejects it receives the JSON schema instruction
+
+### Requirement: Caller tools in the JSON-tool fallback
+
+When Converse selects the JSON-tool fallback, it SHALL filter caller function and provider tools before appending `json` and applying the effective `required` choice. It SHALL drop all caller tools for `none`, retain only tools whose SDK name matches a named `tool` choice, and retain all for `auto`, `required`, or an omitted choice. Normal provider support checks and choice placement SHALL apply to the retained tools.
+
+#### Scenario: Restricted caller choice on an open schema
+
+- **WHEN** Converse selects the JSON-tool fallback with caller tools `lookup` and `unused` and no retained provider tools or explicit parallel disabling
+- **THEN** `toolConfig.tools` SHALL contain only `json` for `none`, or `lookup` followed by `json` for a named choice of `lookup`
+- **AND** the request SHALL use `toolConfig.toolChoice.any`
+
+#### Scenario: Unrestricted caller choice on an open schema
+
+- **WHEN** Converse selects the JSON-tool fallback with supported caller tools and the caller chooses `auto` or `required`
+- **THEN** the request SHALL retain those tools and append `json`, using the effective required choice
+
+### Requirement: Native output schema representability
+
+A schema SHALL be representable for automatic native output unless it has a circular local `$ref` reachable from the root, an open object (`additionalProperties` true or a schema, non-empty `patternProperties`, or object type without `properties` and without `additionalProperties:false`), or more than ten optional properties counted across nested subschemas and at every use of a referenced definition. Unrepresentable schemas SHALL use the route the model takes without native support.
+
+#### Scenario: Optional-property budget
+
+- **WHEN** an otherwise closed schema has ten optional properties, or a definition with five optional properties is referenced twice
+- **THEN** native output is used; with eleven optional properties, or six referenced twice, it is not
 
 #### Scenario: Explicit JSON tool on unknown Claude
 
@@ -556,7 +638,7 @@ The Converse adapter SHALL keep strict-tool support independent of native JSON s
 
 #### Scenario: Unsupported strict on newest models
 
-- **WHEN** a Claude model outside the strict-tool allowlist (legacy Claude, dated Claude 4, Opus 4.1/4.5/4.6, Sonnet 4.5/4.6, Haiku 4.5), such as Opus 4.7/4.8, Opus 5, Fable 5, Sonnet 5, Haiku 5.5, or an unknown Claude ID, requests `strict:false` or `strict:true`
+- **WHEN** a Claude model outside the strict-tool allowlist (legacy Claude, dated Claude 4, Opus 4.1/4.5/4.6, Sonnet 4.5/4.6, Haiku 4.5, Opus/Sonnet 5 and 5.5 with optional date and version suffixes, Haiku 5.5), such as Opus 4.7/4.8, Fable 5, Haiku 5, or an unknown Claude ID, requests `strict:false` or `strict:true`
 - **THEN** `strict` is omitted; `strict:true` adds an unsupported strict warning identifying the tool, while `strict:false` is omitted silently
 - **AND** non-Claude IDs and opaque profiles keep strict support
 
@@ -565,19 +647,31 @@ The Converse adapter SHALL keep strict-tool support independent of native JSON s
 - **WHEN** `strict:true` is set but any nested object in `properties`, `patternProperties`, `definitions`, `$defs`, `dependencies`, `items`, `anyOf`, `allOf`, `oneOf`, `if/then/else`, `not`, `contains`, or `propertyNames` lacks `additionalProperties:false`
 - **THEN** `strict` is omitted with an unsupported schema-compatibility warning, rather than an error
 
+#### Scenario: Named tool choice keeps the function-tool list
+
+- **WHEN** a Converse or ConverseStream request uses an Anthropic model that accepts forced tool use and the effective tool choice after response-format routing is the tool named `lookup`
+- **THEN** `toolConfig.tools` SHALL retain every function tool in caller order, with the same definitions as an `auto` request with the same tool inputs
+- **AND** when `anthropic.disableParallelToolUse` is omitted or `true`, `additionalModelRequestFields.tool_choice` SHALL be `{type: "tool", name: "lookup", disable_parallel_tool_use: true}` and `toolConfig.toolChoice` SHALL be absent
+
+#### Scenario: Named tool choice with parallel use explicitly allowed
+
+- **WHEN** an Anthropic model accepts forced tool use, the effective tool choice after response-format routing is the tool named `lookup`, and `anthropic.disableParallelToolUse` is `false`
+- **THEN** every function tool SHALL be retained; with only function tools the adapter SHALL emit `toolConfig.toolChoice = {tool: {name: "lookup"}}` instead of an additional-fields choice
+- **AND** with supported Anthropic provider tools present, the adapter SHALL retain those definitions and emit the additional-fields choice with `disable_parallel_tool_use:false` instead of `toolConfig.toolChoice`
+
 #### Scenario: Parallel choice replaces Converse choice
 
-- **WHEN** an Anthropic function-tool request has `anthropic.disableParallelToolUse:true` and choice `auto`, `required`, or named tool
+- **WHEN** an Anthropic function-tool request has `anthropic.disableParallelToolUse:true` and its effective choice after model-specific fallback is `auto`, `required`, or named tool
 - **THEN** `additionalModelRequestFields.tool_choice` contains the equivalent `auto`, `any`, or `tool` type with `disable_parallel_tool_use:true`, while `toolConfig.toolChoice` is absent
 
 #### Scenario: None choice with function-only tools
 
-- **WHEN** choice is `none` with only function tools
+- **WHEN** choice is `none` with only function tools, outside the JSON-tool fallback
 - **THEN** no parallel-disabling choice, Converse tool choice, or tool definitions are sent
 
 #### Scenario: None choice with Anthropic provider tools
 
-- **WHEN** choice is `none` and supported Anthropic provider tools are present, with or without function tools
+- **WHEN** choice is `none` outside the JSON-tool fallback and supported Anthropic provider tools are present, with or without function tools
 - **THEN** the supported provider-tool definitions and any accompanying function-tool definitions remain in `toolConfig.tools` with their required betas, but neither `additionalModelRequestFields.tool_choice` nor `toolConfig.toolChoice` is sent
 
 #### Scenario: All tools filtered out
@@ -587,8 +681,8 @@ The Converse adapter SHALL keep strict-tool support independent of native JSON s
 
 #### Scenario: JSON response tool and Anthropic provider tools
 
-- **WHEN** JSON-tool fallback is selected with caller tools, including Anthropic provider tools, and parallel disabling is requested
-- **THEN** the `json` function tool is appended, the effective choice is required, and exactly one compatible choice location is emitted; supported provider tools keep their pinned schema and required beta flags
+- **WHEN** JSON-tool fallback retains an Anthropic provider tool after applying caller choice
+- **THEN** the retained provider tool keeps its pinned schema and required beta flags, and the effective required choice is emitted in `additionalModelRequestFields.tool_choice`, not `toolConfig.toolChoice`
 
 ### Requirement: Converse OpenAI effort routing
 
@@ -616,7 +710,7 @@ The provider SHALL classify OpenAI IDs by anchored `openai.` with optional regio
 
 ### Requirement: Converse Nova 2 Lite high reasoning omits token limits
 
-When a model ID containing `amazon.nova-2-lite-v1:0`, including regional prefixes and system inference-profile ARNs, resolves to `reasoningConfig.type: enabled` with effort `high`, `xhigh`, or `max`, the provider SHALL omit `inferenceConfig.maxTokens` and return an unsupported `maxOutputTokens` warning. Explicit provider `reasoningConfig` fields SHALL take precedence over portable reasoning when resolving that combination. Lower efforts, other reasoning types, and other models SHALL keep the caller's token limit.
+When a model ID containing `amazon.nova-2-lite-v1:0`, including regional prefixes and system inference-profile ARNs, resolves to `reasoningConfig.type: enabled` with effort `high`, `xhigh`, or `max`, the provider SHALL omit `inferenceConfig.maxTokens` and return an unsupported `maxOutputTokens` warning. Explicit provider `reasoningConfig` fields SHALL take precedence over portable reasoning when resolving that combination.
 
 #### Scenario: High Nova 2 Lite reasoning drops the token limit
 
@@ -626,11 +720,11 @@ When a model ID containing `amazon.nova-2-lite-v1:0`, including regional prefixe
 #### Scenario: Lower effort or other models keep the token limit
 
 - **WHEN** Nova 2 Lite resolves to effort `low` or `medium` or to non-enabled reasoning, or another model receives high reasoning
-- **THEN** `inferenceConfig.maxTokens` is preserved and no `maxOutputTokens` warning is returned
+- **THEN** the caller's `inferenceConfig.maxTokens` is preserved and no `maxOutputTokens` warning is returned
 
-### Requirement: Converse option merge preserves cache and beta precedence
+### Requirement: Converse option merge preserves cache placement
 
-Converse prompt conversion SHALL preserve cache-point placement on system and user/assistant message blocks only when the source message emits native content, and on user, tool-result and assistant content parts only when the source part emits native content. A marker SHALL NOT survive solely because another source in the same merged block emits content. Explicit `anthropicBeta` and required provider-tool betas SHALL override a conflicting raw `additionalModelRequestFields.anthropic_beta` after merging, while unrelated caller fields and derived `output_config.effort` SHALL be preserved unless a selected mode forbids `output_config.format`.
+Converse prompt conversion SHALL preserve cache-point placement on system and user/assistant message blocks only when the source message emits native content, and on user, tool-result and assistant content parts only when the source part emits native content. A marker SHALL NOT survive solely because another source in the same merged block emits content.
 
 #### Scenario: Cache point remains at selected message boundary
 
@@ -642,6 +736,10 @@ Converse prompt conversion SHALL preserve cache-point placement on system and us
 - **WHEN** a user part, a tool-result part in a tool or assistant message, or an assistant part has cache-point options under `amazonBedrock` or legacy `bedrock`
 - **THEN** the cache point immediately follows that part's Converse block, before any message cache point, using `amazonBedrock` when both namespaces set one
 - **AND** a part that emits no block, such as unsigned reasoning, empty assistant text or an approval response, contributes no cache point and its options are not parsed
+
+### Requirement: Converse option merge preserves beta precedence
+
+Explicit `anthropicBeta` and required provider-tool betas SHALL override a conflicting raw `additionalModelRequestFields.anthropic_beta` after merging, while unrelated caller fields and derived `output_config.effort` SHALL be preserved unless a selected mode forbids `output_config.format`.
 
 #### Scenario: Explicit beta and tool-required beta win over raw pass-through
 
@@ -668,8 +766,18 @@ For `DoGenerate`, the provider SHALL decode the JSON response body and convert i
 
 #### Scenario: Tool call response
 
-- **WHEN** the response contains a `{toolUse: {toolUseId, name, input}}` block
+- **WHEN** the response contains a `{toolUse: {toolUseId, name, input}}` block other than the injected `json` tool
 - **THEN** the `Content` array includes a `ToolCallPart` with the same id, name, and JSON-stringified input
+
+#### Scenario: Synthetic JSON-tool response
+
+- **WHEN** the response invokes the injected `json` tool with valid JSON input and reports `tool_use`
+- **THEN** the provider SHALL surface the input as JSON text, not as a tool-call part, and report unified `stop` with raw `tool_use`
+
+#### Scenario: Real separators and literal backslash sequences
+
+- **WHEN** the formatter quotes a property name or string value from the injected `json` tool's input as unary text
+- **THEN** it SHALL emit real U+2028/U+2029 separators as characters and keep literal backslashes escaped so parsing the text recovers both forms
 
 #### Scenario: Reasoning content with signature
 
@@ -688,7 +796,7 @@ For `DoGenerate`, the provider SHALL decode the JSON response body and convert i
 
 #### Scenario: Finish reason mapping
 
-- **WHEN** the response `stopReason` is `end_turn`, `max_tokens`, `tool_use`, `content_filtered`, or `guardrail_intervened`
+- **WHEN** the response `stopReason` is `end_turn`, `max_tokens`, `tool_use` (without a synthetic `json` tool result), `content_filtered`, or `guardrail_intervened`
 - **THEN** the `FinishReason.Unified` is `stop`, `length`, `tool-calls`, `content-filter`, `content-filter` respectively
 
 ### Requirement: Streaming response decoding via Smithy event stream
@@ -800,9 +908,9 @@ The provider's `Provider()` method SHALL return `"amazon-bedrock"`. Its `ModelID
 - **WHEN** a consumer constructs `bedrock.New("amazon.nova-lite-v1:0")`
 - **THEN** `ModelID()` returns `"amazon.nova-lite-v1:0"` verbatim
 
-### Requirement: Converse Claude models that reject disabled thinking and forced tool use
+### Requirement: Converse Claude models that reject forced tool use
 
-For Anthropic Bedrock IDs containing `claude-sonnet-5-5`, the adapter SHALL follow `@ai-sdk/amazon-bedrock` 5.0.99 unless noted: required choice SHALL become auto; named choice SHALL become auto with only the named tool; each SHALL warn unsupported `toolChoice`. JSON schema responses SHALL use system JSON instruction instead of forced JSON tool in every mode unless native `outputFormat` is selected.
+For Anthropic Bedrock IDs containing `claude-sonnet-5-5`, required choice SHALL become auto; named choice SHALL become auto with only the named tool; each SHALL warn unsupported `toolChoice`. JSON schema responses SHALL use native output in `auto` when the schema is representable, and otherwise the system JSON instruction instead of the forced JSON tool, including in `jsonTool` mode.
 
 #### Scenario: Required tool choice on Sonnet 5.5
 
@@ -869,30 +977,85 @@ For Bedrock models identified as Anthropic with custom root reasoning other than
 
 ### Requirement: Converse adaptive effort mapping
 
-Adaptive reasoning SHALL map `minimal`/`low` to `low`, `medium` to `medium`, `high` to `high`, and `xhigh` to `max` in `additionalModelRequestFields.output_config.effort`. Changed level names SHALL emit a compatibility warning.
+When deriving adaptive effort without an explicit effort override, the provider SHALL send `low`, `medium`, `high`, and `max` as requested in `additionalModelRequestFields.output_config.effort`. It SHALL round `minimal` to `low` and `xhigh` to `high` unless the model supports `xhigh`. A level change SHALL emit a compatibility warning only when the mapped value supplies the effective effort.
 
-#### Scenario: Converse adaptive effort mapping
+#### Scenario: Converse adaptive extra-high effort mapping
 
-- **WHEN** custom root reasoning is `minimal`, `low`, `medium`, `high`, or `xhigh` on an adaptive model
-- **THEN** effort SHALL be `low`, `low`, `medium`, `high`, or `max` respectively; only changed names SHALL warn
+- **WHEN** portable reasoning is `xhigh` without explicit effort on Claude Opus 4.7 or Claude Sonnet 4.6
+- **THEN** Opus 4.7 SHALL receive `xhigh` without a warning, and Sonnet 4.6 SHALL receive `high` with a compatibility warning
+
+#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 retain the existing mapping
+
+- **WHEN** portable reasoning is `xhigh` on Claude Fable 5.1, Fable 5.2 or Opus 5.5 without explicit effort
+- **THEN** Converse SHALL retain the existing mapping to `max` with a compatibility warning
 
 ### Requirement: Converse explicit reasoning configuration merge
 
-For custom reasoning other than `none`, non-zero explicit `reasoningConfig` fields SHALL override derived fields; unspecified fields SHALL remain derived. Raw `budgetTokens:0` SHALL override to `thinking.budget_tokens=0`; a typed zero field with `omitempty` SHALL represent omission. Merged type `disabled` SHALL remove derived budget and effort.
+Explicit disabled config SHALL suppress custom reasoning before derivation. Otherwise explicit effort or budget SHALL take precedence over portable derivation, with no diagnostic for an overridden value. Missing type and controls SHALL retain capability-based defaults. Raw `budgetTokens:0` SHALL remain explicit; typed zero SHALL mean omission. Request preparation SHALL NOT mutate caller reasoning config, including provider-default calls.
 
 #### Scenario: Converse explicit reasoning configuration merge
 
 - **WHEN** root reasoning supplies a derived budget and raw config explicitly sets zero, or a typed config leaves budget zero
 - **THEN** raw zero SHALL override the budget while typed zero SHALL leave it derived; merged disabled thinking SHALL clear derived budget and effort
 
-### Requirement: Converse none thinking and pinned deviation
+#### Scenario: Disabled thinking suppresses unused diagnostics
 
-Anthropic root reasoning `none` SHALL replace explicit partial config with disabled thinking, except IDs containing `claude-sonnet-5-5`, which SHALL use `between_tools`. This intentional deviation from `@ai-sdk/amazon-bedrock` 5.0.99 is recorded in `test/conformance/upstream.yaml`: upstream disabled thinking omits `thinking`, allowing default-effort adaptive thinking.
+- **WHEN** custom root reasoning including `none`, `minimal`, `xhigh` or `max` is combined with explicit type `disabled`, budget and effort on models that accept disabled thinking
+- **THEN** the request SHALL send only the disabled thinking type, with no budget or effort from that config and no warning from the suppressed reasoning settings
+- **AND** the caller config SHALL remain unchanged
 
-#### Scenario: Converse none thinking and pinned deviation
+#### Scenario: Explicit effort prevents portable mapping diagnostics
 
-- **WHEN** root reasoning `none` accompanies partial provider config on Sonnet 5.5 and on another Anthropic model
-- **THEN** Sonnet 5.5 SHALL send between-tools thinking; the other model SHALL use disabled thinking with no derived budget or effort
+- **WHEN** an adaptive Anthropic, Nova 2 Lite or OpenAI model receives portable `minimal`, `xhigh` or `max` with explicit effort `low`
+- **THEN** the request SHALL use `low` without portable mapping warnings, filling absent type with `adaptive` for Anthropic or `enabled` for Nova and retaining the output token limit for Nova low effort
+
+#### Scenario: Budget-only override retains enabled type and explicit zero
+
+- **WHEN** a budget-based Anthropic model receives custom reasoning with explicit budget only, including raw zero
+- **THEN** thinking SHALL be enabled with that budget, the output token limit SHALL increase by exactly that budget, and overridden budget derivation SHALL emit no diagnostic
+
+#### Scenario: Namespace precedence is preserved
+
+- **WHEN** explicit reasoning config is supplied under either modern or legacy namespace
+- **THEN** both SHALL resolve identically; non-null modern options SHALL take complete precedence and absent/null modern options SHALL fall back to legacy
+
+#### Scenario: Provider-default and repeated or concurrent calls preserve ownership
+
+- **WHEN** caller options are reused by sequential or concurrent calls, including omitted/provider-default reasoning and between-tools effort capping
+- **THEN** native requests and warnings SHALL remain deterministic and caller options SHALL remain unchanged
+- **AND** provider-default reasoning SHALL skip portable derivation and retain explicit effort subject to model limits
+
+### Requirement: Converse disabled Anthropic thinking
+
+Portable `none` and explicit disabled config SHALL send `thinking: {type: "disabled"}` when supported and omit the generated field on Claude 3.5 and earlier. Other models rejecting disabled thinking SHALL use `between_tools` if supported, otherwise `adaptive`. A substitution SHALL warn `unsupported` for explicit `providerOptions.amazonBedrock.reasoningConfig`, or `compatibility` for portable `reasoning`.
+
+#### Scenario: Legacy Claude omits disabled thinking
+
+- **WHEN** Claude 3.5 Sonnet is called with portable `none` or explicit `reasoningConfig.type = disabled`
+- **THEN** the request SHALL omit the generated thinking field without a reasoning warning
+
+#### Scenario: Explicit disabled normalizes to the Sonnet 5.5 minimum
+
+- **WHEN** root reasoning `none` accompanies explicit type `disabled` on Sonnet 5.5
+- **THEN** the request SHALL send between-tools thinking with an unsupported warning and omit the budget and effort removed by custom portable reasoning
+
+#### Scenario: Adaptive fallback from disabled thinking
+
+- **WHEN** base Claude Fable 5, including regional or versioned Bedrock IDs, is called with portable `none` or explicit `reasoningConfig.type = disabled`
+- **THEN** the request SHALL use adaptive thinking
+- **AND** for portable `none`, it SHALL preserve explicit provider effort or pass-through `output_config.effort` if present, preferring provider effort; otherwise it SHALL default to `low`
+- **AND** for explicit disabled thinking, it SHALL NOT invent a default effort
+
+#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 retain disabled-field omission
+
+- **WHEN** Claude Fable 5.1, Fable 5.2 or Opus 5.5 is called with portable `none` or explicit `reasoningConfig.type = disabled`
+- **THEN** Converse SHALL omit the generated thinking object without applying a new warning or effort cap
+
+#### Scenario: Incompatible effort is capped at high
+
+- **WHEN** the effective effort is `xhigh` or `max` and thinking either becomes `between_tools` or remains disabled on a model that rejects disabled thinking above high effort
+- **THEN** the provider SHALL lower the effort to `high` without dropping unrelated fields from `output_config`
+- **AND** it SHALL warn `unsupported` with the feature path for the effective effort, either `providerOptions.amazonBedrock.reasoningConfig.maxReasoningEffort` or `providerOptions.amazonBedrock.additionalModelRequestFields.output_config.effort`
 
 ### Requirement: Converse auto native-output exclusions
 
@@ -912,18 +1075,34 @@ With `anthropic.disableParallelToolUse` enabled and active Anthropic function/pr
 - **WHEN** active Anthropic tools use required choice and parallel disabling
 - **THEN** exactly the additional-fields choice SHALL be sent with type `any` and `disable_parallel_tool_use:true`
 
+### Requirement: Converse reasoning on OpenAI models
+
+For gpt-oss, derived portable reasoning SHALL use `reasoning_effort` with `none` and `minimal` rounded to `low`, and `xhigh` and `max` rounded to `high`. Rounding SHALL warn `compatibility`. Other OpenAI Converse models SHALL receive the portable level unchanged in `reasoning.effort`.
+
+#### Scenario: Portable none on OpenAI models
+
+- **WHEN** portable reasoning is `none` without an override on gpt-oss or another OpenAI Converse model
+- **THEN** gpt-oss SHALL receive `reasoning_effort: "low"` with a compatibility warning
+- **AND** the other model SHALL receive `reasoning: {effort: "none"}` without a reasoning warning
+
 ### Requirement: Converse reasoning on other model families
 
-For non-OpenAI, non-Anthropic models other than Nova 2 Lite, portable reasoning without explicit provider `reasoningConfig` SHALL warn unsupported and SHALL NOT add a reasoning field. Explicit provider `reasoningConfig` SHALL still be forwarded and merged with portable reasoning.
+On Nova 2 Lite, portable `none` SHALL not derive effort or warn. On non-OpenAI, non-Anthropic models other than Nova 2 Lite, portable reasoning, including `none`, without explicit provider `reasoningConfig` SHALL warn unsupported and SHALL NOT add a reasoning field. Explicit provider `reasoningConfig` SHALL still be forwarded and merged with portable reasoning.
 
 #### Scenario: Converse reasoning on other model families
 
 - **WHEN** Nova Micro receives portable reasoning first without and then with explicit provider reasoning config
 - **THEN** the first request SHALL omit reasoning and warn; the second SHALL forward and merge the explicit config
 
+#### Scenario: Portable none on an explicitly configured other model family
+
+- **WHEN** Nova Micro receives portable `none` and an explicit `reasoningConfig` with no effort and no disabled type
+- **THEN** the generated reasoning config SHALL use effort `low` with a compatibility warning and replace any pass-through `additionalModelRequestFields.reasoningConfig` object
+- **AND** an explicitly present budget, including raw zero, SHALL warn as a non-Anthropic budget and SHALL be forwarded only with type `enabled`
+
 ### Requirement: Converse between-tools thinking extension
 
-As a Go extension, `reasoningConfig.type` SHALL accept `between_tools`, sent as `thinking:{type:"between_tools"}` without `display` or `budget_tokens`, and treated as active thinking for sampling removal. It SHALL lower `maxReasoningEffort` `xhigh`/`max` to `high` with unsupported warning feature `providerOptions.amazonBedrock.reasoningConfig.maxReasoningEffort`. Upstream 5.0.99 has no such type.
+As a Go extension, `reasoningConfig.type` SHALL accept `between_tools`, sent as `thinking:{type:"between_tools"}` without `display` or `budget_tokens`, and treated as active thinking for sampling removal. It SHALL lower `maxReasoningEffort` `xhigh`/`max` to `high` with unsupported warning feature `providerOptions.amazonBedrock.reasoningConfig.maxReasoningEffort`. The registered upstream provider option does not accept this explicit type.
 
 #### Scenario: Converse between-tools thinking extension
 
@@ -1009,6 +1188,67 @@ Bedrock Converse prompt-conversion errors whose registered upstream counterpart 
 #### Scenario: Warning sites unchanged
 - **WHEN** a request hits an existing Bedrock warning, such as separated system messages or unsupported tool-result file data
 - **THEN** the adapter SHALL keep warning and SHALL NOT return an error
+
+### Requirement: Converse request metadata
+
+The provider SHALL expose optional string-to-string request metadata as `BedrockOptions.RequestMetadata` and accept equivalent raw options. Both Converse APIs SHALL send it at the request top level as `requestMetadata`, with nil omitted and empty maps retained. Selected raw metadata SHALL be validated before HTTP without exposing its contents in errors. Application metadata keys SHALL be preserved as supplied.
+
+#### Scenario: Typed and raw string metadata
+
+- **WHEN** a caller supplies string request metadata using typed or raw options in either supported namespace
+- **THEN** both generation and streaming requests include the same top-level requestMetadata object
+
+#### Scenario: Omitted and empty metadata
+
+- **WHEN** request metadata is absent or a typed map is nil
+- **THEN** requestMetadata is absent from the request
+- **AND** an explicitly empty map is instead serialized as an empty object
+
+#### Scenario: Modern namespace selects the entire option object
+
+- **WHEN** modern options are present with an empty metadata map or no metadata field and legacy options contain metadata
+- **THEN** the selected modern options determine metadata presence without merging legacy values
+- **AND** absent or null modern options instead permit legacy metadata
+
+#### Scenario: Malformed metadata fails locally
+
+- **WHEN** the selected raw requestMetadata is null, is not an object, or contains a non-string value including null
+- **THEN** generation and streaming fail before HTTP
+- **AND** the error names requestMetadata without exposing metadata keys or values
+
+#### Scenario: Ordinary JSON member matching
+
+- **WHEN** a caller supplies a canonical raw `requestMetadata` object or serializes typed options with metadata
+- **THEN** the option field is named `requestMetadata`, and ordinary JSON decoding preserves the application keys inside the map
+
+#### Scenario: SDK does not add service limits
+
+- **WHEN** a string record exceeds sixteen entries or contains keys or values longer than 256 characters
+- **THEN** the SDK SHALL preserve the record without adding entry-count or string-length validation beyond the registered upstream schema
+
+### Requirement: Non-streaming Converse text projection
+
+For each Converse response block in wire order, `DoGenerate` SHALL emit one text part for non-null direct `text`, including an empty string. If direct text is absent or null, it SHALL emit one part per non-null `citationsContent.content[].text` in fragment order, retaining empty strings. This projection SHALL NOT emit citation metadata or sources.
+
+#### Scenario: Text is present alongside citation fragments
+
+- **WHEN** a response block contains direct text and citation text fragments
+- **THEN** only the direct text is emitted from those fields, even if it is empty
+
+#### Scenario: Citation fragments supply the answer
+
+- **WHEN** direct text is absent or null and the citation content contains text fragments
+- **THEN** each non-null text fragment produces its own part in order, and fragments with missing or null text produce no part
+
+#### Scenario: Present empty text separates reasoning
+
+- **WHEN** an empty text block occurs between two signed reasoning blocks
+- **THEN** the text part stays between the reasoning parts and their signatures are preserved
+
+#### Scenario: JSON instruction text is split across blocks
+
+- **WHEN** the JSON instruction route receives an object split across direct text and citation text fragments
+- **THEN** the text parts share a single object extractor for the response and retain their order
 
 ### Requirement: Request-wide unique document names
 

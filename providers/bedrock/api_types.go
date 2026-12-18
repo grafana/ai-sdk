@@ -19,6 +19,7 @@ type converseInput struct {
 	InferenceConfig                   *inferenceConfig     `json:"inferenceConfig,omitempty"`
 	AdditionalModelRequestFields      map[string]any       `json:"additionalModelRequestFields,omitempty"`
 	AdditionalModelResponseFieldPaths []string             `json:"additionalModelResponseFieldPaths,omitempty"`
+	RequestMetadata                   map[string]string    `json:"requestMetadata,omitzero"`
 	ServiceTier                       *serviceTier         `json:"serviceTier,omitempty"`
 }
 
@@ -26,8 +27,8 @@ func (in converseInput) MarshalJSON() ([]byte, error) {
 	type converseInputAlias converseInput
 
 	base, err := json.Marshal(converseInputAlias(in))
-	if err != nil {
-		return nil, err
+	if err != nil || len(in.passthrough) == 0 {
+		return base, err
 	}
 
 	var fields map[string]json.RawMessage
@@ -35,14 +36,9 @@ func (in converseInput) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	for key, value := range in.passthrough {
-		fields[key] = value
-	}
-	if in.ToolConfig != nil {
-		toolConfig, err := json.Marshal(in.ToolConfig)
-		if err != nil {
-			return nil, err
+		if key != "toolConfig" || in.ToolConfig == nil {
+			fields[key] = value
 		}
-		fields["toolConfig"] = toolConfig
 	}
 	return json.Marshal(fields)
 }
@@ -262,13 +258,17 @@ type converseResponseMessage struct {
 	Content []responseContentBlock `json:"content"`
 }
 
-// responseContentBlock is the response-side content block. Same union as
-// request side, with the addition of reasoning + tool use without input
-// streaming.
 type responseContentBlock struct {
-	Text             string                 `json:"text,omitempty"`
-	ToolUse          *responseToolUseBlock  `json:"toolUse,omitempty"`
-	ReasoningContent *reasoningContentBlock `json:"reasoningContent,omitempty"`
+	Text             *string                        `json:"text,omitempty"`
+	CitationsContent *responseCitationsContentBlock `json:"citationsContent,omitempty"`
+	ToolUse          *responseToolUseBlock          `json:"toolUse,omitempty"`
+	ReasoningContent *reasoningContentBlock         `json:"reasoningContent,omitempty"`
+}
+
+type responseCitationsContentBlock struct {
+	Content []struct {
+		Text *string `json:"text,omitempty"`
+	} `json:"content,omitempty"`
 }
 
 type responseToolUseBlock struct {

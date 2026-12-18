@@ -191,6 +191,56 @@ func TestMapGenerateResult_CanonicalRoundTrip(t *testing.T) {
 	assert.Empty(t, gen.SpanID, "SpanID is set by recorder")
 }
 
+const (
+	formattedToolJSON  = ` { "unit": "ms", "offset": 9007199254740993 } `
+	normalizedToolJSON = `{"offset":9007199254740993,"unit":"ms"}`
+)
+
+func TestMapGenerateResult_ToolJSONNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "normalizes tool input without rounding", raw: formattedToolJSON, want: normalizedToolJSON},
+		{name: "incomplete provider input stays opaque", raw: `{"query":"unfin`, want: `{"query":"unfin`},
+	} {
+		raw := json.RawMessage(tc.raw)
+		params := provider.CallOptions{
+			Prompt: []provider.Message{provider.NewAssistantMessage(provider.ToolCallPart("call", "lookup", raw))},
+			Tools:  []provider.Tool{{Type: provider.ToolTypeFunction, Name: "lookup", InputSchema: raw}},
+		}
+		for _, name := range []string{"first", "second"} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				result := &provider.GenerateResult{Content: []provider.GenerateContentPart{{
+					Type: provider.ContentToolCall, ToolCallID: "result", ToolName: "lookup", Input: raw,
+				}}}
+				got := MapGenerateResult(params, result, ContextInfo{})
+				require.Len(t, got.Input, 1)
+				require.Len(t, got.Input[0].Parts, 1)
+				require.NotNil(t, got.Input[0].Parts[0].ToolCall)
+				require.Len(t, got.Tools, 1)
+				input := got.Input[0].Parts[0].ToolCall.InputJSON
+				schema := got.Tools[0].InputSchema
+				assert.Equal(t, tc.want, string(input))
+				assert.Equal(t, tc.want, string(schema))
+				require.Len(t, got.Output, 1)
+				require.Len(t, got.Output[0].Parts, 1)
+				require.NotNil(t, got.Output[0].Parts[0].ToolCall)
+				output := got.Output[0].Parts[0].ToolCall.InputJSON
+				assert.Equal(t, tc.want, string(output))
+				input[0] = '!'
+				assert.Equal(t, tc.want, string(schema))
+				schema[0] = '!'
+				assert.Equal(t, tc.want, string(output))
+				output[0] = '!'
+				assert.Equal(t, tc.raw, string(raw))
+			})
+		}
+	}
+}
+
 func TestMapGenerateResult_ServerToolUsageMetadata(t *testing.T) {
 	result := &provider.GenerateResult{Usage: provider.Usage{
 		Raw: json.RawMessage(`{"server_tool_use":{"web_search_requests":2,"web_fetch_requests":1}}`),

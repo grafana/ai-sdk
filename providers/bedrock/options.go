@@ -1,11 +1,14 @@
 package bedrock
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"net/http"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/grafana/ai-sdk/provider"
 )
 
 // Option configures a Bedrock model instance.
@@ -50,11 +53,47 @@ func WithCredentials(cp aws.CredentialsProvider) Option {
 }
 
 // WithBearerToken authenticates with `Authorization: Bearer <token>` and
-// skips SigV4. Takes precedence over any credentials provider. When unset,
-// the constructor falls back to the AWS_BEARER_TOKEN_BEDROCK environment
-// variable.
+// skips SigV4 unless [WithSigV4Only] is used. When unset, the constructor
+// falls back to the AWS_BEARER_TOKEN_BEDROCK environment variable.
 func WithBearerToken(token string) Option {
-	return func(m *model) { m.bearerToken = token }
+	return func(m *model) {
+		m.bearerToken, m.bearerTokenFunc = token, nil
+	}
+}
+
+// WithBearerTokenFunc replaces the static and environment bearer tokens with
+// a callback invoked on each request attempt unless [WithSigV4Only] is used.
+// A nil callback, an empty token, or a callback error fails the call before
+// sending the request. The callback may run concurrently.
+func WithBearerTokenFunc(resolve func(context.Context) (string, error)) Option {
+	if resolve == nil {
+		resolve = func(context.Context) (string, error) { return "", nil }
+	}
+	return func(m *model) {
+		m.bearerToken, m.bearerTokenFunc = "", resolve
+	}
+}
+
+// WithSigV4Only requires SigV4 even when bearer credentials are provided by
+// the environment or explicitly configured, regardless of option order.
+func WithSigV4Only() Option {
+	return func(m *model) { m.sigV4Only = true }
+}
+
+// WithMappedRequestProtection refuses effective native overrides of mapped
+// Converse messages, inference settings, tools, structured output, or the
+// selected project. It does not change native option precedence.
+func WithMappedRequestProtection() Option {
+	return func(m *model) { m.protectMappedRequest = true }
+}
+
+type streamExceptionTransform func(context.Context, string, *provider.APICallError, json.RawMessage) (*provider.APICallError, json.RawMessage)
+
+// WithStreamExceptionTransform transforms a native exception's typed error
+// and optional raw chunk before delivery. The exception type comes from the
+// Smithy frame header, not the payload. Ordinary event chunks are unaffected.
+func WithStreamExceptionTransform(transform func(context.Context, string, *provider.APICallError, json.RawMessage) (*provider.APICallError, json.RawMessage)) Option {
+	return func(m *model) { m.streamException = transform }
 }
 
 // WithHTTPClient sets the HTTP client used for outbound requests. Defaults
@@ -121,6 +160,9 @@ type BedrockOptions struct {
 	CachePoint *CachePoint `json:"cachePoint,omitempty"`
 	// ServiceTier optionally pins the Bedrock service tier (e.g., "priority").
 	ServiceTier string `json:"serviceTier,omitempty"`
+	// RequestMetadata tags the request for Bedrock invocation-log filtering and
+	// cost attribution. Nil omits metadata; an empty non-nil map sends {}.
+	RequestMetadata map[string]string `json:"requestMetadata,omitzero"`
 	// AdditionalModelRequestFields lets callers pass arbitrary key/value pairs
 	// through the Converse additionalModelRequestFields pass-through.
 	AdditionalModelRequestFields map[string]any `json:"additionalModelRequestFields,omitempty"`
@@ -131,10 +173,10 @@ func (o BedrockOptions) topLevelPassthrough() map[string]json.RawMessage {
 	for key, value := range o.passthrough {
 		fields[key] = value
 	}
-	if _, ok := fields["anthropicBeta"]; !ok && o.AnthropicBeta != nil {
+	if o.AnthropicBeta != nil {
 		fields["anthropicBeta"] = jsonRawOrZero(o.AnthropicBeta)
 	}
-	if _, ok := fields["cachePoint"]; !ok && o.CachePoint != nil {
+	if o.CachePoint != nil {
 		fields["cachePoint"] = jsonRawOrZero(o.CachePoint)
 	}
 	if len(fields) == 0 {
@@ -144,39 +186,56 @@ func (o BedrockOptions) topLevelPassthrough() map[string]json.RawMessage {
 }
 
 func (o *BedrockOptions) UnmarshalJSON(data []byte) error {
-	type bedrockOptions BedrockOptions
-
-	var decoded bedrockOptions
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	type options BedrockOptions
+	type reasoningConfig ReasoningConfig
+	var wire struct {
+		options
+		ReasoningConfig *struct {
+			reasoningConfig
+			BudgetTokens *int `json:"budgetTokens"`
+		} `json:"reasoningConfig"`
+		RequestMetadata json.RawMessage            `json:"requestMetadata"`
+		Extensions      map[string]json.RawMessage `json:",embed"`
+	}
+	if err := jsonv2.Unmarshal(data, &wire, json.DefaultOptionsV1()); err != nil {
 		return err
 	}
 
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
+	out := BedrockOptions(wire.options)
+	if rc := wire.ReasoningConfig; rc != nil {
+		config := ReasoningConfig(rc.reasoningConfig)
+		if rc.BudgetTokens != nil {
+			config.BudgetTokens, config.budgetTokensPresent = *rc.BudgetTokens, true
+		}
+		out.ReasoningConfig = &config
 	}
-	if decoded.ReasoningConfig != nil {
-		var reasoningFields map[string]json.RawMessage
-		if err := json.Unmarshal(fields["reasoningConfig"], &reasoningFields); err != nil {
+	if wire.RequestMetadata != nil {
+		metadata, err := decodeRequestMetadata(wire.RequestMetadata)
+		if err != nil {
 			return err
 		}
-		budget, present := reasoningFields["budgetTokens"]
-		decoded.ReasoningConfig.budgetTokensPresent = present && !bytes.Equal(bytes.TrimSpace(budget), []byte("null"))
-	}
-	for _, key := range []string{
-		"reasoningConfig",
-		"structuredOutputMode",
-		"additionalModelRequestFields",
-		"serviceTier",
-	} {
-		delete(fields, key)
+		out.RequestMetadata = metadata
 	}
 
-	*o = BedrockOptions(decoded)
-	if len(fields) > 0 {
-		o.passthrough = fields
-	}
+	out.passthrough = wire.Extensions
+	*o = out
 	return nil
+}
+
+func decodeRequestMetadata(raw json.RawMessage) (map[string]string, error) {
+	const invalid = "bedrock: requestMetadata must be an object with string values"
+	var values map[string]*string
+	if err := json.Unmarshal(raw, &values); err != nil || values == nil {
+		return nil, errors.New(invalid)
+	}
+	metadata := make(map[string]string, len(values))
+	for key, value := range values {
+		if value == nil {
+			return nil, errors.New(invalid)
+		}
+		metadata[key] = *value
+	}
+	return metadata, nil
 }
 
 // ProviderKey returns the provider option namespace. Matches upstream

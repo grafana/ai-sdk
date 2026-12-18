@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fixture, base, sha } from './authorization-fixture.mjs';
+import { SOURCE_JOBS } from './authorization-evidence.mjs';
 import { authorizeInventory } from './authorize.mjs';
 import { main } from './publish.mjs';
 import { publicationState, publicationTransport, publishInventory } from './publication.mjs';
 
-function publisher() {
-  const f = fixture();
+function publisher(fixtureOptions) {
+  const f = fixture(fixtureOptions);
   const tags = new Map(), releases = new Map(), requests = [], validations = [];
   const missing = () => { throw Object.assign(new Error('not found'), { status: 404 }); };
   f.github.octokit.git.getRef = async ({ ref }) => ({ data: tags.get(ref.slice(5)) ?? missing() });
@@ -159,17 +160,17 @@ test('frozen batch excludes arrivals and overlapping invocations fail without wr
 test('CLI and workflow require explicit activation before credentials or networking', async () => {
   await assert.rejects(main([], {}), /disabled/);
   const workflow = readFileSync(new URL('../../.github/workflows/release-please.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /vars\.RELEASE_LIBRARY_MODE == 'root'/);
-  assert.match(workflow, /vars\.RELEASE_LIBRARY_MODE == 'libraries'/);
+  assert.match(workflow, /vars\.RELEASE_MODE == 'all'/);
+  assert.doesNotMatch(workflow, /RELEASE_LIBRARY_MODE/);
   assert.match(workflow, /cancel-in-progress: false/);
   assert.match(workflow, /node release\/tooling\/publish\.mjs/);
 });
 
-test('root publishes independently of blocked provider and unsupported Gateway', async () => {
+test('root publishes independently of blocked provider and Gateway source evidence', async () => {
   const f = publisher();
   f.inventory.candidates.unshift({ ...f.candidate, component: 'providers/bedrock',
     tag: 'providers/bedrock/v0.1.0', prNumber: 11, pr: { ...f.candidate.pr, number: 11 } });
-  f.inventory.candidates.push({ ...f.candidate, component: 'ai-gateway', tag: 'ai-gateway/v0.1.0', prNumber: 12 });
+  f.inventory.candidates.push({ ...f.candidate, component: 'ai-gateway', tag: 'ai-gateway/v0.1.0', prNumber: 12, pr: { ...f.candidate.pr, number: 12 } });
   f.options.validate = async candidate => {
     f.validations.push(candidate.component);
     if (candidate.component !== '.') throw new Error('unpublished prerequisite');
@@ -180,6 +181,19 @@ test('root publishes independently of blocked provider and unsupported Gateway',
     { 'providers/bedrock': 'blocked', '.': 'published', 'ai-gateway': 'blocked' });
   assert.deepEqual(f.validations, ['providers/bedrock', '.']);
   assert.deepEqual([...f.releases.keys()], [f.candidate.tag]);
+});
+
+test('Gateway publishes after its co-released library and completes the shared PR lifecycle', async () => {
+  const f = publisher({ sourceJobs: [...SOURCE_JOBS, 'Test AI Gateway source'] });
+  const gateway = { ...f.candidate, component: 'ai-gateway', tag: 'ai-gateway/v0.1.0-alpha.1',
+    version: '0.1.0-alpha.1', name: 'ai-gateway: v0.1.0-alpha.1' };
+  f.inventory.candidates.unshift(gateway);
+  f.options.validate = async candidate => ({ prerequisites: candidate.component === 'ai-gateway'
+    ? [{ path: 'github.com/grafana/ai-sdk', coReleased: true }] : [] });
+  const report = await f.run();
+  assert.deepEqual(report.candidates.map(c => [c.component, c.status]), [['.', 'published'], ['ai-gateway', 'published']]);
+  assert.deepEqual([...f.releases.keys()], [f.candidate.tag, gateway.tag]);
+  assert.deepEqual(f.candidate.pr.labels, [{ name: 'autorelease: tagged' }]);
 });
 
 test('a combined release moves its labels once after every library publishes', async () => {

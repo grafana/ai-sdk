@@ -1,0 +1,37 @@
+[
+  {
+    "name": "empty",
+    "response": {"id":"completion-1","model":"test-model","created":1,"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":""}}]},"finish_reason":"tool_calls"}]},
+    "chunks": [
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"arguments":"","name":"lookup"}}]},"finish_reason":null}]},
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+    ]
+  },
+  {
+    "name": "spaces",
+    "response": {"id":"completion-1","model":"test-model","created":1,"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"   \t"}}]},"finish_reason":"tool_calls"}]},
+    "chunks": [
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"arguments":"  ","name":"lookup"}}]},"finish_reason":null}]},
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" \t"}}]},"finish_reason":null}]},
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+    ]
+  },
+  {
+    "name": "padded-json",
+    "response": {"id":"completion-1","model":"test-model","created":1,"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":" \t{\"city\":\"Oslo\"} \n"}}]},"finish_reason":"tool_calls"}]},
+    "chunks": [
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"arguments":" \t{","name":"lookup"}}]},"finish_reason":null}]},
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"city\":\"Oslo\"} \n"}}]},"finish_reason":null}]},
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+    ]
+  },
+  {
+    "name": "malformed",
+    "response": {"id":"completion-1","model":"test-model","created":1,"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":" \tnot-json \n"}}]},"finish_reason":"tool_calls"}]},
+    "chunks": [
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"arguments":" \tnot-","name":"lookup"}}]},"finish_reason":null}]},
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"json \n"}}]},"finish_reason":null}]},
+      {"id":"completion-1","model":"test-model","created":1,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+    ]
+  }
+]

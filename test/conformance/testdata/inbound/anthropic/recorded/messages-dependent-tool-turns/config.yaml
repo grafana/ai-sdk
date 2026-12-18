@@ -1,0 +1,42 @@
+model: claude-haiku-4-5-20251001
+prompt: "Look up the route for Bergen. Then use the returned map key with the map tool on a separate turn, and tell me the destination."
+maxRetries: 0
+stopWhenStepCount: 3
+toolChoice:
+  type: tool
+  toolName: lookup_route
+tools:
+  lookup_route:
+    description: "Find a map key for a city."
+    strict: true
+    inputSchema:
+      type: object
+      properties:
+        city:
+          type: string
+      required: [city]
+      additionalProperties: false
+    mockResults:
+      - map_key: map-wren-729
+  lookup_map:
+    description: "Resolve a map key returned by the route lookup."
+    strict: true
+    inputSchema:
+      type: object
+      properties:
+        key:
+          type: string
+      required: [key]
+      additionalProperties: false
+    mockResults:
+      - destination: Bryggen
+providerOptions:
+  anthropic-messages:
+    stopReason: end_turn
+    toolTurns:
+      - calls: [lookup_route]
+      - calls: [lookup_map]
+        readsPrevious:
+          tool: lookup_route
+          field: map_key
+          argument: key

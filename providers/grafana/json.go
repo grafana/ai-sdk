@@ -2,7 +2,6 @@ package grafana
 
 import (
 	"encoding/json"
-	"errors"
 	"unicode/utf8"
 )
 
@@ -19,32 +18,29 @@ func validSafeCounts(values ...*int) bool {
 	return true
 }
 
-func decodeObject(data []byte) (map[string]json.RawMessage, error) {
-	var object map[string]json.RawMessage
-	if json.Unmarshal(data, &object) != nil || object == nil {
-		return nil, errors.New("grafana: expected JSON object")
+func decodeType[T ~string](data []byte) (T, error) {
+	var discriminator struct {
+		Type *T `json:"type"`
 	}
-	return object, nil
+	err := json.Unmarshal(data, &discriminator)
+	if discriminator.Type == nil {
+		return "", err
+	}
+	return *discriminator.Type, err
 }
 
-func decodeFields(data []byte, target any, names ...string) error {
-	object, err := decodeObject(data)
-	if err != nil {
-		return err
-	}
-	return decodeSelectedFields(object, target, names...)
+type optionalNonNull[T any] struct {
+	value   *T
+	present bool
 }
 
-func decodeSelectedFields(object map[string]json.RawMessage, target any, names ...string) error {
-	selected := make(map[string]json.RawMessage, len(names))
-	for _, name := range names {
-		if value, ok := object[name]; ok {
-			selected[name] = value
-		}
-	}
-	filtered, err := json.Marshal(selected)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(filtered, target)
+func (o *optionalNonNull[T]) UnmarshalJSON(data []byte) error {
+	o.present = true
+	return json.Unmarshal(data, &o.value)
 }
+
+func (o optionalNonNull[T]) valid() bool { return !o.present || o.value != nil }
+
+func nonempty(value *string) bool { return value != nil && *value != "" }
+
+func enabled(value *bool) bool { return value != nil && *value }
