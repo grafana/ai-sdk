@@ -72,6 +72,20 @@ test("required terminal evidence rejects missing, mixed or false-passing witness
   assert.ok(!JSON.stringify(failure).includes("sensitive raw diagnostic"));
 });
 
+test("a terminal shard validates just its planned rows without ignoring extra or duplicate rows", () => {
+  const rows = terminalRows.filter(row => row.scenario === "imported-quota");
+  const expected = { pins, input, rows };
+  const full = observation();
+  const partial = { ...full, rows: full.rows.filter(row => row.scenario === "imported-quota") };
+  const proof = inspectRequiredTerminalEvidence(partial, expected);
+  assert.equal(proof.status, "passed");
+  assert.deepEqual(proof.rows.map(row => row.id), rows.map(row => row.id));
+  assert.equal(inspectRequiredTerminalEvidence(full, expected).status, "failed");
+  assert.equal(inspectRequiredTerminalEvidence(partial, { ...expected, rows: [rows[0], rows[0]] }).status, "failed");
+  partial.rows[0].exchanges[0].invoked = false;
+  assert.equal(inspectRequiredTerminalEvidence(partial, expected).status, "failed");
+});
+
 test("required terminal mode cannot be applied to a partial or non-Responses invocation", async () => {
   for (const args of [[], ["--lane", "inbound", "--backend", "openai-responses", "--client", "openai-node"]]) {
     await assert.rejects(runGatewayConformance(args, AbortSignal.timeout(2_000), { requiredResponsesTerminals: true }), /needs the full inbound Responses selection/);

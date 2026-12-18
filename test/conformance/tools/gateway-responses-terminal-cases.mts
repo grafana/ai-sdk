@@ -49,7 +49,7 @@ export const terminalRows = Object.entries(cases).flatMap(([scenario, source]) =
   sides: scenario === "imported-quota" || scenario === "transport-truncated" ? ["direct", "mounted"] as const : ["mounted"] as const,
 })));
 
-type Row = typeof terminalRows[number];
+export type TerminalRow = typeof terminalRows[number];
 type TLS = Pick<ServerOptions, "cert" | "key"> & { certificate: string; keyFile: string };
 export interface TerminalOptions {
   binaries: string;
@@ -78,11 +78,12 @@ interface Exchange {
 export interface TerminalResult {
   id: string;
   scenario: string;
-  source: Row["source"] | "unclassified";
+  source: TerminalRow["source"] | "unclassified";
   driver: ResponsesDriver;
   sdkVersion: string;
   exchanges: Exchange[];
   errors: string[];
+  durationMs?: number;
 }
 
 export function loadQuota(root: string) {
@@ -251,6 +252,7 @@ async function runTerminalGroup(options: TerminalOptions, backendModel: string, 
     report.publicPath = new URL("responses", host.url).pathname;
     assert.match(report.publicPath, /^\/apis\/aigateway\.ext\.grafana\.app\/v1alpha1\/namespaces\/[a-z0-9-]+\/v1\/responses$/);
     for (const { id, scenario, source, driver, sides, body, reply, verify, interruption } of rows()) {
+      const startedRow = performance.now();
       const row: TerminalResult = { id, scenario, driver, source, sdkVersion: pins[driver], exchanges: [], errors: [] };
       report.rows.push(row);
       for (const side of sides) {
@@ -295,6 +297,7 @@ async function runTerminalGroup(options: TerminalOptions, backendModel: string, 
           backend.stop();
         }
       }
+      row.durationMs = performance.now() - startedRow;
     }
   } catch (error) {
     report.errors.push(`terminal setup or execution: ${String(error)}`);
@@ -314,10 +317,10 @@ interface TerminalWorkload extends Pick<TerminalResult, "id" | "scenario" | "sou
   verify: (capture: TerminalCapture, identity: { model: string; started: number; finished: number }, side: Side) => void;
 }
 
-export async function runResponsesTerminals(options: TerminalOptions) {
+export async function runResponsesTerminals(options: TerminalOptions, selected: readonly TerminalRow[] = terminalRows) {
   const quota = loadQuota(dirname(options.tools));
   const report = await runTerminalGroup(options, nativeModel, function* () {
-    for (const row of terminalRows) {
+    for (const row of selected) {
       const { scenario, driver } = row;
       const interruption = scenario === "caller-canceled" ? "cancel" : scenario === "route-deadline" ? "deadline" : undefined;
       const body: Body = scenario === "imported-quota" ? quota.request : {

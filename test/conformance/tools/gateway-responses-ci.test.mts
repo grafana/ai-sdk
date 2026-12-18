@@ -110,6 +110,17 @@ test("required Responses evidence matches unique IDs with independently observed
   assert.doesNotMatch(JSON.stringify(proof), /not-for-publication|bodyJSON|backend/);
 });
 
+test("Responses success evidence verifies a planned Node-only slice with the pinned build and both legs", () => {
+  const data = sample();
+  const selected = expected.filter(row => row.client === "openai-node").slice(0, 1);
+  data.report.expectedRows = selected.map(row => row.id);
+  data.report.rows = data.report.rows.filter(row => row.id === selected[0].id);
+  const args = { ...data, revision, expected: selected };
+  assert.deepEqual(verifyResponsesEvidence(args).rows.map(row => row.id), data.report.expectedRows);
+  data.artifacts.find(row => row.result.id === selected[0].id)!.mounted.sdkInvocations = 0;
+  assert.throws(() => verifyResponsesEvidence(args), /mounted invocation/);
+});
+
 test("required Responses evidence rejects partial, contradictory or incorrect results", async t => {
   const cases: [string, (data: ReturnType<typeof sample>) => void, RegExp][] = [
     ["wrong revision", ({ report }) => { report.candidate.revision = "wrong"; }, /clean candidate/],
