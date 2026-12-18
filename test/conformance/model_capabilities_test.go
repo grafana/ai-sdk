@@ -32,6 +32,16 @@ func TestModelCapabilityCatalogParity(t *testing.T) {
 		"anthropic": anthropic.LookupModelCapabilities,
 		"openai":    openai.LookupModelCapabilities,
 	}
+	operationTypes := map[provider.ModelOperation]provider.OperationCapabilities{
+		provider.OperationLanguage:          provider.LanguageCapabilities{},
+		provider.OperationEmbedding:         provider.EmbeddingCapabilities{},
+		provider.OperationImage:             provider.ImageCapabilities{},
+		provider.OperationTranscription:     provider.TranscriptionCapabilities{},
+		provider.OperationSpeechTranslation: provider.SpeechTranslationCapabilities{},
+		provider.OperationSpeech:            provider.SpeechCapabilities{},
+		provider.OperationDecision:          provider.DecisionCapabilities{},
+		provider.OperationRealtime:          provider.RealtimeCapabilities{},
+	}
 	require.Len(t, reference.Catalogs, len(lookups))
 	for name, lookup := range lookups {
 		t.Run(name, func(t *testing.T) {
@@ -45,6 +55,9 @@ func TestModelCapabilityCatalogParity(t *testing.T) {
 					continue
 				}
 				require.True(t, ok, "%s", id)
+				for name, endpoint := range got.Endpoints {
+					assert.IsType(t, operationTypes[endpoint.Operation], endpoint.Capabilities, "%s/%s", id, name)
+				}
 				projected := projectCatalogValue(t, reflect.ValueOf(got))
 				encoded, err := json.Marshal(projected)
 				require.NoError(t, err, "%s", id)
@@ -123,8 +136,8 @@ func TestLookupModelCapabilities_Snapshot(t *testing.T) {
 		const id = "claude-sonnet-5-5"
 		result, ok := anthropic.LookupModelCapabilities(id)
 		require.True(t, ok)
-		want, ok := anthropic.LookupModelCapabilities(id)
-		require.True(t, ok)
+		want, err := json.Marshal(projectCatalogValue(t, reflect.ValueOf(result)))
+		require.NoError(t, err)
 		endpoint := result.Endpoints[provider.EndpointMessages]
 		switch caps := endpoint.Capabilities.(type) {
 		case provider.LanguageCapabilities:
@@ -139,7 +152,9 @@ func TestLookupModelCapabilities_Snapshot(t *testing.T) {
 		delete(result.Endpoints, provider.EndpointMessages)
 		fresh, ok := anthropic.LookupModelCapabilities(id)
 		require.True(t, ok)
-		assert.Equal(t, want, fresh)
+		got, err := json.Marshal(projectCatalogValue(t, reflect.ValueOf(fresh)))
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
 	})
 
 	t.Run("image alias", func(t *testing.T) {

@@ -4,10 +4,10 @@ package openai
 
 import "github.com/grafana/ai-sdk/provider"
 
-func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, bool) {
+func lookupModelEndpoints(modelID string) map[provider.ModelEndpoint]provider.EndpointCapabilities {
 	switch modelID {
 	case "chatgpt-image-latest":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes: provider.ImageSizes{
@@ -18,10 +18,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "dall-e-2":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes:            provider.ImageSizes{Presets: []string{"256x256", "512x512", "1024x1024"}},
@@ -30,10 +29,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "dall-e-3":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes:            provider.ImageSizes{Presets: []string{"1024x1024", "1792x1024", "1024x1792"}},
@@ -42,10 +40,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(1),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-4.1":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -237,10 +234,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-4.1-mini":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -432,10 +428,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-4.1-nano":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -627,10 +622,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-4o":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -822,10 +816,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-4o-mini":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1017,10 +1010,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-4o-mini-transcribe":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointTranscription: {Operation: provider.OperationTranscription,
 				Capabilities: provider.TranscriptionCapabilities{
 					Transcription:  provider.ModelCapability{State: provider.CapabilitySupported},
@@ -1031,19 +1023,17 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					StreamingDelay: new(provider.ModelCapability{State: provider.CapabilityUnsupported}),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-4o-mini-tts":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointSpeech: {Operation: provider.OperationSpeech,
 				Capabilities: provider.SpeechCapabilities{
 					Instructions: provider.ModelCapability{State: provider.CapabilitySupported},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-4o-transcribe":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointTranscription: {Operation: provider.OperationTranscription,
 				Capabilities: provider.TranscriptionCapabilities{
 					Transcription:  provider.ModelCapability{State: provider.CapabilitySupported},
@@ -1054,10 +1044,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					StreamingDelay: new(provider.ModelCapability{State: provider.CapabilityUnsupported}),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-4o-transcribe-diarize":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointTranscription: {Operation: provider.OperationTranscription,
 				Capabilities: provider.TranscriptionCapabilities{
 					Transcription:  provider.ModelCapability{State: provider.CapabilitySupported},
@@ -1068,10 +1057,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					StreamingDelay: new(provider.ModelCapability{State: provider.CapabilityUnsupported}),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1265,10 +1253,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5-chat-latest":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1460,10 +1447,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5-codex":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointResponses: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1625,10 +1611,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5-mini":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1822,10 +1807,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5-nano":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -2019,10 +2003,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5-pro":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointResponses: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -2184,10 +2167,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.1":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -2381,10 +2363,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.1-chat-latest":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -2578,10 +2559,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.1-codex":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointResponses: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -2743,10 +2723,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.1-codex-mini":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointResponses: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -2908,10 +2887,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.2":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -3105,10 +3083,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.2-chat-latest":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -3302,10 +3279,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.2-pro":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointResponses: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -3467,10 +3443,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.3-chat-latest":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -3664,10 +3639,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.4":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -3861,10 +3835,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.4-mini":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -4058,10 +4031,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.4-nano":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -4255,10 +4227,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.4-pro":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointResponses: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -4420,10 +4391,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.5":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -4617,10 +4587,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.6":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -4814,10 +4783,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.6-luna":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -5011,10 +4979,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.6-sol":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -5208,10 +5175,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-5.6-terra":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -5405,10 +5371,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-6-astra":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -5602,10 +5567,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-6-luna":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -5814,10 +5778,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-6-sol":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -6011,10 +5974,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-6.1-sol":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -6208,10 +6170,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-6.1-terra":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -6405,10 +6366,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-6.2-astra":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -6602,10 +6562,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-6.2-sol":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -6799,10 +6758,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-6.3-astra":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointChat: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -6996,10 +6954,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-image-1":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes:            provider.ImageSizes{Presets: []string{"1024x1024", "1536x1024", "1024x1536"}},
@@ -7008,10 +6965,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-image-1-mini":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes:            provider.ImageSizes{Presets: []string{"1024x1024", "1536x1024", "1024x1536"}},
@@ -7020,10 +6976,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-image-1.5":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes:            provider.ImageSizes{Presets: []string{"1024x1024", "1536x1024", "1024x1536"}},
@@ -7032,10 +6987,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-image-2":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes: provider.ImageSizes{
@@ -7046,10 +7000,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-image-2.5-flare":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes: provider.ImageSizes{
@@ -7060,10 +7013,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-image-2.5-flare-2026-09-08":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes: provider.ImageSizes{
@@ -7074,10 +7026,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-image-2.5-sunburst":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes: provider.ImageSizes{
@@ -7088,10 +7039,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-image-2.5-sunburst-2026-09-08":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes: provider.ImageSizes{
@@ -7102,10 +7052,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-image-2.6-flare":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes: provider.ImageSizes{
@@ -7116,10 +7065,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-image-2.6-sunburst":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointImage: {Operation: provider.OperationImage,
 				Capabilities: provider.ImageCapabilities{
 					Sizes: provider.ImageSizes{
@@ -7130,10 +7078,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					MaxImagesPerCall: new(10),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-live-1":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointLive: {Operation: provider.OperationRealtime,
 				Capabilities: provider.RealtimeCapabilities{
 					Conversation: provider.RealtimeConversationContinuous,
@@ -7141,10 +7088,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					Connections:  []provider.RealtimeConnection{provider.RealtimeConnectionServerWebsocket, provider.RealtimeConnectionWebRTC},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-live-transcribe":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointTranscription: {Operation: provider.OperationTranscription,
 				Capabilities: provider.TranscriptionCapabilities{
 					Transcription:  provider.ModelCapability{State: provider.CapabilityUnsupported},
@@ -7155,10 +7101,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					StreamingDelay: new(provider.ModelCapability{State: provider.CapabilitySupported}),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-realtime":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointRealtime: {Operation: provider.OperationRealtime,
 				Capabilities: provider.RealtimeCapabilities{
 					Conversation: provider.RealtimeConversationTurnBased,
@@ -7166,10 +7111,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					Connections:  []provider.RealtimeConnection{provider.RealtimeConnectionClientSecretWebsocket, provider.RealtimeConnectionServerWebsocket},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-realtime-translate":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointSpeechTranslation: {Operation: provider.OperationSpeechTranslation,
 				Capabilities: provider.SpeechTranslationCapabilities{
 					TranslatedAudio:  provider.ModelCapability{State: provider.CapabilitySupported},
@@ -7177,10 +7121,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					SourceTranscript: provider.ModelCapability{State: provider.CapabilitySupported},
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-realtime-whisper":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointTranscription: {Operation: provider.OperationTranscription,
 				Capabilities: provider.TranscriptionCapabilities{
 					Transcription:  provider.ModelCapability{State: provider.CapabilityUnsupported},
@@ -7191,10 +7134,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					StreamingDelay: new(provider.ModelCapability{State: provider.CapabilitySupported}),
 				},
 			},
-		},
-		}, true
+		}
 	case "gpt-transcribe":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointTranscription: {Operation: provider.OperationTranscription,
 				Capabilities: provider.TranscriptionCapabilities{
 					Transcription:  provider.ModelCapability{State: provider.CapabilitySupported},
@@ -7205,58 +7147,52 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					StreamingDelay: new(provider.ModelCapability{State: provider.CapabilityUnsupported}),
 				},
 			},
-		},
-		}, true
+		}
 	case "text-embedding-3-large":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointEmbedding: {Operation: provider.OperationEmbedding,
 				Capabilities: provider.EmbeddingCapabilities{
 					DefaultDimensions: 3072,
 					CustomDimensions:  provider.ModelCapability{State: provider.CapabilitySupported},
 				},
 			},
-		},
-		}, true
+		}
 	case "text-embedding-3-small":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointEmbedding: {Operation: provider.OperationEmbedding,
 				Capabilities: provider.EmbeddingCapabilities{
 					DefaultDimensions: 1536,
 					CustomDimensions:  provider.ModelCapability{State: provider.CapabilitySupported},
 				},
 			},
-		},
-		}, true
+		}
 	case "text-embedding-ada-002":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointEmbedding: {Operation: provider.OperationEmbedding,
 				Capabilities: provider.EmbeddingCapabilities{
 					DefaultDimensions: 1536,
 					CustomDimensions:  provider.ModelCapability{State: provider.CapabilityUnsupported},
 				},
 			},
-		},
-		}, true
+		}
 	case "tts-1":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointSpeech: {Operation: provider.OperationSpeech,
 				Capabilities: provider.SpeechCapabilities{
 					Instructions: provider.ModelCapability{State: provider.CapabilityUnsupported},
 				},
 			},
-		},
-		}, true
+		}
 	case "tts-1-hd":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointSpeech: {Operation: provider.OperationSpeech,
 				Capabilities: provider.SpeechCapabilities{
 					Instructions: provider.ModelCapability{State: provider.CapabilityUnsupported},
 				},
 			},
-		},
-		}, true
+		}
 	case "whisper-1":
-		return provider.ModelCapabilitiesResult{Provider: "openai", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointTranscription: {Operation: provider.OperationTranscription,
 				Capabilities: provider.TranscriptionCapabilities{
 					Transcription:  provider.ModelCapability{State: provider.CapabilitySupported},
@@ -7267,10 +7203,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					StreamingDelay: new(provider.ModelCapability{State: provider.CapabilityUnsupported}),
 				},
 			},
-		},
-		}, true
+		}
 
 	default:
-		return provider.ModelCapabilitiesResult{}, false
+		return nil
 	}
 }

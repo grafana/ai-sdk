@@ -319,15 +319,13 @@ jobs:
         run: |
           refs=$(node --input-type=module -e '
             import { providerFixtureReleases } from "./coverage-inventory.mts";
-            for (const { ref } of providerFixtureReleases("..")) console.log(`${ref}:${ref}`);
-          ')
-          mapfile -t refspecs <<< "$refs"
-          catalog_commit=$(node --input-type=module -e '
             import { catalogBaseline } from "./model-capabilities-export.mts";
+            for (const { ref } of providerFixtureReleases("..")) console.log(`${ref}:${ref}`);
             console.log(catalogBaseline().commit);
           ')
+          mapfile -t refspecs <<< "$refs"
           git init "$RUNNER_TEMP/vercel-ai"
-          git -C "$RUNNER_TEMP/vercel-ai" fetch --no-tags --depth=1 https://github.com/vercel/ai.git "${refspecs[@]}" "$catalog_commit"
+          git -C "$RUNNER_TEMP/vercel-ai" fetch --no-tags --depth=1 https://github.com/vercel/ai.git "${refspecs[@]}"
 
       - name: Validate parity coverage
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}

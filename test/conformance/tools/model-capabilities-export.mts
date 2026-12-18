@@ -15,8 +15,8 @@ export type Reference = { commit: string; catalogs: Record<Provider, Catalog> };
 type Lookup = (id: string) => unknown;
 const missing = ["", "*", "constructor", "__proto__", "custom-model"];
 const missingByProvider: Record<Provider, string[]> = {
-  anthropic: ["Claude-sonnet-5-5", "claude-opus-4-1", "claude-sonnet-4-6@20260217", "anthropic.claude-sonnet-5-5"],
-  openai: ["GPT-6.3-astra", "gpt-6.3-astra-2026-12-01", "gpt-3.5-turbo-instruct", "gpt-4o-mini-tts-2025-03-20", "openai.gpt-6.3-astra"],
+  anthropic: ["Claude-sonnet-5-5", " claude-sonnet-5-5 ", "claude-opus-4-1", "claude-sonnet-4-6@20260217", "anthropic.claude-sonnet-5-5"],
+  openai: ["GPT-6.3-astra", " gpt-6.3-astra ", "gpt-6.3-astra-2026-12-01", "gpt-3.5-turbo-instruct", "gpt-4o-mini-tts-2025-03-20", "openai.gpt-6.3-astra"],
 };
 
 export function object(value: unknown, path: string): Catalog {

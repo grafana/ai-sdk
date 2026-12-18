@@ -4,10 +4,10 @@ package anthropic
 
 import "github.com/grafana/ai-sdk/provider"
 
-func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, bool) {
+func lookupModelEndpoints(modelID string) map[provider.ModelEndpoint]provider.EndpointCapabilities {
 	switch modelID {
 	case "claude-fable-5":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -134,10 +134,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-fable-5-1":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -264,10 +263,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-fable-5-2":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -394,10 +392,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-haiku-4-5":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -524,10 +521,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-haiku-5-5":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -654,10 +650,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-opus-4-5":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -784,10 +779,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-opus-4-6":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -914,10 +908,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-opus-4-7":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1044,10 +1037,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-opus-4-8":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1174,10 +1166,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-opus-5":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1304,10 +1295,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-opus-5-5":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1434,10 +1424,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-sonnet-4-5":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1564,10 +1553,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-sonnet-4-6":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1694,10 +1682,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-sonnet-5":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1824,10 +1811,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 	case "claude-sonnet-5-5":
-		return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: map[provider.ModelEndpoint]provider.EndpointCapabilities{
+		return map[provider.ModelEndpoint]provider.EndpointCapabilities{
 			provider.EndpointMessages: {Operation: provider.OperationLanguage,
 				Capabilities: provider.LanguageCapabilities{
 					Inputs: provider.LanguageInputs{
@@ -1954,10 +1940,9 @@ func lookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, 
 					},
 				},
 			},
-		},
-		}, true
+		}
 
 	default:
-		return provider.ModelCapabilitiesResult{}, false
+		return nil
 	}
 }

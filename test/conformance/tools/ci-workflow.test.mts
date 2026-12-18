@@ -76,7 +76,7 @@ describe("candidate-source workflow gates", () => {
     const source = jobSteps.find(step => step.run?.includes("catalogBaseline().commit"));
     const check = jobSteps.find(step => step.run === "mise run parity-model-capabilities");
     assert.ok(source && check);
-    assert.match(source.run!, /git .*fetch .*"\$catalog_commit"/);
+    assert.match(source.run!, /refs=\$\(node[\s\S]*catalogBaseline\(\)\.commit[\s\S]*mapfile -t refspecs <<< "\$refs"[\s\S]*git .*fetch .*"\$\{refspecs\[@\]\}"/);
     assert.ok(jobSteps.indexOf(source) < jobSteps.indexOf(check));
     assert.equal(check.env?.AI_SDK_UPSTREAM_ROOT, "${{ runner.temp }}/vercel-ai");
     assert.equal(check.if, source.if);

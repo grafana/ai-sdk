@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { canonicalJSON, collectCatalog, versionMatches } from "./model-capabilities-export.mts";
 import { checkGenerated, renderCatalog } from "./model-capabilities-tables.mts";
+import { requireParityPass } from "./model-capabilities.mts";
 
 const commit = "a".repeat(40);
 const image = {
@@ -53,6 +54,13 @@ describe("model catalog Go tables", () => {
     assert.throws(() => render({ ...image, capabilities: { ...image.capabilities, fileInput: { condition: "" } } }), /nonempty condition/);
     assert.throws(() => render({ ...image, capabilities: { sizes: [] } }), /missing field/);
     assert.throws(() => renderCatalog(commit, "openai", { "test-image": { ...row(), endpoints: { constructor: image } } }), /unexpected endpoint/);
+  });
+
+  it("requires the named Go differential to have run and passed", () => {
+    const report = (Action: string, Test?: string) => JSON.stringify({ Action, Test });
+    assert.throws(() => requireParityPass(report("pass")), /did not pass/);
+    assert.throws(() => requireParityPass(report("skip", "TestModelCapabilityCatalogParity")), /did not pass/);
+    assert.doesNotThrow(() => requireParityPass(report("pass", "TestModelCapabilityCatalogParity")));
   });
 
   it("rejects stale output instead of rewriting it in check mode", () => {

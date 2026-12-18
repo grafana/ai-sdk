@@ -8,5 +8,9 @@ import "github.com/grafana/ai-sdk/provider"
 // absent from the catalog. The caller owns the returned metadata. Results do
 // not imply live model availability or support in the Go request adapter.
 func LookupModelCapabilities(modelID string) (provider.ModelCapabilitiesResult, bool) {
-	return lookupModelCapabilities(modelID)
+	endpoints := lookupModelEndpoints(modelID)
+	if endpoints == nil {
+		return provider.ModelCapabilitiesResult{}, false
+	}
+	return provider.ModelCapabilitiesResult{Provider: "anthropic", ModelID: modelID, Endpoints: endpoints}, true
 }
