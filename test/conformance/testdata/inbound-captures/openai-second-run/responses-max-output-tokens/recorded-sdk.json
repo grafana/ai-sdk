@@ -1,0 +1,591 @@
+[
+  {
+    "request": {
+      "path": "/v1/responses",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"model\":\"gpt-4.1-mini\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Write a numbered list of 100 different colors, one color per line. Do not summarize or stop early.\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":16}"
+    },
+    "status": 200,
+    "events": [
+      {
+        "type": "response.created",
+        "sequence_number": 0,
+        "response": {
+          "input_transformations": [],
+          "id": "resp_07d13cb81bce1f20016b2529eba9c487d2b83253d0d9f2e32e",
+          "object": "response",
+          "created_at": 1797597675,
+          "completed_at": null,
+          "status": "in_progress",
+          "background": false,
+          "frequency_penalty": 0,
+          "presence_penalty": 0,
+          "moderation": null,
+          "model": "gpt-4.1-mini-2025-04-14",
+          "access_programs": null,
+          "previous_response_id": null,
+          "instructions": null,
+          "output": [],
+          "error": null,
+          "incomplete_details": null,
+          "tools": [],
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "prompt_cache_key": null,
+          "prompt_cache_retention": "in_memory",
+          "text": {
+            "format": {
+              "type": "text"
+            },
+            "verbosity": "medium"
+          },
+          "top_p": 1,
+          "top_logprobs": 0,
+          "temperature": 1,
+          "reasoning": {
+            "context": null,
+            "effort": null,
+            "summary": null
+          },
+          "user": null,
+          "usage": null,
+          "tool_usage": {
+            "image_gen": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "total_tokens": 0,
+              "input_tokens_details": {
+                "text_tokens": 0,
+                "image_tokens": 0
+              },
+              "output_tokens_details": {
+                "image_tokens": 0,
+                "text_tokens": 0
+              }
+            },
+            "web_search": {
+              "num_requests": 0
+            }
+          },
+          "safety_identifier": null,
+          "store": false,
+          "metadata": {},
+          "max_output_tokens": 16,
+          "max_tool_calls": null,
+          "service_tier": "auto",
+          "truncation": "disabled",
+          "image": {
+            "context_compression": "disabled"
+          }
+        }
+      },
+      {
+        "type": "response.in_progress",
+        "sequence_number": 1,
+        "response": {
+          "input_transformations": [],
+          "id": "resp_07d13cb81bce1f20016b2529eba9c487d2b83253d0d9f2e32e",
+          "object": "response",
+          "created_at": 1797597675,
+          "completed_at": null,
+          "status": "in_progress",
+          "background": false,
+          "frequency_penalty": 0,
+          "presence_penalty": 0,
+          "moderation": null,
+          "model": "gpt-4.1-mini-2025-04-14",
+          "access_programs": null,
+          "previous_response_id": null,
+          "instructions": null,
+          "output": [],
+          "error": null,
+          "incomplete_details": null,
+          "tools": [],
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "prompt_cache_key": null,
+          "prompt_cache_retention": "in_memory",
+          "text": {
+            "format": {
+              "type": "text"
+            },
+            "verbosity": "medium"
+          },
+          "top_p": 1,
+          "top_logprobs": 0,
+          "temperature": 1,
+          "reasoning": {
+            "context": null,
+            "effort": null,
+            "summary": null
+          },
+          "user": null,
+          "usage": null,
+          "tool_usage": {
+            "image_gen": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "total_tokens": 0,
+              "input_tokens_details": {
+                "text_tokens": 0,
+                "image_tokens": 0
+              },
+              "output_tokens_details": {
+                "image_tokens": 0,
+                "text_tokens": 0
+              }
+            },
+            "web_search": {
+              "num_requests": 0
+            }
+          },
+          "safety_identifier": null,
+          "store": false,
+          "metadata": {},
+          "max_output_tokens": 16,
+          "max_tool_calls": null,
+          "service_tier": "auto",
+          "truncation": "disabled",
+          "image": {
+            "context_compression": "disabled"
+          }
+        }
+      },
+      {
+        "type": "response.output_item.added",
+        "sequence_number": 2,
+        "output_index": 0,
+        "item": {
+          "type": "message",
+          "id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+          "role": "assistant",
+          "status": "in_progress",
+          "content": []
+        }
+      },
+      {
+        "type": "response.content_part.added",
+        "sequence_number": 3,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "",
+          "annotations": [],
+          "logprobs": []
+        }
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 4,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "1",
+        "logprobs": [],
+        "obfuscation": "ugVZYDeGgidsZ6V"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 5,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": ".",
+        "logprobs": [],
+        "obfuscation": "kb01mBOGCJTCvbv"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 6,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": " Red",
+        "logprobs": [],
+        "obfuscation": "a1RiSHTBoBB0"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 7,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "  \n",
+        "logprobs": [],
+        "obfuscation": "jfiwyLvhf0Dyd"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 8,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "2",
+        "logprobs": [],
+        "obfuscation": "a3ySRky1ME1Jxxb"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 9,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": ".",
+        "logprobs": [],
+        "obfuscation": "AxnaDuDzU0HmG2U"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 10,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": " Blue",
+        "logprobs": [],
+        "obfuscation": "LKtY775At4s"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 11,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "  \n",
+        "logprobs": [],
+        "obfuscation": "NQORH1lsGH62R"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 12,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "3",
+        "logprobs": [],
+        "obfuscation": "RVgha73tJMgGzJs"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 13,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": ".",
+        "logprobs": [],
+        "obfuscation": "cpiFITLo7jAQuBD"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 14,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": " Green",
+        "logprobs": [],
+        "obfuscation": "RdVF7atApu"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 15,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "  \n",
+        "logprobs": [],
+        "obfuscation": "maXhMjXc9iEYK"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 16,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "4",
+        "logprobs": [],
+        "obfuscation": "hg5tTgZP4CuBgnb"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 17,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": ".",
+        "logprobs": [],
+        "obfuscation": "tcFOEO1aLb0FsUm"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 18,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": " Yellow",
+        "logprobs": [],
+        "obfuscation": "E9wpZIbZo"
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 19,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "  \n",
+        "logprobs": [],
+        "obfuscation": "abJWlFcP2zib4"
+      },
+      {
+        "type": "response.output_text.done",
+        "sequence_number": 20,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "text": "1. Red  \n2. Blue  \n3. Green  \n4. Yellow  \n",
+        "logprobs": []
+      },
+      {
+        "type": "response.content_part.done",
+        "sequence_number": 21,
+        "item_id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+        "output_index": 0,
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "1. Red  \n2. Blue  \n3. Green  \n4. Yellow  \n",
+          "annotations": [],
+          "logprobs": []
+        }
+      },
+      {
+        "type": "response.output_item.done",
+        "sequence_number": 22,
+        "output_index": 0,
+        "item": {
+          "type": "message",
+          "id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+          "role": "assistant",
+          "status": "incomplete",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "1. Red  \n2. Blue  \n3. Green  \n4. Yellow  \n",
+              "annotations": [],
+              "logprobs": []
+            }
+          ]
+        }
+      },
+      {
+        "type": "response.incomplete",
+        "sequence_number": 23,
+        "response": {
+          "input_transformations": [],
+          "id": "resp_07d13cb81bce1f20016b2529eba9c487d2b83253d0d9f2e32e",
+          "object": "response",
+          "created_at": 1797597675,
+          "completed_at": null,
+          "status": "incomplete",
+          "background": false,
+          "frequency_penalty": 0,
+          "presence_penalty": 0,
+          "moderation": null,
+          "model": "gpt-4.1-mini-2025-04-14",
+          "access_programs": null,
+          "previous_response_id": null,
+          "instructions": null,
+          "output": [
+            {
+              "type": "message",
+              "id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+              "role": "assistant",
+              "status": "incomplete",
+              "content": [
+                {
+                  "type": "output_text",
+                  "text": "1. Red  \n2. Blue  \n3. Green  \n4. Yellow  \n",
+                  "annotations": [],
+                  "logprobs": []
+                }
+              ]
+            }
+          ],
+          "error": null,
+          "incomplete_details": {
+            "reason": "max_output_tokens"
+          },
+          "tools": [],
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "prompt_cache_key": null,
+          "prompt_cache_retention": "in_memory",
+          "text": {
+            "format": {
+              "type": "text"
+            },
+            "verbosity": "medium"
+          },
+          "top_p": 1,
+          "top_logprobs": 0,
+          "temperature": 1,
+          "reasoning": {
+            "context": null,
+            "effort": null,
+            "summary": null
+          },
+          "user": null,
+          "usage": {
+            "input_tokens": 29,
+            "input_tokens_details": {
+              "cached_tokens": 0,
+              "cache_write_tokens": 0,
+              "cache_write_tokens_details": {
+                "ttl_30m_tokens": 0,
+                "ttl_12h_tokens": 0
+              }
+            },
+            "output_tokens": 16,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 45
+          },
+          "tool_usage": {
+            "image_gen": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "total_tokens": 0,
+              "input_tokens_details": {
+                "text_tokens": 0,
+                "image_tokens": 0
+              },
+              "output_tokens_details": {
+                "image_tokens": 0,
+                "text_tokens": 0
+              }
+            },
+            "web_search": {
+              "num_requests": 0
+            }
+          },
+          "safety_identifier": null,
+          "store": false,
+          "metadata": {},
+          "max_output_tokens": 16,
+          "max_tool_calls": null,
+          "service_tier": "default",
+          "truncation": "disabled",
+          "image": {
+            "context_compression": "disabled"
+          }
+        }
+      }
+    ],
+    "result": {
+      "input_transformations": [],
+      "id": "resp_07d13cb81bce1f20016b2529eba9c487d2b83253d0d9f2e32e",
+      "object": "response",
+      "created_at": 1797597675,
+      "completed_at": null,
+      "status": "incomplete",
+      "background": false,
+      "frequency_penalty": 0,
+      "presence_penalty": 0,
+      "moderation": null,
+      "model": "gpt-4.1-mini-2025-04-14",
+      "access_programs": null,
+      "previous_response_id": null,
+      "instructions": null,
+      "output": [
+        {
+          "type": "message",
+          "id": "msg_07d13cb81bce1f20016b2529ebf53c87d2917175f157546c1b",
+          "role": "assistant",
+          "status": "incomplete",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "1. Red  \n2. Blue  \n3. Green  \n4. Yellow  \n",
+              "annotations": [],
+              "logprobs": [],
+              "parsed": null
+            }
+          ]
+        }
+      ],
+      "error": null,
+      "incomplete_details": {
+        "reason": "max_output_tokens"
+      },
+      "tools": [],
+      "tool_choice": "auto",
+      "parallel_tool_calls": true,
+      "prompt_cache_key": null,
+      "prompt_cache_retention": "in_memory",
+      "text": {
+        "format": {
+          "type": "text"
+        },
+        "verbosity": "medium"
+      },
+      "top_p": 1,
+      "top_logprobs": 0,
+      "temperature": 1,
+      "reasoning": {
+        "context": null,
+        "effort": null,
+        "summary": null
+      },
+      "user": null,
+      "usage": {
+        "input_tokens": 29,
+        "input_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_30m_tokens": 0,
+            "ttl_12h_tokens": 0
+          }
+        },
+        "output_tokens": 16,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 45
+      },
+      "tool_usage": {
+        "image_gen": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "total_tokens": 0,
+          "input_tokens_details": {
+            "text_tokens": 0,
+            "image_tokens": 0
+          },
+          "output_tokens_details": {
+            "image_tokens": 0,
+            "text_tokens": 0
+          }
+        },
+        "web_search": {
+          "num_requests": 0
+        }
+      },
+      "safety_identifier": null,
+      "store": false,
+      "metadata": {},
+      "max_output_tokens": 16,
+      "max_tool_calls": null,
+      "service_tier": "default",
+      "truncation": "disabled",
+      "image": {
+        "context_compression": "disabled"
+      },
+      "output_text": "1. Red  \n2. Blue  \n3. Green  \n4. Yellow  \n",
+      "output_parsed": null
+    }
+  }
+]

@@ -379,15 +379,18 @@ Required source CI checks expectation freshness and runs the full inbound lane
 with pinned Go and Node clients on the candidate. Filtered runs cannot satisfy
 CI; direct, ProviderWire and standalone Chat checks remain independent.
 
-Each streaming exchange holds the upstream open after its first data event.
-The SDK must consume an event within five seconds; headers alone do not count.
+Chat and Messages streaming exchanges hold the upstream open after the first
+data event. Mounted OpenAI Responses replay releases `response.created` and
+`response.in_progress`, because the provider's startup preflight waits for
+`response.in_progress`, then holds before the first output event. The SDK must
+consume an event within five seconds; headers alone do not count.
 Buffering fails at the `streaming` stage even if the final result would match.
 Native requests, SDK outcomes and request counts are checked independently.
 
 `ReplayFixture.http` orders the status and allowlisted headers with the bodies.
 Replay honors content type, `Retry-After`, request IDs, rate-limit headers and
-Bedrock's error type. Pre-stream failures are not held. The current recordings
-default to HTTP 200; the error coverage is synthetic, not live.
+Bedrock's error type. Pre-stream failures are not held. Legacy recordings
+default to HTTP 200; enrolled captures include genuine provider 400s.
 
 The existing Chat and Messages recordings are immutable. Their pinned SDKs
 replay native bytes directly to generate or verify the independent
@@ -502,6 +505,26 @@ Gateway rejects the same request before egress and must return the same status,
 error type and body shape. The sanitized message text, request ID in the body and
 headers (`request-id` / `x-request-id`), and JSON charset are intended differences
 for this local rejection until #1307 settles the error boundary.
+
+The OpenAI run verifies the genuine output-limited Responses stream, encrypted
+reasoning continuation, native Chat tool loop, and a native Chat 400. Mounted
+Responses replays through a loopback-only native TLS proxy. It compares the
+ordered output, terminal reason and token counters, without assuming identical
+server-generated IDs, timestamps, or provider metadata. Native requests allow
+user text becoming explicit input blocks, the configured reasoning summary
+default, and omission of function item `id` and `status` from stateless history.
+
+Expected failures pin incomplete message-item status (#1349), missing encrypted
+reasoning in the output and the following native request (#1348), and local
+rejection of the native Chat tool history before contacting the backend (#1330).
+A separate #1348 control supplies the original encrypted item in the mounted
+request so the input gap is tested independently of the output gap.
+Both Chat cases use direct native replay plus a mounted request-only check; they
+do not claim the direct Chat responses can serve as native Responses fixtures.
+The #1330 control omits null refusal, requires native egress, and uses a synthetic
+bodyless acknowledgement only to close that request.
+For the local OpenAI Chat 400, error message, `param`, `code`, request-ID and
+rate-limit headers may differ under #1307; status and error type must match.
 
 ## Structure
 

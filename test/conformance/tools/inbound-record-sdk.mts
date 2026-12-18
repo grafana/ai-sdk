@@ -68,7 +68,12 @@ export interface Observation {
 }
 
 export async function observeSDK(api: API, origin: string, prefix: string, token: string, request: NativeBody, signal: AbortSignal,
-  witness?: { firstEvent?: () => void; responseHeaders?: (headers: Headers) => void; vertex?: ReturnType<typeof vertexRecordingClient> }): Promise<Observation> {
+  witness?: {
+    firstEvent?: () => void;
+    responseHeaders?: (headers: Headers) => void;
+    errorEnvelope?: (body: unknown) => void;
+    vertex?: ReturnType<typeof vertexRecordingClient>;
+  }): Promise<Observation> {
   const vertex = witness?.vertex;
   const dispatcher = new Agent();
   const expected = origin + prefix + requestPath[api];
@@ -93,6 +98,7 @@ export async function observeSDK(api: API, origin: string, prefix: string, token
     const response = await localFetch(url, { ...init as Parameters<typeof localFetch>[1], dispatcher, redirect: "error" });
     status = response.status;
     witness?.responseHeaders?.(new Headers([...response.headers]));
+    if (status >= 400 && witness?.errorEnvelope) witness.errorEnvelope(await response.clone().json());
     return response as unknown as globalThis.Response;
   };
   try {

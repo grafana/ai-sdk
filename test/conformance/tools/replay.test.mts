@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -231,6 +231,38 @@ test("synthetic SSE replay holds each exchange after its first data event withou
   replay.deactivate();
   assert.deepEqual(replayStreamingErrors(session), []);
   assert.deepEqual(replayRequestErrors(session), []);
+});
+
+test("OpenAI Responses replay sends the lifecycle prefix before holding captured output", async t => {
+  const replay = await startReplayServer("openai");
+  t.after(replay.close);
+  const path = join(import.meta.dirname, "..", "testdata", "inbound-captures", "openai-second-run", "responses-max-output-tokens", "input-1.sse");
+  const body = readFileSync(path);
+  const separator = Buffer.from("\n\n");
+  const first = body.indexOf(separator);
+  const second = body.indexOf(separator, first + separator.length);
+  assert.ok(first >= 0 && second > first);
+  const prefix = body.subarray(0, second + separator.length);
+  assert.ok(/event: response\.created[\s\S]+event: response\.in_progress/.test(prefix.toString()), "capture lacks the Responses lifecycle prefix");
+  const session = replay.activate("captured Responses preflight", { unary: false, responses: [body], holdAfter: "response.in_progress" }, 2_000);
+  const response = await fetch(replay.url, { method: "POST", body: "{}" });
+  const reader = response.body!.getReader();
+  let received = Buffer.alloc(0);
+  while (received.length < prefix.length) {
+    const { value, done } = await reader.read();
+    assert.ok(!done);
+    received = Buffer.concat([received, value]);
+  }
+  assert.ok(received.equals(prefix), "replay sent bytes beyond the lifecycle prefix before the receipt");
+  assert.equal(session.reportClientEvent?.(1), true);
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    received = Buffer.concat([received, value]);
+  }
+  assert.ok(received.equals(body), "replay changed the captured Responses bytes");
+  replay.deactivate();
+  assert.deepEqual([...replayStreamingErrors(session), ...replayRequestErrors(session)], []);
 });
 
 test("a synthetic SDK receipt after the deadline cannot beat the timeout callback", { timeout: 5_000 }, async t => {

@@ -1,0 +1,48 @@
+{
+  "api": "chat",
+  "mode": "direct",
+  "backend": {
+    "provider": "openai",
+    "model": "gpt-4.1-mini"
+  },
+  "sdk": {
+    "name": "openai",
+    "version": "7.65.0"
+  },
+  "tool": {
+    "name": "record-conformance",
+    "version": "d003e0961eda815660169f31ffbe19882b486695"
+  },
+  "inputs": [
+    "input-1.sse",
+    "input-2.sse"
+  ],
+  "http": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "x-ratelimit-limit-requests": "30000",
+        "x-ratelimit-limit-tokens": "150000000",
+        "x-ratelimit-remaining-requests": "29999",
+        "x-ratelimit-remaining-tokens": "149999962",
+        "x-ratelimit-reset-requests": "2ms",
+        "x-ratelimit-reset-tokens": "0s",
+        "x-request-id": "req_c4858fc00d3b4258b4f97175f53d47a6"
+      }
+    },
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "x-ratelimit-limit-requests": "30000",
+        "x-ratelimit-limit-tokens": "150000000",
+        "x-ratelimit-remaining-requests": "29999",
+        "x-ratelimit-remaining-tokens": "149999960",
+        "x-ratelimit-reset-requests": "2ms",
+        "x-ratelimit-reset-tokens": "0s",
+        "x-request-id": "req_fc7eab4e96b7488186f65503b55d80bf"
+      }
+    }
+  ]
+}

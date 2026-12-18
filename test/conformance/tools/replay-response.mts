@@ -34,29 +34,37 @@ export function replayHTTPResponse(http: ReplayHTTP | null | undefined, unary: b
 }
 
 function sseFrames(body: Buffer) {
-  const frames: { bytes: Buffer; data: boolean }[] = [];
+  const frames: { bytes: Buffer; data: boolean; event?: string }[] = [];
   let start = 0;
   let data = false;
+  let event: string | undefined;
   for (const line of body.toString("latin1").matchAll(/([^\r\n]*)(?:\r\n|\r|\n)/g)) {
     const field = line.index === 0 ? line[1].replace(/^\xef\xbb\xbf/, "") : line[1];
     const end = line.index + line[0].length;
     if (field === "") {
-      frames.push({ bytes: body.subarray(start, end), data });
+      frames.push({ bytes: body.subarray(start, end), data, event });
       start = end;
       data = false;
+      event = undefined;
     } else if (/^data(?::|$)/.test(field)) data = true;
+    else if (field.startsWith("event:")) event = field.slice(6).replace(/^ /, "");
   }
   if (start < body.length) frames.push({ bytes: body.subarray(start), data: false });
   return frames;
 }
 
-export function writeHeldSSE(res: ServerResponse, body: Buffer, hold: (resume: () => void) => void) {
+export function writeHeldSSE(res: ServerResponse, body: Buffer, hold: (resume: () => void) => void, holdAfter?: "response.in_progress") {
   const frames = sseFrames(body);
-  const firstEvent = frames.findIndex(frame => frame.data);
-  if (firstEvent < 0) return false;
-  for (let i = 0; i <= firstEvent; i++) res.write(frames[i].bytes);
+  let boundary = frames.findIndex(frame => frame.data);
+  if (boundary < 0) return false;
+  if (holdAfter) {
+    if (frames[boundary].event !== "response.created") return false;
+    boundary = frames.findIndex((frame, index) => index > boundary && frame.data);
+    if (boundary < 0 || frames[boundary].event !== holdAfter || !frames.slice(boundary + 1).some(frame => frame.data)) return false;
+  }
+  for (let i = 0; i <= boundary; i++) res.write(frames[i].bytes);
   hold(() => {
-    for (let i = firstEvent + 1; i < frames.length; i++) res.write(frames[i].bytes);
+    for (let i = boundary + 1; i < frames.length; i++) res.write(frames[i].bytes);
     res.end();
   });
   return true;
