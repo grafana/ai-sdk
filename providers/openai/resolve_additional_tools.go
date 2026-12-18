@@ -118,7 +118,7 @@ func (r *additionalToolResolver) find(key additionalToolKey) (additionalToolReso
 		}
 		switch {
 		case key.kind == OpenAIAdditionalToolFunction && t.Type == provider.ToolTypeFunction:
-			options, err := r.functionOptions(t)
+			options, err := toolOptions(t, r.optionsName)
 			if err != nil {
 				return additionalToolResolution{}, err
 			}
@@ -144,16 +144,6 @@ func (r *additionalToolResolver) find(key additionalToolKey) (additionalToolReso
 	return additionalToolResolution{}, nil
 }
 
-func (r *additionalToolResolver) functionOptions(t provider.Tool) (OpenAIToolOptions, error) {
-	if r.optionsName != providerName {
-		options, ok, err := provider.ResolveOption[OpenAIToolOptions](t.ProviderOptions, r.optionsName)
-		if err != nil || ok {
-			return options, err
-		}
-	}
-	return toolOptions(t)
-}
-
 func (r *additionalToolResolver) findNamespace(name string) (additionalToolResolution, error) {
 	result := additionalToolResolution{}
 	ns := responses.NamespaceToolParam{Name: name}
@@ -162,7 +152,7 @@ func (r *additionalToolResolver) findNamespace(name string) (additionalToolResol
 		if t.Type != provider.ToolTypeFunction {
 			continue
 		}
-		options, err := r.functionOptions(t)
+		options, err := toolOptions(t, r.optionsName)
 		if err != nil {
 			return result, err
 		}

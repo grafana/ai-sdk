@@ -234,15 +234,25 @@ func TestAdditionalTools_RegisteredOptionsUseActiveNamespace(t *testing.T) {
 	const definition = `[{"type":"function","name":"lookup","parameters":{}}]`
 	tool := provider.Tool{Type: provider.ToolTypeFunction, Name: "lookup", InputSchema: json.RawMessage(`{}`),
 		ProviderOptions: additionalOptions(t, `{"azure":{"allowedCallers":[]},"openai":{"deferLoading":true}}`)}
+	loaded := additionalResult + "," + additionalToolItem(`[{"type":"function","name":"lookup","parameters":{},"strict":false,"defer_loading":true}]`)
 	for _, tc := range []struct {
-		identity string
-		want     string
+		azureCall bool
+		identity  string
+		want      string
 	}{
-		{identity: "openai", want: additionalResult + "," + additionalToolItem(`[{"type":"function","name":"lookup","parameters":{},"strict":false,"defer_loading":true}]`)},
+		{identity: "openai", want: loaded},
+		{identity: "openai", azureCall: true, want: loaded},
 		{identity: "custom.azure", want: additionalResult},
 	} {
-		t.Run(tc.identity, func(t *testing.T) {
+		name := tc.identity
+		if tc.azureCall {
+			name += "/azure-call-options"
+		}
+		t.Run(name, func(t *testing.T) {
 			opts := provider.CallOptions{Prompt: additionalResultPrompt(additionalOptions(t, `{"openai":{"additionalTools":`+definition+`}}`)), Tools: []provider.Tool{tool}}
+			if tc.azureCall {
+				opts.ProviderOptions = withAzureOptions(t, OpenAIResponsesOptions{Instructions: "azure-only"})
+			}
 			body := captureAdditionalToolsRequest(t, opts, false, WithProviderName(tc.identity))
 			assert.JSONEq(t, "["+tc.want+"]", string(body.Input))
 			if tc.identity == "custom.azure" {
