@@ -7,7 +7,7 @@ Assign every Gateway resource limit to one owner (the plugin host for request si
 
 ### Requirement: Outbound model transport bounds
 
-All configured and BYOK model candidates SHALL use one shared HTTP client. It SHALL reject redirects, wait at most 10 seconds for response headers, and limit each decoded body to 16 MiB. The limit SHALL exempt only `text/event-stream` for non-Bedrock providers, 2xx Bedrock ConverseStream responses with parsed AWS event-stream media type, or 2xx Bedrock Mantle streaming Responses with parsed `text/event-stream` media type. No bound SHALL be an operator setting.
+All configured and BYOK model candidates SHALL use one shared HTTP client. It SHALL reject redirects and limit each decoded body to 16 MiB. The limit SHALL exempt only `text/event-stream` for non-Bedrock providers, 2xx Bedrock ConverseStream responses with parsed AWS event-stream media type, or 2xx Bedrock Mantle streaming Responses with parsed `text/event-stream` media type. No bound SHALL be an operator setting.
 
 #### Scenario: Decompressed bytes are counted
 - **WHEN** a provider returns a gzip-encoded body under 16 MiB compressed whose decompressed size exceeds 16 MiB
@@ -53,7 +53,7 @@ All configured and BYOK model candidates SHALL use one shared HTTP client. It SH
 
 #### Scenario: Bedrock inference connections can be reused
 - **WHEN** successive valid Bedrock calls use the same authority, including from different configured instances
-- **THEN** they SHALL be able to reuse connections within the shared pool and its fixed bounds
+- **THEN** they SHALL be able to reuse connections within the shared pool for that invocation mode and its fixed bounds
 - **AND** a disconnect after receiving a signed request on a reused connection SHALL NOT cause a second outbound delivery by the transport
 
 ### Requirement: Execution time bounds
@@ -117,7 +117,7 @@ The "Limits" section of `ai-gateway/README.md` SHALL list, for operators, each l
 
 #### Scenario: Ledger content
 - **WHEN** an operator reads the Limits section
-- **THEN** it SHALL list the Gateway's inference request budget, provider attempt bound, non-streamed response size, response-header timeout, redirect rejection, stream idle limit, and the operator and stack catalog limits
+- **THEN** it SHALL list the Gateway's inference request budget, provider attempt bound, non-streamed response size, streaming-only response-header timeout, redirect rejection, stream idle limit, and the operator and stack catalog limits
 - **AND** it SHALL list Grafana's 60-second route timeout, request size and concurrency, and the container memory limit
 - **AND** it SHALL explain that marked inference operations bypass ordinary in-flight request filters on Grafana 13.4 or later where those filters are enabled
 - **AND** it SHALL distinguish Grafana 13.4 or later, which omits the route timeout on marked inference operations, from older supported versions, which retain it for both unary and streaming requests
@@ -196,3 +196,19 @@ Every stack-catalog request SHALL hold the stored catalog to the operator catalo
 #### Scenario: No state across requests
 - **WHEN** many calls run against many stack catalogs
 - **THEN** the Gateway SHALL keep no per-catalog model, key or observer after each call ends
+
+### Requirement: Provider response-header timeout
+
+Streaming inference attempts SHALL wait at most 10 seconds for provider response headers. Unary inference attempts SHALL have no separate response-header timeout and remain subject to the shared execution deadline. The streaming header timeout SHALL NOT be an operator setting.
+
+#### Scenario: Slow unary response headers
+- **WHEN** a unary provider attempt returns valid response headers and a complete result after more than 10 seconds but before the effective execution deadline
+- **THEN** the Gateway SHALL return the result normally
+
+#### Scenario: Unary response headers outlast the execution deadline
+- **WHEN** the execution deadline expires while a unary provider attempt waits for response headers
+- **THEN** the existing request deadline handling SHALL apply
+
+#### Scenario: Slow streaming response headers
+- **WHEN** a streaming provider attempt waits more than 10 seconds for response headers and the execution context has not ended
+- **THEN** the attempt SHALL fail through the existing provider timeout and fallback classification

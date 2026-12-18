@@ -13,11 +13,13 @@ import (
 )
 
 const (
-	testGroup   = "aigateway.ext.grafana.app"
-	testPlugin  = "grafana-aigateway-app"
-	testInvoker = "fixed:" + testGroup + ":aigateway:modelinvoker"
-	testAccess  = "plugins:" + testPlugin + ":coding-agent-access"
-	testSecret  = "synthetic-issued-credential"
+	testGroup      = "aigateway.ext.grafana.app"
+	testPlugin     = "grafana-aigateway-app"
+	testInvoker    = "fixed:" + testGroup + ":aigateway:modelinvoker"
+	testAccess     = "plugins:" + testPlugin + ":coding-agent-access"
+	testInvokerUID = "synthetic-invoker-uid"
+	testAccessUID  = "synthetic-access-uid"
+	testSecret     = "synthetic-issued-credential"
 )
 
 type issuerStub struct {
@@ -50,6 +52,10 @@ func (g *issuerStub) CreateAccount(_ context.Context, name string) (Account, err
 }
 
 func (g *issuerStub) Roles(context.Context, int64) ([]string, error) { return g.roles, g.roleErr }
+
+func (g *issuerStub) ListRoleUIDs(context.Context) (map[string]string, error) {
+	return map[string]string{testInvoker: testInvokerUID, testAccess: testAccessUID}, nil
+}
 
 func (g *issuerStub) AddRole(_ context.Context, _ int64, uid string) error {
 	g.added = append(g.added, uid)
@@ -101,7 +107,7 @@ func TestService_Keys(t *testing.T) {
 	token, err := s.Create(t.Context(), "default", "alice")
 	require.NoError(t, err)
 	assert.Equal(t, testSecret, token)
-	assert.Equal(t, []string{"plugins_j_fwdfE6hOBNgLvVGLUC2kEvR40"}, grafana.added)
+	assert.Equal(t, []string{testAccessUID}, grafana.added)
 	assert.Equal(t, []string{"delete", "delete", "delete", "mint"}, grafana.calls)
 	assert.Equal(t, []Token{{ID: 9}}, grafana.tokens[alice.ID])
 
@@ -135,7 +141,7 @@ func TestService_Create(t *testing.T) {
 		added   []string
 		calls   []string
 	}{
-		{name: "new account", added: []string{"fixed_o0IJLvLYnNCPsE4VEuV2oFTJDQg", "plugins_j_fwdfE6hOBNgLvVGLUC2kEvR40"}, calls: []string{"mint"}},
+		{name: "new account", added: []string{testInvokerUID, testAccessUID}, calls: []string{"mint"}},
 		{name: "unexpected name", account: Account{ID: 1, Name: "other", Role: "None"}, want: ErrAccountUnusable},
 		{name: "unexpected basic role", account: Account{ID: 1, Name: name, Role: "Editor"}, want: ErrAccountUnusable},
 		{name: "unexpected assigned role is not modified", account: valid, roles: []string{testAccess, "fixed:other"}, want: ErrAccountUnusable},

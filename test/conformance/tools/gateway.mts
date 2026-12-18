@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parse } from "yaml";
 import { createSourceIdNormalizer, loadConfig, type TestCase } from "./common.mts";
-import { addRowErrors, discoverMatrix, inventoryErrors, invokeClient, parseComparisonErrors, runMatrix, summarize, type Execution, type Row, type RowResult, type Stage } from "./gateway-matrix.mts";
+import { addRowErrors, discoverMatrix, inventoryErrors, invokeClient, measurePhase, parseComparisonErrors, runMatrix, summarize, type Execution, type Row, type RowResult, type RowTimings, type Stage } from "./gateway-matrix.mts";
 import { backendKey, buildModuleEvidence, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { replayImage, startReplayStack } from "./gateway-replay-stack.mts";
 import { pluginIdentity, selectGrafanaImage, selectImage, stagePlugin } from "./gateway-image.mts";
@@ -205,7 +205,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
         const artifact = execution.artifact = `row-${index}.json`;
         const details: Record<string, unknown> = { route: target?.route, ...evidence, startupLogs: rejection?.evidence };
         if (execution.invoked && running) {
-          try { details.gatewayLogs = await running.logs(started, new Date()); }
+          try { details.gatewayLogs = await measurePhase(evidence.timings, "dockerLogsMs", () => running.logs(started, new Date())); }
           catch (error) { addRowErrors(execution, "harness", [`collecting gateway logs: ${error}`]); }
           if (execution.errors.length && !unavailable) {
             try {
@@ -251,14 +251,15 @@ export async function executeWireRow(row: Row, execution: Execution<Stage>, bina
   let session: ReplaySession | undefined;
   let capture: ScenarioResult | undefined;
   let driverOutput: string | undefined;
+  const timings: RowTimings = {};
   try {
     signal.throwIfAborted();
     const target = connect();
-    await target.activate();
+    await measurePhase(timings, "replayActivateMs", () => target.activate());
     finish = target.deactivate;
     execution.stage = "execution";
     const input = { operation: "execute", directory: dir, testCase, baseURL: target.baseURL, token: target.token, modelID: target.modelID };
-    const options = { input, timeout: clientTimeout, signal };
+    const options = { input, timeout: clientTimeout, signal, timings };
     const captured = row.client === "go"
       ? await invokeClient(execution, binary, [], options)
       : await invokeClient(execution, process.execPath, ["--import", "tsx", join(tools, "gateway-typescript.mts")], { ...options, cwd: tools });
@@ -279,20 +280,23 @@ export async function executeWireRow(row: Row, execution: Execution<Stage>, bina
   } catch (error) {
     addRowErrors(execution, execution.stage, [String(error)]);
   }
-  try { if (finish) session = await finish(); }
+  try { if (finish) session = await measurePhase(timings, "replayDeactivateMs", finish); }
   catch (error) { addRowErrors(execution, "harness", [`deactivating replay: ${error}`]); }
   if (session) addRowErrors(execution, "harness", replayRequestErrors(session));
   const requests = session?.requests ?? (finish ? undefined : []);
   if (requests && (execution.invoked || execution.stage === "provider-setup")) {
     if (!signal.aborted) {
-      try { addRowErrors(execution, "comparison", await compareWireCapture(binary, testCase, capture, requests, signal)); }
+      try {
+        const differences = await measurePhase(timings, "comparisonMs", () => compareWireCapture(binary, testCase, capture, requests, signal));
+        addRowErrors(execution, "comparison", differences);
+      }
       catch (error) { addRowErrors(execution, "harness", [`comparison failed: ${error}`]); }
     } else {
       addRowErrors(execution, execution.stage, ["run canceled before comparison"]);
     }
   }
   return {
-    ...(capture && { capture }), ...(driverOutput !== undefined && { driverOutput }),
+    timings, ...(capture && { capture }), ...(driverOutput !== undefined && { driverOutput }),
     ...(requests ? { requestCount: session?.requestCount ?? 0, requests } : { nativeEvidence: "unavailable", comparisonSkipped: "native evidence unavailable" }),
   };
 }
