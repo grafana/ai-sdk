@@ -9,6 +9,7 @@ import { command } from "./gateway-runtime.mts";
 import { anthropicMessages, officialProfileRoot, openAIChat } from "./official-profile.mts";
 import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
 import { responsesAPI, responsesGoModule, responsesRows } from "./gateway-responses-inbound.mts";
+import { terminalRows, type TerminalRow } from "./gateway-responses-terminal-cases.mts";
 import { checkResults, rowResult, scope, selectRows, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
 const tools = import.meta.dirname;
@@ -95,14 +96,27 @@ export function inboundPins(goMod: string, deps: Record<string, string>) {
   };
 }
 
-export async function runGatewayConformance(args: string[], signal: AbortSignal, { requiredResponsesTerminals = false } = {}) {
+export async function runGatewayConformance(args: string[], signal: AbortSignal, {
+  requiredResponsesTerminals = false, rowIDs, terminals = requiredResponsesTerminals ? terminalRows : [],
+}: { requiredResponsesTerminals?: boolean; rowIDs?: readonly string[]; terminals?: readonly TerminalRow[] } = {}) {
   const { values, filter } = cli(args);
   if (requiredResponsesTerminals && !(filter.lane === "inbound" && filter.nativeBackend === responsesAPI && Object.keys(filter).length === 2)) {
     throw new Error("required terminal evidence needs the full inbound Responses selection");
   }
   const baseline = parse(readFileSync(join(root, "upstream.yaml"), "utf8"));
   const deps = JSON.parse(readFileSync(join(tools, "package.json"), "utf8")).dependencies;
-  const { rows, wireRows, inbound } = discoverGatewayInventory(root, gateway, deps, filter);
+  const inventory = discoverGatewayInventory(root, gateway, deps, filter);
+  const selected = rowIDs && new Set(rowIDs);
+  const rows = selected ? inventory.rows.filter(row => selected.has(row.id)) : inventory.rows;
+  if (selected && (selected.size !== rowIDs?.length || rows.length !== selected.size)) {
+    throw new Error("shard selection does not match discovered rows");
+  }
+  if (!rows.length && !terminals.length) throw new Error("empty replay selection");
+  const wireRows = rows.flatMap(row => row.lane === "providerwire" ? [row.wire] : []);
+  const inbound = rows.filter(row => row.lane === "inbound");
+  const requiredResponses = requiredResponsesTerminals ? {
+    pins: { "openai-go": pinnedModule(readFileSync(join(gateway, "go.mod"), "utf8"), responsesGoModule), "openai-node": deps.openai }, terminals,
+  } : undefined;
   const caller = process.env.MISE_ORIGINAL_CWD ?? process.env.INIT_CWD ?? process.cwd();
   const outputRoot = resolve(caller, values.output ?? join(root, "gateway-results"));
   mkdirSync(outputRoot, { recursive: true });
@@ -127,8 +141,8 @@ export async function runGatewayConformance(args: string[], signal: AbortSignal,
   };
   const protect = (...values: string[]) => values.forEach(value => { if (value) secrets.add(value); });
   const report = {
-    scope: scope(filter), filter,
-    profiles: [...new Set(rows.filter(row => row.lane === "inbound").map(row =>
+    scope: rowIDs ? "shard" : scope(filter), filter,
+    profiles: requiredResponses ? [responsesAPI] : [...new Set(inbound.map(row =>
       row.inboundAPI === responsesAPI ? responsesAPI : row.inboundAPI === anthropicMessages.name ? anthropicMessages.name : openAIChat.name))],
     candidate: { revision: "unknown", checkoutStatus: "unknown" }, baseline,
     laneEvidence: {} as Record<string, unknown>, expectedRows: rows.map(row => row.id),
@@ -144,8 +158,8 @@ export async function runGatewayConformance(args: string[], signal: AbortSignal,
     report.candidate.revision = (await command("git", ["rev-parse", "HEAD"], { cwd: repository, signal })).trim();
     signal.throwIfAborted();
     report.candidate.checkoutStatus = (await command("git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], { cwd: repository, signal })).trim();
-    if (inbound.length) {
-      const evidence = await runInbound(inbound, gateway, tools, signal, save, record, protect, requiredResponsesTerminals);
+    if (inbound.length || requiredResponses) {
+      const evidence = await runInbound(inbound, gateway, tools, signal, save, record, protect, requiredResponses);
       report.rows = evidence.rows.map(row => rowResult(row, row));
       report.laneEvidence.inbound = evidence.metadata;
       report.errors.push(...evidence.errors.map(error => `inbound ${evidence.stage}: ${error}`));
@@ -176,7 +190,7 @@ export async function runGatewayConformance(args: string[], signal: AbortSignal,
     report.errors.push(String(error));
   } finally {
     // Reconcile before adding any diagnostics for missing rows: a display placeholder is not a result.
-    report.errors.push(...checkResults(rows, report.rows));
+    if (rows.length) report.errors.push(...checkResults(rows, report.rows));
     const seen = new Set(report.rows.map(row => row.id));
     for (const row of rows) if (!seen.has(row.id)) {
       report.rows.push(rowResult(row, {
@@ -192,13 +206,22 @@ export async function runGatewayConformance(args: string[], signal: AbortSignal,
     ].join("\n")));
     console.log(`Report: ${join(output, "report.json")}`);
   }
-  return { output, passed: !signal.aborted && report.errors.length === 0 && report.rows.every(row => row.outcome === "passed") };
+  return { output, report, passed: !signal.aborted && report.errors.length === 0 && report.rows.every(row => row.outcome === "passed") };
 }
 
 if (import.meta.main) {
   const controller = new AbortController();
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort(new Error(signal)));
-  runGatewayConformance(process.argv.slice(2), controller.signal).then(({ passed }) => {
+  const args = process.argv.slice(2);
+  const sharded = args.some(arg => arg === "--shard" || arg.startsWith("--shard="));
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    const abort = () => controller.abort(new Error(signal));
+    if (sharded) process.on(signal, abort);
+    else process.once(signal, abort);
+  }
+  const run = sharded
+    ? import("./gateway-conformance-shards.mts").then(({ runShardCLI }) => runShardCLI(args, controller.signal))
+    : runGatewayConformance(args, controller.signal);
+  run.then(({ passed }) => {
     if (!passed) process.exitCode = 1;
   }).catch(error => { console.error(error); process.exitCode = 1; });
 }

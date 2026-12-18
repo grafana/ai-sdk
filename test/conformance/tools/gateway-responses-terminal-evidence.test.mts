@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { dirname } from "node:path";
 import { test } from "node:test";
 import { runGatewayConformance } from "./gateway-conformance.mts";
-import { loadQuota, terminalRows } from "./gateway-responses-terminal-cases.mts";
+import { loadQuota, runResponsesTerminals, terminalRows } from "./gateway-responses-terminal-cases.mts";
 import { inspectRequiredTerminalEvidence } from "./gateway-responses-terminal-evidence.mts";
 
 const input = loadQuota(dirname(import.meta.dirname)).provenance;
@@ -70,6 +70,28 @@ test("required terminal evidence rejects missing, mixed or false-passing witness
   assert.equal(failure.rows[0].passed, true);
   assert.equal(failure.rows[1].exchanges[0].stage, "not-started");
   assert.ok(!JSON.stringify(failure).includes("sensitive raw diagnostic"));
+});
+
+test("a terminal shard validates just its planned rows without ignoring extra or duplicate rows", () => {
+  const rows = terminalRows.filter(row => row.scenario === "imported-quota");
+  const expected = { pins, input, rows };
+  const full = observation();
+  const partial = { ...full, rows: full.rows.filter(row => row.scenario === "imported-quota") };
+  const proof = inspectRequiredTerminalEvidence(partial, expected);
+  assert.equal(proof.status, "passed");
+  assert.deepEqual(proof.rows.map(row => row.id), rows.map(row => row.id));
+  assert.equal(inspectRequiredTerminalEvidence(full, expected).status, "failed");
+  assert.equal(inspectRequiredTerminalEvidence(partial, { ...expected, rows: [rows[0], rows[0]] }).status, "failed");
+  partial.rows[0].exchanges[0].invoked = false;
+  assert.equal(inspectRequiredTerminalEvidence(partial, expected).status, "failed");
+});
+
+test("a terminal-only Node slice fails before host setup when its SDK pin differs", async () => {
+  const invalidPath = "/not-a-terminal-build";
+  await assert.rejects(runResponsesTerminals({
+    binaries: invalidPath, gateway: invalidPath, tools: invalidPath, driverFile: invalidPath,
+    signal: AbortSignal.timeout(2_000), tls: { certificate: "", keyFile: "" }, pins, protect() {},
+  }, terminalRows.filter(row => row.driver === "openai-node").slice(0, 1)), /installed official OpenAI client must match the manifest pin/);
 });
 
 test("required terminal mode cannot be applied to a partial or non-Responses invocation", async () => {
