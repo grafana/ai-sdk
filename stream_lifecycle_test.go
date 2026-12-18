@@ -29,7 +29,7 @@ func TestStreamText_StartStepFromProvider(t *testing.T) {
 				{Type: provider.PartTextEnd, ID: "t1"},
 				{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}},
 			})
-			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")))
+			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")), WithInclude(Include{RequestBody: true}))
 			parts := collectLifecycleParts(result)
 			require.NoError(t, result.Err())
 			require.Len(t, parts, 7)
