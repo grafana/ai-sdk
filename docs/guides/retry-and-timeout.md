@@ -57,15 +57,30 @@ SDK timeouts and interrupts retry waits.
 When `StreamText` handles cancellation during provider startup or streaming, or
 when `PrepareStep` returns an error after the operation context is canceled, it
 calls `OnAbort` and emits `StreamAbort` (UI `abort`). The abort does not call
-`OnError` or `OnFinish`. `Err()` reports the first recorded stream error, if any;
-it can be nil after an abort. Watch for `OnAbort` or the abort event rather than
-relying on `Err()` alone.
+`OnError` or `OnFinish`. `Err()` reports an unresolved invocation failure,
+not every observed stream error, and can be nil after an abort. Watch for
+`OnAbort` or the abort event rather than relying on `Err()` alone.
 
 `StreamAbort.Reason` describes the context cause, not which timer fired. In
 particular, `Step`, `FirstChunk`, and `Chunk` can all produce `context canceled`.
-`GenerateText` and `Agent.Generate` return an error instead: the first recorded
-stream error takes precedence, otherwise they return the error from the canceled
-startup or the context cause if cancellation occurred while streaming.
+`GenerateText` and `Agent.Generate` return the error from canceled startup or
+the context cause if cancellation occurs while streaming. An observed error
+from that stream does not mask the abort.
+
+## Distinguish stream events from failed calls
+
+A provider error can be followed by more output and a valid finish. The error
+is still observable in `FullStream` and `OnError`. If the step recovers and the
+invocation succeeds, `Err()` is nil and `GenerateText` and `Agent.Generate`
+return the result. A native failed finish is not recovery, even when its
+projected reason is `length`; a fatal stream processing error is never cleared
+by a later finish. Failed steps cannot start new tool execution or another
+model call.
+
+When migrating code that used `Err()` or a collecting call to detect every
+provider error event, use `StreamText` and inspect the error events or
+`OnError` instead. This does not replay the stream and does not change browser
+error handling. The default UI stream continues to mask provider diagnostics.
 
 ## Avoid stacked retries
 

@@ -101,14 +101,14 @@ func TestDoStream_SSEEventLimit(t *testing.T) {
 			parts := collectStreamParts(result)
 			require.Equal(t, int32(1), closes.Load())
 			var gotText strings.Builder
-			var failures []*provider.APICallError
+			var failures []provider.StreamPart
 			var toolInputParts []provider.StreamPartType
 			for _, part := range parts {
 				switch part.Type {
 				case provider.PartTextDelta:
 					gotText.WriteString(part.Delta)
 				case provider.PartError:
-					failures = append(failures, part.APICallError)
+					failures = append(failures, part)
 				case provider.PartToolInputStart, provider.PartToolInputEnd:
 					require.Equal(t, "t1", part.ID)
 					toolInputParts = append(toolInputParts, part.Type)
@@ -127,9 +127,12 @@ func TestDoStream_SSEEventLimit(t *testing.T) {
 			require.NotNil(t, last.FinishReason)
 			if tc.wantFailure {
 				require.Len(t, failures, 1)
-				require.ErrorIs(t, failures[0], sse.ErrEventTooLarge)
-				require.False(t, failures[0].IsRetryable)
-				require.Empty(t, failures[0].ResponseBody)
+				require.Equal(t, provider.StreamFatalFailure, failures[0].Disposition)
+				apiErr := failures[0].APICallError
+				require.ErrorIs(t, apiErr, sse.ErrEventTooLarge)
+				require.False(t, apiErr.IsRetryable)
+				require.Equal(t, &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}, apiErr.Stream)
+				require.Empty(t, apiErr.ResponseBody)
 				require.Equal(t, provider.FinishReasonError, last.FinishReason.Unified)
 			} else {
 				require.Empty(t, failures)

@@ -27,7 +27,9 @@ func Error() *provider.APICallError {
 
 // Part returns a terminal error part carrying Error.
 func Part() provider.StreamPart {
-	return provider.StreamPart{Type: provider.PartError, APICallError: Error()}
+	err := Error()
+	err.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
+	return provider.StreamPart{Type: provider.PartError, Disposition: provider.StreamFatalFailure, APICallError: err}
 }
 
 // Is reports whether err matches ErrPanic. It reports false when a method in

@@ -158,12 +158,17 @@ func safeHostedToolCause(err error) error {
 }
 
 func (d *hostedToolDiagnostics) safeAPIError(err *provider.APICallError) *provider.APICallError {
+	var details *provider.StreamErrorDetails
+	if err.Stream != nil {
+		details = &provider.StreamErrorDetails{Origin: err.Stream.Origin, StatusCode: err.Stream.StatusCode, IsRetryable: err.Stream.IsRetryable}
+	}
 	return provider.NewAPICallError(provider.APICallErrorOptions{
 		Message:         hostedToolRequestFailed,
 		StatusCode:      err.StatusCode,
 		IsRetryable:     &err.IsRetryable,
 		ResponseHeaders: d.safeHeaders(err.ResponseHeaders),
 		Data:            safeHostedToolErrorCode(err),
+		Stream:          details,
 		Cause:           safeHostedToolCause(err),
 	})
 }

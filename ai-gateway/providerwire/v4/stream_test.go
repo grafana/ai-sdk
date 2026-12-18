@@ -1092,6 +1092,65 @@ func TestInvocation_StreamCurrentErrors(t *testing.T) {
 	assert.Zero(t, second.callCount())
 }
 
+func TestInvocation_StreamDiagnosticsPreservePublicProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name, envelope, nativeType, nativeCode string
+		status, streamStatus                   int
+		code                                   errorCode
+	}{
+		{"compatible inferred 429", `{"message":"busy","type":"rate_limit","code":"429"}`, "rate_limit", `"429"`, 0, 429, "provider_error"},
+		{"anthropic selected scalar data", `{"type":"error","error":{"message":"busy","type":"overloaded_error","code":"busy_code","data":"details-canary"}}`, "overloaded_error", `"busy_code"`, 529, 418, "overloaded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serve := func(details *provider.StreamErrorDetails) (errorResponse, []string) {
+				api := provider.NewAPICallError(provider.APICallErrorOptions{
+					Message: "busy", StatusCode: tc.status, Data: json.RawMessage(tc.envelope), Stream: details,
+				})
+				first := &recordingModel{stream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+					failure := provider.StreamPart{Type: provider.PartError, APICallError: api}
+					finish := finishPart()
+					if details != nil {
+						failure.Disposition = provider.StreamFatalFailure
+						finish.Disposition = provider.StreamNativeFailedFinish
+					}
+					return &provider.StreamResult{Stream: makeStream(failure, finish)}, nil
+				}}
+				second := &recordingModel{}
+				response := invocationHarness(t, testLimits(), first, second).serve(streamRequest(`{"prompt":[]}`))
+				require.Equal(t, http.StatusOK, response.Code)
+				body := response.Body.String()
+				requireStreamBodyMatchesSchema(t, body)
+				assert.NotContains(t, body, "details-canary")
+				assert.NotContains(t, body, "disposition")
+				assert.Zero(t, second.callCount())
+				frames := strings.Split(strings.TrimSuffix(body, "\n\n"), "\n\n")
+				require.Len(t, frames, 3)
+				var result errorResponse
+				require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(frames[1], "data: ")), &result))
+				return result, frames
+			}
+			before, beforeFrames := serve(nil)
+			after, afterFrames := serve(&provider.StreamErrorDetails{
+				Origin: provider.StreamErrorProvider, Message: "details-canary", Type: new(tc.nativeType),
+				Code: json.RawMessage(tc.nativeCode), StatusCode: tc.streamStatus, IsRetryable: true, Data: json.RawMessage(`"details-canary"`),
+			})
+			for i := range beforeFrames {
+				assert.JSONEq(t, strings.TrimPrefix(beforeFrames[i], "data: "), strings.TrimPrefix(afterFrames[i], "data: "))
+			}
+			assert.Equal(t, tc.code, after.Error.Code)
+			assert.Equal(t, before.Error.StatusCode, after.Error.StatusCode)
+			assert.Equal(t, before.Error.Retryable, after.Error.Retryable)
+			require.NotNil(t, before.Error.Data)
+			require.NotNil(t, after.Error.Data)
+			require.NotNil(t, after.Error.Data.NativeError)
+			assert.Equal(t, before.Error.Data.NativeError, after.Error.Data.NativeError)
+			assert.Equal(t, "busy", after.Error.Data.NativeError.Message)
+			assert.Equal(t, tc.nativeType, after.Error.Data.NativeError.Type)
+			assert.JSONEq(t, tc.nativeCode, string(after.Error.Data.NativeError.Code))
+		})
+	}
+}
+
 func TestInvocation_CanceledLateDirectSetup(t *testing.T) {
 	entered := make(chan struct{})
 	first := &recordingModel{stream: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {

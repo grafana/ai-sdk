@@ -26,6 +26,7 @@ type messageStreamItem struct {
 	// errorFrame marks an Anthropic error event: it is reported and reading
 	// continues, unlike transport and decoding failures which end the stream.
 	errorFrame bool
+	decodeErr  bool
 	rawValue   json.RawMessage
 	hasRaw     bool
 	frameBytes int
@@ -88,6 +89,7 @@ func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw 
 				var event sdk.BetaRawMessageStreamEventUnion
 				if err := json.Unmarshal(frame.Data, &event); err != nil {
 					item.err = fmt.Errorf("anthropic: decoding stream event: %w", err)
+					item.decodeErr = true
 				} else {
 					item.event = &event
 				}
