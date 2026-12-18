@@ -23,7 +23,13 @@ model := openaicompatible.New(
 ```
 
 Add `WithAPIKey` when the endpoint requires bearer authentication. It is
-optional so local servers do not need dummy credentials.
+optional so local servers do not need dummy credentials. When your application
+rotates a key, configure
+[`WithAPIKeyFunc`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/openai-compatible#WithAPIKeyFunc)
+instead. The callback receives the request context on every attempt, including
+retries. If the callback fails or returns an empty key, the model does not send
+the request. When a callback is configured, it supplies Authorization even if
+a static or call header also sets it.
 
 The base URL normally includes `/v1`; the provider adds the Chat Completions
 path. Set a stable provider name so logs and metrics identify the actual

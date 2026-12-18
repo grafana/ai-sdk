@@ -41,18 +41,23 @@ var (
 var vertexLocationPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 
 type model struct {
-	client       anthropic.Client
-	modelID      string
-	providerName string
-	resolveModel func(string) string
-	requestOpts  []option.RequestOption
-	generateID   func() string
-	capabilities providerCapabilities
-	httpClient   *http.Client
+	client        anthropic.Client
+	modelID       string
+	providerName  string
+	resolveModel  func(string) string
+	requestOpts   []option.RequestOption
+	authTokenFunc func(context.Context) (string, error)
+	generateID    func() string
+	capabilities  providerCapabilities
+	httpClient    *http.Client
 }
 
 // New creates a LanguageModel for the direct Anthropic API.
 func New(apiKey, modelID string, opts ...Option) provider.LanguageModel {
+	return newDirectModel(modelID, option.WithHeader("X-Api-Key", apiKey), opts...)
+}
+
+func newDirectModel(modelID string, auth option.RequestOption, opts ...Option) *model {
 	m := &model{
 		requestOpts:  []option.RequestOption{option.WithQueryDel("beta")},
 		modelID:      modelID,
@@ -66,7 +71,7 @@ func New(apiKey, modelID string, opts ...Option) provider.LanguageModel {
 	}
 	m.client = anthropic.NewClient(m.clientOptions(
 		option.WithoutEnvironmentDefaults(),
-		option.WithHeader("X-Api-Key", apiKey),
+		auth,
 		option.WithHeader("anthropic-version", anthropicAPIVersion),
 	)...)
 	return m
@@ -315,8 +320,13 @@ func (m *model) DoStream(ctx context.Context, params provider.CallOptions) (*pro
 	}
 	requestOpts = append(requestOpts, option.WithMiddleware(captureRequestBody(&requestBody)), option.WithJSONSet("stream", true))
 	streamCtx, cancel := context.WithCancel(ctx)
-	if err := m.client.Post(streamCtx, "v1/messages?beta=true", p, &response, requestOpts...); err != nil {
+	var credentialFailure error
+	requestOpts = m.withAuthToken(requestOpts, cancel, &credentialFailure)
+	if err := m.client.Post(streamCtx, "v1/messages?beta=true", p, &response, requestOpts...); err != nil || credentialFailure != nil {
 		cancel()
+		if credentialFailure != nil {
+			return nil, credentialFailure
+		}
 		return nil, wrapInitialStreamError(err, p)
 	}
 	items := pumpMessageStream(streamCtx, response, params.IncludeRawChunks)
@@ -356,7 +366,17 @@ func (m *model) DoGenerate(ctx context.Context, params provider.CallOptions) (*p
 	requestOpts = append(requestOpts, m.requestOptions(br, params.Headers)...)
 	requestOpts = append(requestOpts, option.WithMiddleware(captureRequestBody(&requestBody)), option.WithResponseInto(&response))
 
+	var credentialFailure error
+	if m.authTokenFunc != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		requestOpts = m.withAuthToken(requestOpts, cancel, &credentialFailure)
+	}
 	msg, err := m.client.Beta.Messages.New(ctx, p, requestOpts...)
+	if credentialFailure != nil {
+		return nil, credentialFailure
+	}
 	if err != nil {
 		return nil, wrapAPIError(err, "", p)
 	}
