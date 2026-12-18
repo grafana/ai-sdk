@@ -326,7 +326,7 @@ describe("candidate-source workflow gates", () => {
     const action = readFileSync(resolve(root, ".github/actions/cache-go/action.yml"), "utf8");
     const cacheDocument = parseDocument(action);
     assert.deepEqual(cacheDocument.errors, []);
-    const cache = cacheDocument.toJS() as { runs: { using: string; steps: Array<{ uses?: string; with?: { key: string; path: string; "restore-keys"?: string } }> } };
+    const cache = cacheDocument.toJS() as { runs: { using: string; steps: Array<{ id: string; run?: string; uses?: string; with?: { key: string; path: string; "restore-keys"?: string } }> } };
     assert.equal(cache.runs.using, "composite");
     const restores = cache.runs.steps.filter((step) => step.uses);
     assert.equal(restores.length, 2);
@@ -336,7 +336,16 @@ describe("candidate-source workflow gates", () => {
       path: "${{ steps.paths.outputs.module-path }}",
       key: "${{ steps.paths.outputs.module-key }}",
     });
-    assert.equal(restores[1]!.with?.["restore-keys"], "${{ steps.paths.outputs.build-prefix }}\n${{ steps.paths.outputs.build-fallback }}\n${{ steps.paths.outputs.seed-prefix }}\n");
+    assert.equal(restores[1]!.with?.key, "${{ steps.paths.outputs.build-key }}");
+    assert.deepEqual(restores[1]!.with?.["restore-keys"]?.trim().split("\n"), [
+      "${{ steps.paths.outputs.build-content-prefix }}",
+      "${{ steps.paths.outputs.build-fallback-content-prefix }}",
+      "${{ steps.paths.outputs.seed-content-prefix }}",
+      "${{ steps.paths.outputs.weekly-key }}",
+      "${{ steps.paths.outputs.build-prefix }}",
+      "${{ steps.paths.outputs.build-fallback }}",
+      "${{ steps.paths.outputs.seed-prefix }}",
+    ]);
     assert.match(action, /hashFiles\('\*\*\/go.mod', '\*\*\/go.sum'\)/);
     assert.match(action, /module-key=\$scope-modules-v3-\$MODULE_INPUTS/);
     assert.match(action, /build_fallback="\$build_base\$BUILD_FLAVOR-"/);
@@ -395,6 +404,59 @@ describe("candidate-source workflow gates", () => {
       const jobSteps = steps(job);
       const producerIndex = jobSteps.findIndex((item) => item.run === checked);
       assert.ok(producerIndex >= 0 && jobSteps.indexOf(step) > producerIndex, job);
+    }
+  });
+
+  it("refreshes each Go build seed after manifest or compiler changes without losing fallback keys", () => {
+    const action = parseDocument(readFileSync(resolve(root, ".github/actions/cache-go/action.yml"), "utf8")).toJS() as {
+      runs: { steps: Array<{ id: string; run?: string }> };
+    };
+    const resolver = action.runs.steps.find(step => step.id === "paths")!.run!;
+    const dir = mkdtempSync(join(tmpdir(), "go-cache-key-"));
+    try {
+      const buildKeys = (hash: string, version: string, week: string, shard = "") => {
+        const output = join(dir, `${hash}-${version}-${week}-${shard}`);
+        const mock = 'go() { case "$2" in GOVERSION) echo "$TEST_GO";; GOMODCACHE) echo /go/mod;; GOCACHE) echo /go/build;; esac; }\n' +
+          'date() { echo "$TEST_WEEK"; }\n';
+        const result = spawnSync("bash", ["-eo", "pipefail", "-c", mock + resolver], { encoding: "utf8", env: {
+          ...process.env, GITHUB_OUTPUT: output, ImageOS: "ubuntu26", RUNNER_SCOPE: "Linux-X64",
+          MODULE_INPUTS: hash, BUILD_FLAVOR: shard ? "race" : "gateway-test-native-race-gatewaytest",
+          BUILD_SHARD: shard, SEED_FLAVOR: shard ? "" : "race", TEST_GO: version, TEST_WEEK: week,
+        } });
+        assert.equal(result.status, 0, result.stderr);
+        return Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map(line => line.split("=", 2)));
+      };
+      const oldHash = "a".repeat(64);
+      const newHash = "b".repeat(64);
+      const current = buildKeys(oldHash, "go1.27.5", "2026-W51");
+      const deps = buildKeys(newHash, "go1.27.5", "2026-W51");
+      const go = buildKeys(oldHash, "go1.27.6", "2026-W51");
+      const next = buildKeys(oldHash, "go1.27.5", "2026-W52");
+      const prefix = "Linux-X64-go1.27.5-ubuntu26-build-v3-gateway-test-native-race-gatewaytest-";
+      assert.equal(current["build-key"], `${prefix}${oldHash}-2026-W51`);
+      assert.equal(deps["build-key"], `${prefix}${newHash}-2026-W51`);
+      assert.equal(current["weekly-key"], `${prefix}2026-W51`);
+      assert.equal(deps["weekly-key"], current["weekly-key"]);
+      assert.notEqual(go["build-prefix"], current["build-prefix"]);
+      assert.notEqual(next["build-key"], current["build-key"]);
+      assert.equal(next["build-content-prefix"], current["build-content-prefix"]);
+      const racePrefix = "Linux-X64-go1.27.5-ubuntu26-build-v3-";
+      assert.equal(deps["seed-content-prefix"], `${racePrefix}race-${newHash}-`);
+      const { shard: shards } = jobs["race-shard"]!.strategy!.matrix as { shard: string[] };
+      const shardKeys = new Set<string>();
+      for (const shard of shards) {
+        const currentShard = buildKeys(oldHash, "go1.27.5", "2026-W51", shard);
+        const updatedShard = buildKeys(newHash, "go1.27.5", "2026-W51", shard);
+        assert.equal(currentShard["build-key"], `${racePrefix}${shard}-race-${oldHash}-2026-W51`);
+        assert.equal(updatedShard["build-key"], `${racePrefix}${shard}-race-${newHash}-2026-W51`);
+        assert.equal(updatedShard["weekly-key"], `${racePrefix}${shard}-race-2026-W51`);
+        assert.equal(updatedShard["build-fallback-content-prefix"], `${racePrefix}race-${newHash}-`);
+        assert.equal(updatedShard["build-fallback"], `${racePrefix}race-`);
+        shardKeys.add(updatedShard["build-key"]);
+      }
+      assert.equal(shardKeys.size, 4);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
