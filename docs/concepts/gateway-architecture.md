@@ -105,7 +105,7 @@ flowchart LR
   setup --> catalogRead
   setup --> appEnabled
   setup -.->|User follows CLI setup link| cliSetup
-  setup -->|Key management with Grafana session and invoke access| host
+  setup -->|Key management and OpenCode/Pi model listing with Grafana session| host
   setup -.->|User copies personal configuration| claude
   setup -.->|User copies config with explicit model IDs| opencode
   host -->|Verified user only| keys
@@ -181,17 +181,17 @@ The Grafana [Connect coding agent page](../guides/connect-coding-agents.md)
 uses the browser's Grafana session to list catalogs and, where issuance is
 available, manage the user's key. Otherwise it accepts only a manually supplied
 service account token. It holds the new or pasted token only on the page and
-produces copyable local configuration. The browser doesn't call model endpoints
-to verify the setup. In Cloud, the page checks whether the Agent Observability
+produces copyable local configuration. The browser doesn't send inference
+requests to verify the setup. In Cloud, the page checks whether the Agent Observability
 app is enabled before offering usage tracking. The recording choice changes
 only local configuration: it marks which producer should record usage and
 adds Pi session hints for Gateway recording. The catalog controls whether
 client recording can replace Gateway recording; neither mode changes the
 credential or inference route.
 
-Claude Code discovers models through the Anthropic model list. OpenCode and Pi
-use the IDs from the browser's existing catalog listing, copied into their
-configuration. All three send inference requests with the token as a bearer
+Claude Code discovers models through the Anthropic model list. For OpenCode
+and Pi, the browser reads that same catalog listing with the signed-in user's
+session and copies the complete list into the configuration. All three send inference requests with the token as a bearer
 credential. See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
 
 The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
