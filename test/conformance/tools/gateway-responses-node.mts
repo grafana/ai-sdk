@@ -5,13 +5,14 @@ import type { DriverInput } from "./gateway-chat-client.mts";
 import { responsesTLSAgent } from "./gateway-responses-tls.mts";
 import { captureResponsesWire } from "./gateway-responses-wire.mts";
 import type { ResponsesCapture } from "./gateway-responses-observation.mts";
+import { captureResponsesTermination, type TerminationMode } from "./gateway-responses-termination-node.mts";
 
-const { baseURL, token, request, certificate } = JSON.parse(readFileSync(0, "utf8")) as DriverInput & { certificate: string };
+const { baseURL, token, request, certificate, termination } = JSON.parse(readFileSync(0, "utf8")) as DriverInput & { certificate: string; termination?: TerminationMode };
 const base = new URL(baseURL);
 assert.ok(base.protocol === "https:" && base.hostname === "127.0.0.1" && base.port && !base.username && !base.password &&
   !/[?#]/.test(baseURL) && token.trim(), "Responses driver requires an HTTPS loopback URL and synthetic token");
 const dispatcher = responsesTLSAgent(readFileSync(certificate));
-try {
+async function captureSuccess() {
   const controller = new AbortController();
   let wire: ReturnType<typeof captureResponsesWire> | undefined;
   let sentRequest: unknown;
@@ -50,7 +51,14 @@ try {
   });
   const calls = final.output.filter(item => item.type === "function_call").map(({ call_id, name, arguments: args }) => ({ call_id, name, arguments: args }));
   if (!wire) throw new Error("Responses SDK did not receive an HTTP response");
-  console.log(JSON.stringify({ events, wire: await wire, interim, final, text: final.output_text, calls, sentRequest }));
+  return { events, wire: await wire, interim, final, text: final.output_text, calls, sentRequest };
+}
+
+try {
+  const capture = termination
+    ? await captureResponsesTermination({ baseURL, token, request }, dispatcher, termination)
+    : await captureSuccess();
+  console.log(JSON.stringify(capture));
 } finally {
   await dispatcher.destroy();
 }

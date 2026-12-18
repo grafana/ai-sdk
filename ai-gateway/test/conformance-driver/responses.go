@@ -48,6 +48,7 @@ func runResponses() error {
 	var in struct {
 		input
 		Certificate string `json:"certificate"`
+		Termination string `json:"termination"`
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
 		return err
@@ -66,24 +67,30 @@ func runResponses() error {
 	httpClient := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	client := openai.NewClient(option.WithBaseURL(in.BaseURL), option.WithAPIKey(in.Token), option.WithMaxRetries(0), option.WithHTTPClient(httpClient))
+	if in.Termination != "" {
+		out, err := observeResponsesTermination(ctx, cancel, client, in.Request, in.Termination)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(out)
+	}
 	out := responsesCapture{Events: []json.RawMessage{}, Interim: []responsesDelta{}, Calls: []responsesCall{}}
-	client := openai.NewClient(option.WithBaseURL(in.BaseURL), option.WithAPIKey(in.Token), option.WithMaxRetries(0), option.WithHTTPClient(httpClient),
-		option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
-			if req.GetBody == nil || out.SentRequest != nil {
-				return nil, errors.New("responses driver requires one outbound JSON request")
-			}
-			body, err := req.GetBody()
-			if err != nil {
-				return nil, err
-			}
-			out.SentRequest, err = io.ReadAll(body)
-			if err := errors.Join(err, body.Close()); err != nil {
-				return nil, err
-			}
-			return next(req)
-		}),
-	)
-	stream := client.Responses.NewStreaming(ctx, responses.ResponseNewParams{}, option.WithRequestBody("application/json", []byte(in.Request)))
+	inspect := option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		if req.GetBody == nil || out.SentRequest != nil {
+			return nil, errors.New("responses driver requires one outbound JSON request")
+		}
+		body, err := req.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		out.SentRequest, err = io.ReadAll(body)
+		if err := errors.Join(err, body.Close()); err != nil {
+			return nil, err
+		}
+		return next(req)
+	})
+	stream := client.Responses.NewStreaming(ctx, responses.ResponseNewParams{}, inspect, option.WithRequestBody("application/json", []byte(in.Request)))
 	for stream.Next() {
 		chunk := stream.Current()
 		out.Events = append(out.Events, json.RawMessage(chunk.RawJSON()))

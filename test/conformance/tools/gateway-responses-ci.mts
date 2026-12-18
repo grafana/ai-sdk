@@ -10,6 +10,9 @@ import { pinnedModule, runGatewayConformance } from "./gateway-conformance.mts";
 import { redactResponsesEvidence, responsesNativeRequests } from "./gateway-responses-inbound.mts";
 import { observeResponses, recordedResponsesOutcome, recordedResponsesTrace, type ResponsesCapture, type ResponsesLeg } from "./gateway-responses-observation.mts";
 import { replayInputFiles } from "./replay.mts";
+import { loadQuota } from "./gateway-responses-terminal-cases.mts";
+import { inspectRequiredTerminalEvidence } from "./gateway-responses-terminal-evidence.mts";
+import { officialClientPin } from "./official-profile.mts";
 
 const tools = import.meta.dirname;
 const fixtureRoot = resolve(tools, "../openai/recorded");
@@ -94,10 +97,7 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
   check(expectedIDs.size > 0 && selected.length === expected.length && isDeepStrictEqual(new Set(selected), expectedIDs), "replay selection differs from required identity set");
   check(empty(report.errors), "replay did not complete cleanly");
 
-  const pins = {
-    "openai-go": pinnedModule(readFileSync(resolve(tools, "../../../ai-gateway/go.mod"), "utf8"), goModule),
-    "openai-node": object(object(readJSON(join(tools, "package.json")), "missing SDK pins").dependencies, "missing SDK pins").openai,
-  };
+  const pins = requiredSDKPins();
   const build = object(object(report.laneEvidence, "missing lane evidence").inbound, "missing build evidence");
   const plugin = list(build.pluginBuildInfo, "missing plugin build info");
   const host = list(build.hostBuildInfo, "missing host build info");
@@ -200,15 +200,29 @@ function candidateSource(env: NodeJS.ProcessEnv) {
   return { revision, runID, attempt, event };
 }
 
+function requiredSDKPins() {
+  return {
+    "openai-go": pinnedModule(readFileSync(resolve(tools, "../../../ai-gateway/go.mod"), "utf8"), goModule),
+    "openai-node": officialClientPin("openai"),
+  };
+}
+
 async function main(output: string, signal: AbortSignal) {
   const candidate = candidateSource(process.env);
   const expected = readInventory();
+  const pins = requiredSDKPins();
+  let terminals = inspectRequiredTerminalEvidence(undefined, { pins });
   const scratch = mkdtempSync(join(tmpdir(), "gateway-responses-ci-"));
   let evidence: ReturnType<typeof verifyResponsesEvidence> | undefined;
   let diagnostic: string | undefined;
   try {
-    const result = await runGatewayConformance(["--lane", requiredFilter.lane, "--backend", requiredFilter.nativeBackend, "--output", scratch], signal);
+    const result = await runGatewayConformance(["--lane", requiredFilter.lane, "--backend", requiredFilter.nativeBackend, "--output", scratch], signal, { requiredResponsesTerminals: true });
+    let terminalReport: unknown;
+    try { terminalReport = readJSON(join(result.output, "responses-terminals.json")); }
+    catch { check(signal.aborted, "required Responses terminal group evidence is absent"); }
+    if (terminalReport !== undefined) terminals = inspectRequiredTerminalEvidence(terminalReport, { pins, input: loadQuota(resolve(tools, "..")).provenance });
     check(!signal.aborted, "Responses replay canceled");
+    check(terminals.status === "passed", "required Responses terminal group failed; see terminal diagnostics");
     check(result.passed, "Responses replay failed; see row status above");
     evidence = verifyResponsesEvidence({ report: readJSON(join(result.output, "report.json")),
       readRow: name => readJSON(join(result.output, name)), expected, revision: candidate.revision });
@@ -220,9 +234,9 @@ async function main(output: string, signal: AbortSignal) {
   }
   if (signal.aborted) diagnostic ??= "Responses replay canceled";
   writeFileSync(output, JSON.stringify({ version: 1, candidate, filter: requiredFilter, profiles: [backend],
-    expectedRows: expected.map(row => row.id), status: diagnostic ? "failed" : "passed", diagnostic, ...(!diagnostic && evidence) }, null, 2) + "\n", { flag: "wx" });
+    expectedRows: expected.map(row => row.id), status: diagnostic ? "failed" : "passed", diagnostic, terminals, ...(!diagnostic && evidence) }, null, 2) + "\n", { flag: "wx" });
   if (diagnostic) throw new InvalidEvidence(diagnostic);
-  console.log(`Verified ${expected.length} recorded Responses rows for ${candidate.revision}.`);
+  console.log(`Verified ${expected.length} recorded Responses rows and ${terminals.rows.length} terminal rows for ${candidate.revision}.`);
 }
 
 if (import.meta.main) {
