@@ -13,6 +13,8 @@ import (
 // message history, including approval-generated tool messages produced before
 // the first model call.
 type GenerateTextResult struct {
+	// StoppedBy explains why the invocation ended its tool loop.
+	StoppedBy        StoppedBy
 	Text             string
 	Reasoning        []ReasoningOutput
 	ToolCalls        []ToolCall
@@ -60,6 +62,7 @@ func GenerateText(ctx context.Context, model provider.LanguageModel, opts ...Gen
 
 func streamResultToGenerateResult(result *StreamTextResult, timeoutWarnings []provider.Warning) *GenerateTextResult {
 	return &GenerateTextResult{
+		StoppedBy:        result.stoppedBy,
 		Text:             result.Text(),
 		Reasoning:        result.Reasoning(),
 		ToolCalls:        result.ToolCalls(),

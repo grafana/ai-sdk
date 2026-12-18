@@ -44,6 +44,9 @@ func (StreamFinishStep) textStreamPart() {}
 
 // StreamFinish signals the end of the entire StreamText orchestration.
 type StreamFinish struct {
+	// StoppedBy explains why the invocation ended its tool loop.
+	// It is empty on error sentinels emitted before normal finalization.
+	StoppedBy    StoppedBy
 	FinishReason provider.FinishReason
 	TotalUsage   *provider.Usage
 }
