@@ -54,7 +54,7 @@ export function createAgentRecorder(input: AgentRun, key: string, signal: AbortS
         check(bytes.length <= maxRequestBytes && bytes.toString("base64") === body, "invalid agent request bytes");
         const request = { method: method as HTTPMethod, path: path as string, headers: selectHeaders(headers as Record<string, string>, k => clientHeaders.has(k)), body: utf8.decode(bytes) };
         check(!request.body.startsWith("\uFEFF"), "agent request has a UTF-8 BOM");
-        screenPublic(request, secrets);
+        screenPublic(request, secrets, "request");
         let outputTokenCap: number | null | undefined;
         if (method === "POST") {
           const json: unknown = JSON.parse(request.body);
@@ -86,7 +86,7 @@ export function createAgentRecorder(input: AgentRun, key: string, signal: AbortS
         const framing = method === "HEAD" || status === 204 ? "empty" : content === "text/event-stream" ? "sse" : "json";
         check(framing !== "json" || content === "application/json", "native response used an unapproved media type");
         const received = await readBytes(native, responseLimit);
-        screenPublic(http, secrets);
+        screenPublic(http, secrets, "response", "$.http");
         screenHTTPBody(api, framing, status, received, false, secrets, false);
         const exchange = { request, http, framing, outputTokenCap, bytes: received } as const;
         pending.set(id, exchange);

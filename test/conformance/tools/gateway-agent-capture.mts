@@ -192,7 +192,7 @@ async function main(operator: AbortSignal) {
       planSHA256: plan.digest, ...(agent === "codex" ? { codexSandboxMode } : {}), observation, inputs, http: exchanges.map(exchange => ({ ...exchange.http,
         ...(exchange.outputTokenCap !== undefined ? { outputTokenCap: exchange.outputTokenCap } : {}) })) };
     const requests = exchanges.map(exchange => JSON.stringify(exchange.request)).join("\n") + "\n";
-    screenPublic({ metadata, requests }, secrets);
+    screenPublic({ metadata, requests }, secrets, "publication");
     await publishAgentRecording(plan, [{ name: openRouter ? `${agent}-openrouter` : agent, files: { "agent.json": JSON.stringify(metadata, null, 2) + "\n", "requests.jsonl": requests,
       ...Object.fromEntries(inputs.map((file, i) => [file, exchanges[i].bytes])) } }], operator);
     console.log(`${agent}: saved ${exchanges.length} exchange(s); agent exit ${observation.exit}, task marker ${observation.marker ? "observed" : "not observed"}.`);

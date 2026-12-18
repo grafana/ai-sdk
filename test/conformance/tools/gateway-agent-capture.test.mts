@@ -85,10 +85,14 @@ test("agent capture refuses unknown targets, unexpected keys, excess tokens and 
     [{ ...call, body: encoded('{"model":"claude-main","container":"old-context"}') }, /stateless recording boundary/],
     [{ ...call, body: encoded('{"model":"claude-main","messages":[{"role":"user","content":[{"type":"tool_addition","tools":[{"type":"web_search_20260209","name":"web_search"}]}]}]}') }, /inline tool definitions/],
     [{ ...call, body: encoded('\uFEFF{"model":"claude-main"}') }, /UTF-8 BOM/],
+    [{ ...call, body: encoded(JSON.stringify({ model: "claude-main", messages: [{ content: input.dummy }] })) },
+      { message: "recording failed sensitive-content screening (request, configured-secret, $.body.messages[0].content)" }],
   ] as const) await assert.rejects(start().forward(frame), error);
   assert.equal(uploads, 0);
   const recorder = start();
-  await assert.rejects(recorder.forward(call), /sensitive-content screening/);
+  await assert.rejects(recorder.forward(call), {
+    message: "recording failed sensitive-content screening (response, configured-secret, $.body.error)",
+  });
   assert.equal(uploads, 1);
   assert.throws(() => recorder.finish(), /complete admitted/);
 });

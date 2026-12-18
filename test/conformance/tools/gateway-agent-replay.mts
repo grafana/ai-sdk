@@ -48,7 +48,7 @@ export function loadAgentCapture(directory: string) {
     .map(line => requestShape.parse(JSON.parse(line)));
   check(requests.length === metadata.observation.requests && requests.length === metadata.inputs.length && requests.length === metadata.http.length,
     "agent capture exchange counts differ");
-  screenPublic({ metadata, requests });
+  screenPublic({ metadata, requests }, undefined, "publication");
   const exchanges = requests.map((request, index) => {
     const filename = metadata.inputs[index];
     const framing = z.enum(["empty", "json", "sse"]).parse(filename.split(".").at(-1));
