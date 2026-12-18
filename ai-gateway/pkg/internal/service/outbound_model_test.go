@@ -5,17 +5,21 @@ package service
 import (
 	"context"
 	"crypto/x509"
-	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
+	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -63,27 +67,171 @@ func TestAnthropicModel_HardenedResponseBoundaries(t *testing.T) {
 			}))
 			defer server.Close()
 			model := hardenedTestModel(t, server, 128, time.Second, "anthropic")
-			_, err := model.DoGenerate(context.Background(), modelTestOptions())
-			require.Error(t, err)
-			assert.True(t, errors.Is(err, outbound.ErrResponseTooLarge) || strings.Contains(err.Error(), "response exceeds byte limit"))
+			result, err := model.DoGenerate(context.Background(), modelTestOptions())
+			assert.Nil(t, result)
+			require.ErrorIs(t, err, outbound.ErrResponseTooLarge)
+		})
+	}
+}
+
+func TestAnthropicModel_HardenedErrorStatus(t *testing.T) {
+	const errorBody = `{"type":"error","error":{"type":"api_error","message":"provider unavailable"}}`
+	for _, name := range []string{"direct", "foundry", "vertex"} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			padding := [...]string{"  ", " ", ""}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/token" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"access_token":"synthetic","token_type":"Bearer","expires_in":3600}`)
+					return
+				}
+				if name == "vertex" {
+					assert.Equal(t, "Bearer synthetic", r.Header.Get("Authorization"))
+				} else {
+					assert.Equal(t, "fixture-key", r.Header.Get("X-Api-Key"))
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, errorBody+padding[(requests.Add(1)-1)%3])
+			}))
+			defer server.Close()
+			client, err := outbound.NewModelClient(time.Second, int64(len(errorBody)+1))
+			require.NoError(t, err)
+			settings := nativemodel.Config{APIKey: "fixture-key", BaseURL: server.URL}
+			var model provider.LanguageModel
+			switch name {
+			case "direct":
+				model = nativemodel.NewAnthropic(settings, "claude-sonnet-4-6", client)
+			case "foundry":
+				model, err = nativemodel.NewFoundry(settings, "claude-sonnet-4-6", "fixture-deployment", client)
+			case "vertex":
+				base := client.Transport
+				client.Transport = selectionTransport(func(r *http.Request) (*http.Response, error) {
+					local := r.Clone(r.Context())
+					if r.URL.Host == "oauth2.googleapis.com" {
+						local.URL.Path = "/token"
+					}
+					local.URL.Scheme, local.URL.Host = "http", server.Listener.Addr().String()
+					return base.RoundTrip(local)
+				})
+				account := config.ResolvedVertex{Auth: config.VertexServiceAccount, Project: "fixture", Location: "global", ServiceAccountKey: vertexFixtureKey(t, "fixture@example.test")}
+				model, err = nativemodel.NewVertex(t.Context(), account, config.VertexPublisherAnthropic, "claude-sonnet-4-6", client)
+			}
+			require.NoError(t, err)
+
+			for _, stream := range []bool{false, true} {
+				call := func() error {
+					if stream {
+						result, err := model.DoStream(t.Context(), modelTestOptions())
+						assert.Nil(t, result)
+						return err
+					}
+					result, err := model.DoGenerate(t.Context(), modelTestOptions())
+					assert.Nil(t, result)
+					return err
+				}
+				assert.ErrorIs(t, call(), outbound.ErrResponseTooLarge, "stream=%t", stream)
+				for _, boundary := range []string{"exact", "under"} {
+					var apiErr *provider.APICallError
+					require.ErrorAs(t, call(), &apiErr, "stream=%t boundary=%s", stream, boundary)
+					assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+					assert.JSONEq(t, errorBody, apiErr.ResponseBody)
+					assert.True(t, apiErr.IsRetryable)
+				}
+			}
+			assert.EqualValues(t, 6, requests.Load())
+		})
+	}
+}
+
+func TestAnthropicModel_HardenedErrorReadFailureFallback(t *testing.T) {
+	const body = `{"type":"error","error":{"type":"authentication_error","message":"not authorized"}}`
+	for _, tc := range []struct {
+		name        string
+		interrupted bool
+	}{
+		{name: "interrupted", interrupted: true},
+		{name: "complete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if tc.interrupted {
+					w.Header().Set("Content-Length", fmt.Sprint(len(body)+1))
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			primary := hardenedTestModel(t, server, int64(len(body)+2), time.Second, "anthropic")
+			backupResult := &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "backup"}}}
+			backup := &observabilityTestModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+				return backupResult, nil
+			}}
+			chain, err := composeCandidates([]provider.LanguageModel{primary, backup}, []config.Primary{{Model: "primary"}, {Model: "backup"}}, nil)
+			require.NoError(t, err)
+			var attempts []fallback.Attempt
+			ctx := fallback.WithAttemptObserver(t.Context(), func(_ context.Context, attempt fallback.Attempt) {
+				attempts = append(attempts, attempt)
+			})
+			result, err := chain.DoGenerate(ctx, modelTestOptions())
+			require.NotEmpty(t, attempts)
+			if tc.interrupted {
+				require.ErrorIs(t, attempts[0].Err, io.ErrUnexpectedEOF)
+				assert.NotErrorIs(t, attempts[0].Err, outbound.ErrResponseTooLarge)
+				assert.Equal(t, execution.CategoryInternal, execution.ClassifyProvider(attempts[0].Err))
+				assert.True(t, attempts[0].WillFallback)
+				require.NoError(t, err)
+				assert.Equal(t, backupResult, result)
+				return
+			}
+			var apiErr *provider.APICallError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, http.StatusUnauthorized, apiErr.StatusCode)
+			assert.JSONEq(t, body, apiErr.ResponseBody)
+			assert.False(t, apiErr.IsRetryable)
+			assert.False(t, attempts[0].WillFallback)
+			assert.Len(t, attempts, 1)
+			assert.Nil(t, result)
 		})
 	}
 }
 
 func TestAnthropicModel_HardenedTimeoutAndUnboundedStream(t *testing.T) {
-	t.Run("response-header timeout", func(t *testing.T) {
-		release := make(chan struct{})
+	t.Run("stream header timeout allows fallback within deadline", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
-			select {
-			case <-request.Context().Done():
-			case <-release:
-			}
+			_, _ = io.Copy(io.Discard, request.Body)
+			<-request.Context().Done()
 		}))
-		model := hardenedTestModel(t, server, 1024, 50*time.Millisecond, "anthropic")
-		_, err := model.DoGenerate(context.Background(), modelTestOptions())
-		require.Error(t, err)
-		close(release)
-		server.Close()
+		t.Cleanup(server.Close)
+		primary := hardenedTestModel(t, server, 1024, 50*time.Millisecond, "anthropic")
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		backup := &observabilityTestModel{stream: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
+			got, _ := ctx.Deadline()
+			assert.Equal(t, deadline, got)
+			assert.NoError(t, ctx.Err())
+			return fallbackParts(provider.StreamPart{Type: provider.PartTextDelta, Delta: "backup"}), nil
+		}}
+		chain, err := composeCandidates([]provider.LanguageModel{primary, backup}, []config.Primary{{Model: "primary"}, {Model: "backup"}}, nil)
+		require.NoError(t, err)
+		var attempts []fallback.Attempt
+		ctx = fallback.WithAttemptObserver(ctx, func(_ context.Context, attempt fallback.Attempt) {
+			attempts = append(attempts, attempt)
+		})
+		result, err := chain.DoStream(ctx, modelTestOptions())
+		require.NoError(t, err)
+		var text string
+		for part := range result.Stream {
+			text += part.Delta
+		}
+		assert.Equal(t, "backup", text)
+		require.Len(t, attempts, 2)
+		assert.True(t, attempts[0].WillFallback)
+		assert.ErrorContains(t, attempts[0].Err, "timeout awaiting response headers")
+		assert.Equal(t, execution.CategoryTimeout, execution.ClassifyProvider(attempts[0].Err))
 	})
 
 	t.Run("stream above the response bound", func(t *testing.T) {

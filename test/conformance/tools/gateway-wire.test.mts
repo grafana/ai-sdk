@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import { loadConfig } from "./common.mts";
 import { executeWireRow, prepareWireRoutes } from "./gateway.mts";
@@ -48,22 +49,40 @@ test("ProviderWire distinguishes absent native evidence, malformed SDK output, a
     fs.appendFileSync(${JSON.stringify(operations)}, input.operation + '\\n');
     process.stdout.write(input.operation === 'execute'
       ? input.modelID === 'valid' ? JSON.stringify({chunks: [], usage: []}) : ${JSON.stringify(output)}
-      : JSON.stringify(['request count mismatch: expected 2, got ' + input.requests.length]));
+      : JSON.stringify(input.requests.length === 1 ? [] : ['request count mismatch: expected 2, got ' + input.requests.length]));
   `, { mode: 0o700 });
 
-  for (const scenario of ["malformed", "snapshot-lost", "missing", "canceled", "canceled-after-activation", "provider-rejection", "replay-activation-failed"] as const) {
-    await t.test(scenario, async () => {
+  const phases = {
+    completed: { replayActivateMs: 11, sdkChildMs: 1, replayDeactivateMs: 21, comparisonMs: 1 },
+    malformed: { replayActivateMs: 11, sdkChildMs: 1, replayDeactivateMs: 21 },
+    "snapshot-lost": { replayActivateMs: 11, sdkChildMs: 1, replayDeactivateMs: 21 },
+    missing: { replayActivateMs: 11, replayDeactivateMs: 21 },
+    canceled: {},
+    "canceled-after-activation": { replayActivateMs: 11, replayDeactivateMs: 21 },
+    "provider-rejection": { comparisonMs: 1 },
+    "replay-activation-failed": { replayActivateMs: 11 },
+  } as const;
+  for (const scenario of Object.keys(phases) as (keyof typeof phases)[]) {
+    await t.test(scenario, async t => {
       rmSync(operations, { force: true });
+      let now = 0;
+      t.mock.method(performance, "now", () => now++);
       const controller = new AbortController();
       const visited: string[] = [];
       const activate = async () => {
         visited.push("activate");
+        now += 10;
         if (scenario === "replay-activation-failed") throw new Error("replay control closed");
         if (scenario === "canceled-after-activation") controller.abort(new Error("canceled after replay activation"));
       };
       const deactivate = async (): Promise<ReplaySession> => {
         visited.push("deactivate");
+        now += 20;
         if (scenario === "malformed" || scenario === "snapshot-lost") throw new Error("deactivate failed");
+        if (scenario === "completed") {
+          const native = { method: "POST", path: "/fixture", headers: {}, body: {}, bodyJSON: "{}" };
+          return { requestCount: 1, requests: [native], errors: [] };
+        }
         return { requestCount: 0, requests: [], errors: ["replay consumed 0 of 2 inputs"] };
       };
       let evidence: Awaited<ReturnType<typeof executeWireRow>> | undefined;
@@ -77,15 +96,21 @@ test("ProviderWire distinguishes absent native evidence, malformed SDK output, a
               execution.stage = "provider-setup";
               throw new Error("provider configuration rejected");
             }
-            return { activate, deactivate, baseURL: "http://127.0.0.1", token, modelID: scenario === "snapshot-lost" ? "valid" : "fixture" };
+            return { activate, deactivate, baseURL: "http://127.0.0.1", token, modelID: scenario === "snapshot-lost" || scenario === "completed" ? "valid" : "fixture" };
           }, [sharedSecret]);
         },
       });
       assert.ok(evidence);
-      assert.equal("capture" in evidence, scenario === "snapshot-lost");
-      assert.equal(result.invoked, scenario === "malformed" || scenario === "snapshot-lost");
+      assert.deepEqual(evidence.timings, phases[scenario]);
+      assert.equal("capture" in evidence, scenario === "snapshot-lost" || scenario === "completed");
+      assert.equal(result.invoked, scenario === "malformed" || scenario === "snapshot-lost" || scenario === "completed");
       const attempted = existsSync(operations) ? readFileSync(operations, "utf8") : "";
-      if (scenario === "malformed") {
+      if (scenario === "completed") {
+        assert.equal(attempted, "execute\ncompare\n");
+        assert.deepEqual(visited, ["activate", "deactivate"]);
+        assert.equal(result.outcome, "passed");
+        assert.deepEqual(result.errors, []);
+      } else if (scenario === "malformed") {
         assert.equal(attempted, "execute\n");
         assert.deepEqual(visited, ["activate", "deactivate"]);
         assert.equal(result.outcome, "failed");

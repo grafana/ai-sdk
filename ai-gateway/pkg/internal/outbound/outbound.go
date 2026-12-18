@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,9 +32,8 @@ var (
 	ErrResponseTooLarge = errors.New("gateway outbound: response exceeds byte limit")
 )
 
-// NewModelClient returns the shared model client. It rejects redirects and
-// limits response headers and decoded bodies, with a provider-specific
-// exception for incrementally decoded event streams.
+// NewModelClient returns the shared model client. It rejects redirects, limits
+// decoded non-stream bodies, and caps the header wait unless marked unary.
 func NewModelClient(headerTimeout time.Duration, responseBytes int64) (*http.Client, error) {
 	if headerTimeout <= 0 {
 		return nil, fmt.Errorf("gateway outbound: timeout must be positive")
@@ -42,13 +42,17 @@ func NewModelClient(headerTimeout time.Duration, responseBytes int64) (*http.Cli
 		return nil, fmt.Errorf("gateway outbound: response byte limit must be positive")
 	}
 	return &http.Client{
-		Transport:     &boundedTransport{base: newTransport(headerTimeout), bedrock: newHTTP1Transport(headerTimeout), limit: responseBytes},
+		Transport: &boundedTransport{
+			base:    modelTransports{stream: newTransport(headerTimeout), unary: newTransport(0)},
+			bedrock: modelTransports{stream: newHTTP1Transport(headerTimeout), unary: newHTTP1Transport(0)},
+			limit:   responseBytes,
+		},
 		CheckRedirect: rejectRedirect,
 	}, nil
 }
 
-// NewProbeTransport uses the model transport's proxy and timeout policy, but
-// disables connection reuse and HTTP/2 so a failed request is not replayed.
+// NewProbeTransport uses the streaming transport's proxy and timeout policy,
+// but disables connection reuse and HTTP/2 so a failed request is not replayed.
 // The caller owns the probe's deadline and decoded response byte limit.
 func NewProbeTransport(headerTimeout time.Duration) *http.Transport {
 	transport := newHTTP1Transport(headerTimeout)
@@ -102,10 +106,35 @@ func rejectRedirect(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+type modelTransports struct {
+	stream http.RoundTripper
+	unary  http.RoundTripper
+}
+
 type boundedTransport struct {
-	base    http.RoundTripper
-	bedrock *http.Transport
+	base    modelTransports
+	bedrock modelTransports
 	limit   int64
+}
+
+type unaryRequestKey struct{}
+
+// WithUnaryRequest marks a unary inference request bounded by its context.
+func WithUnaryRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unaryRequestKey{}, true)
+}
+
+type errorResponseReadKey struct{}
+
+// TrackErrorResponseRead returns the read error from the current HTTP error response, if any.
+func TrackErrorResponseRead(ctx context.Context) (context.Context, func() error) {
+	readError := new(atomic.Pointer[error])
+	return context.WithValue(ctx, errorResponseReadKey{}, readError), func() error {
+		if err := readError.Load(); err != nil {
+			return *err
+		}
+		return nil
+	}
 }
 
 type bedrockRequestKey struct{}
@@ -128,6 +157,10 @@ func WithMantleRequest(ctx context.Context, endpoint string, stream bool, onSign
 }
 
 func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	readError, _ := request.Context().Value(errorResponseReadKey{}).(*atomic.Pointer[error])
+	if readError != nil {
+		readError.Store(nil)
+	}
 	marker, bedrock := request.Context().Value(bedrockRequestKey{}).(bedrockRequest)
 	base := transport.base
 	if bedrock {
@@ -144,7 +177,11 @@ func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Respo
 		request.GetBody = nil
 		base = transport.bedrock
 	}
-	response, err := base.RoundTrip(request)
+	roundTripper := base.stream
+	if request.Context().Value(unaryRequestKey{}) == true {
+		roundTripper = base.unary
+	}
+	response, err := roundTripper.RoundTrip(request)
 	if err != nil {
 		return response, err
 	}
@@ -164,7 +201,11 @@ func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Respo
 		}
 	}
 	if response.Body != nil && !stream {
-		response.Body = &boundedBody{body: response.Body, remaining: transport.limit}
+		body := &boundedBody{body: response.Body, remaining: transport.limit}
+		if response.StatusCode >= http.StatusBadRequest {
+			body.errorResponseRead = readError
+		}
+		response.Body = body
 	}
 	return response, nil
 }
@@ -196,12 +237,21 @@ func (marker bedrockRequest) matches(request *http.Request) bool {
 }
 
 type boundedBody struct {
-	body      io.ReadCloser
-	remaining int64
-	overflow  bool
+	body              io.ReadCloser
+	remaining         int64
+	overflow          bool
+	errorResponseRead *atomic.Pointer[error]
 }
 
 func (body *boundedBody) Read(buffer []byte) (int, error) {
+	n, err := body.read(buffer)
+	if body.errorResponseRead != nil && err != nil && err != io.EOF {
+		body.errorResponseRead.Store(&err)
+	}
+	return n, err
+}
+
+func (body *boundedBody) read(buffer []byte) (int, error) {
 	if body.overflow {
 		return 0, ErrResponseTooLarge
 	}
