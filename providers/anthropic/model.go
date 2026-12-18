@@ -423,7 +423,13 @@ func streamItemError(item messageStreamItem) *provider.APICallError {
 	if item.errorFrame {
 		return wrapStreamErrorFrame(item.err)
 	}
-	return wrapAsAPICallError(item.err, "", nil)
+	api := wrapAsAPICallError(item.err, "", nil)
+	origin := provider.StreamErrorTransport
+	if item.decodeErr {
+		origin = provider.StreamErrorDecode
+	}
+	api.Stream = &provider.StreamErrorDetails{Origin: origin}
+	return api
 }
 
 func drainProviderStreamParts(parts <-chan provider.StreamPart) {
@@ -454,7 +460,11 @@ func consumeStreamParts(ctx context.Context, items <-chan messageStreamItem, buf
 			ch <- provider.StreamPart{Type: provider.PartRaw, RawValue: item.rawValue}
 		}
 		if item.err != nil {
-			ch <- provider.StreamPart{Type: provider.PartError, APICallError: streamItemError(item)}
+			part := provider.StreamPart{Type: provider.PartError, APICallError: streamItemError(item)}
+			if !item.errorFrame {
+				part.Disposition = provider.StreamFatalFailure
+			}
+			ch <- part
 			return item.errorFrame
 		}
 		if item.event == nil {
@@ -462,10 +472,12 @@ func consumeStreamParts(ctx context.Context, items <-chan messageStreamItem, buf
 		}
 		if err := adapter.handleEvent(*item.event, ch); err != nil {
 			ch <- provider.StreamPart{
-				Type: provider.PartError,
+				Type:        provider.PartError,
+				Disposition: provider.StreamFatalFailure,
 				APICallError: provider.NewAPICallError(provider.APICallErrorOptions{
 					Message: fmt.Sprintf("handling stream event: %v", err),
 					Cause:   err,
+					Stream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
 				}),
 			}
 			return false

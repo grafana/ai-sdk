@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -26,6 +27,12 @@ func init() {
 	registerScenario("ui-stream-error-after-finish", func(w http.ResponseWriter, r *http.Request) {
 		writeUIStreamError(w, r, &uiStreamErrorModel{partial: "after-finish"})
 	})
+	registerScenario("ui-stream-error-recovered", func(w http.ResponseWriter, r *http.Request) {
+		result := aisdk.StreamText(r.Context(), &uiStreamErrorModel{partial: "recovered"}, aisdk.WithModelMessages(provider.UserText("recover")))
+		if err := aisdk.WriteUIMessageStream(w, result); err != nil && r.Context().Err() == nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	})
 }
 
 func handleHTTPError(w http.ResponseWriter, _ *http.Request) {
@@ -44,9 +51,9 @@ func (*uiStreamErrorModel) DoGenerate(context.Context, provider.CallOptions) (*p
 	return nil, nil
 }
 func (m *uiStreamErrorModel) DoStream(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
-	stream := make(chan provider.StreamPart, 5)
+	stream := make(chan provider.StreamPart, 6)
 	switch m.partial {
-	case "text":
+	case "text", "recovered":
 		stream <- provider.StreamPart{Type: provider.PartTextStart, ID: "text-1"}
 		stream <- provider.StreamPart{Type: provider.PartTextDelta, ID: "text-1", Delta: "partial"}
 	case "tool":
@@ -59,12 +66,18 @@ func (m *uiStreamErrorModel) DoStream(context.Context, provider.CallOptions) (*p
 		stream <- provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop, Raw: "end_turn"}, Usage: &provider.Usage{}}
 	}
 	retryable := m.partial != ""
-	stream <- provider.StreamPart{
-		Type: provider.PartError,
-		APICallError: provider.NewAPICallError(provider.APICallErrorOptions{
-			Message:     streamErrorText,
-			IsRetryable: &retryable,
-		}),
+	opts := provider.APICallErrorOptions{Message: streamErrorText, IsRetryable: &retryable}
+	if m.partial == "recovered" {
+		opts.Stream = &provider.StreamErrorDetails{
+			Origin: provider.StreamErrorProvider, Message: "private-canary", Type: new("rate_limit"),
+			Code: json.RawMessage(`"429"`), StatusCode: 429, IsRetryable: true, Data: json.RawMessage(`"private-canary"`),
+		}
+	}
+	stream <- provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(opts)}
+	if m.partial == "recovered" {
+		stream <- provider.StreamPart{Type: provider.PartTextDelta, ID: "text-1", Delta: " recovered"}
+		stream <- provider.StreamPart{Type: provider.PartTextEnd, ID: "text-1"}
+		stream <- provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}, Usage: &provider.Usage{}}
 	}
 	close(stream)
 	return &provider.StreamResult{Stream: stream}, nil

@@ -67,7 +67,7 @@ flowchart LR
       chat[Chat Completions decoder and response encoder]
       responses[Responses decoder and response encoder]
       messages[Anthropic Messages decoder and response encoder]
-      anthropicmodels[Anthropic model list: paging and response encoder]
+      modelList[Catalog model list: Anthropic or OpenAI response]
     end
     subgraph shared[Model selection and execution]
       runtime[Execution runtime]
@@ -105,7 +105,7 @@ flowchart LR
   setup --> catalogRead
   setup --> appEnabled
   setup -.->|User follows CLI setup link| cliSetup
-  setup -->|Key management with Grafana session and invoke access| host
+  setup -->|Key management and OpenCode/Pi model listing with Grafana session| host
   setup -.->|User copies personal configuration| claude
   setup -.->|User copies config with explicit model IDs| opencode
   host -->|Verified user only| keys
@@ -123,9 +123,9 @@ flowchart LR
   host -->|namespace inference| chat --> runtime
   host -->|namespace inference| responses --> runtime
   host -->|namespace inference| messages --> runtime
-  host -->|catalog model list| anthropicmodels
-  anthropicmodels -->|same listing as discovery| stack
-  anthropicmodels --> inventory
+  host -->|catalog model list| modelList
+  modelList -->|same listing as discovery| stack
+  modelList --> inventory
   host -->|catalog inference after parent and access checks| catalogIngress
   catalogIngress --> pw
   catalogIngress --> chat
@@ -181,17 +181,17 @@ The Grafana [Connect coding agent page](../guides/connect-coding-agents.md)
 uses the browser's Grafana session to list catalogs and, where issuance is
 available, manage the user's key. Otherwise it accepts only a manually supplied
 service account token. It holds the new or pasted token only on the page and
-produces copyable local configuration. The browser doesn't call model endpoints
-to verify the setup. In Cloud, the page checks whether the Agent Observability
+produces copyable local configuration. The browser doesn't send inference
+requests to verify the setup. In Cloud, the page checks whether the Agent Observability
 app is enabled before offering usage tracking. The recording choice changes
 only local configuration: it marks which producer should record usage and
 adds Pi session hints for Gateway recording. The catalog controls whether
 client recording can replace Gateway recording; neither mode changes the
 credential or inference route.
 
-Claude Code discovers models through the Anthropic model list. OpenCode and Pi
-use the IDs from the browser's existing catalog listing, copied into their
-configuration. All three send inference requests with the token as a bearer
+Claude Code discovers models through the Anthropic model list. For OpenCode
+and Pi, the browser reads that same catalog listing with the signed-in user's
+session and copies the complete list into the configuration. All three send inference requests with the token as a bearer
 credential. See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
 
 The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
@@ -206,8 +206,8 @@ Grafana reads the catalog as the caller, runs the route's declared access check
 `aigateway:modelinvoker` role grants discovery and invocation;
 `aigateway:catalogwriter` grants health and provider inventory. Chat checks `modelcatalogs/chat-completions`
 even though its route tail is `v1/chat/completions`, Responses checks
-`modelcatalogs/responses`, and the Anthropic model
-list (`v1/models`) checks `modelcatalogs/config`, the check discovery declares. Grafana then decrypts the
+`modelcatalogs/responses`, and the catalog model list (`v1/models`) checks
+`modelcatalogs/config`, the check discovery declares. Grafana then decrypts the
 keys and passes the object, its resource
 version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
@@ -236,11 +236,12 @@ Host failures use a closed set of categories (permission, internal, catalog conf
 discovery unsupported), which each adapter writes in its own format. Discovery
 is host-owned: the host lists the catalog for configured callers and returns the
 BYOK-discovery error for BYOK callers, and the adapter only projects the listed
-models into its document. The Anthropic model list is the one adapter that also
-takes the host's stack-catalog lister: it pages and encodes the listing that
-`config` uses, so Claude Code's `GET v1/models?limit=1000` gets the IDs `config`
-lists, plus an entry for each alias, from the same inventory cache. It does not
-redirect that request. The
+models into its document. The catalog model-list adapter uses the host's
+stack-catalog lister and the same inventory cache as `config`. Both formats
+add an entry for each alias. With `anthropic-version`, Claude Code's
+`GET v1/models?limit=1000` receives a paginated Anthropic response without a
+redirect. Without the header, the route returns the full effective list in
+OpenAI format. The
 [host contract](../../ai-gateway/internal/host/doc.go) lists what an adapter
 supplies and what the host provides. The plugin host owns transport and any
 operational endpoints, so there are no separate listeners and no `/live`,

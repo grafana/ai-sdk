@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"sync"
 	"sync/atomic"
@@ -3575,14 +3576,23 @@ func TestStreamText_TerminalPartOrder(t *testing.T) {
 		return provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: unified, Raw: raw}, Usage: &provider.Usage{}}
 	}
 	failure := provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{StatusCode: 529, Message: "overloaded"})}
+	fatal := provider.StreamPart{Type: provider.PartError, Disposition: provider.StreamFatalFailure, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{Message: "transport failed", Cause: io.ErrUnexpectedEOF})}
+	late := provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{Message: "later failure"})}
+	failedFinish := finish(provider.FinishReasonLength, "max_output_tokens")
+	failedFinish.Disposition = provider.StreamNativeFailedFinish
 	for _, tc := range []struct {
-		name  string
-		parts []provider.StreamPart
-		want  provider.FinishReason
+		name    string
+		parts   []provider.StreamPart
+		want    provider.FinishReason
+		wantErr error
 	}{
-		{name: "error after finish", parts: []provider.StreamPart{finish(provider.FinishReasonStop, "end_turn"), failure}, want: provider.FinishReason{Unified: provider.FinishReasonError, Raw: "end_turn"}},
+		{name: "error after finish", parts: []provider.StreamPart{finish(provider.FinishReasonStop, "end_turn"), failure}, want: provider.FinishReason{Unified: provider.FinishReasonError, Raw: "end_turn"}, wantErr: failure.APICallError},
 		{name: "finish after error", parts: []provider.StreamPart{failure, finish(provider.FinishReasonStop, "end_turn")}, want: provider.FinishReason{Unified: provider.FinishReasonStop, Raw: "end_turn"}},
 		{name: "finish after an error after finish", parts: []provider.StreamPart{finish(provider.FinishReasonToolCalls, "tool_use"), failure, finish(provider.FinishReasonStop, "stop_sequence")}, want: provider.FinishReason{Unified: provider.FinishReasonStop, Raw: "stop_sequence"}},
+		{name: "native failed length retains error", parts: []provider.StreamPart{failure, failedFinish}, want: *failedFinish.FinishReason, wantErr: failure.APICallError},
+		{name: "native failed length without error", parts: []provider.StreamPart{failedFinish}, want: *failedFinish.FinishReason},
+		{name: "earlier recovery does not mask late error", parts: []provider.StreamPart{failure, finish(provider.FinishReasonStop, "end_turn"), late}, want: provider.FinishReason{Unified: provider.FinishReasonError, Raw: "end_turn"}, wantErr: late.APICallError},
+		{name: "fatal processing failure survives a cleanup finish", parts: []provider.StreamPart{failure, fatal, finish(provider.FinishReasonStop, "end_turn")}, want: provider.FinishReason{Unified: provider.FinishReasonStop, Raw: "end_turn"}, wantErr: fatal.APICallError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parts := append([]provider.StreamPart{
@@ -3590,20 +3600,18 @@ func TestStreamText_TerminalPartOrder(t *testing.T) {
 				{Type: provider.PartTextDelta, ID: "t1", Delta: "done"},
 				{Type: provider.PartTextEnd, ID: "t1"},
 			}, tc.parts...)
-			model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
-				ch := make(chan provider.StreamPart, len(parts))
-				for _, part := range parts {
-					ch <- part
-				}
-				close(ch)
-				return &provider.StreamResult{Stream: ch}, nil
-			}}
+			model := streamErrorModel(parts...)
 
-			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")))
+			var callbackErrors, streamErrors []error
+			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")), OnError(func(err error) {
+				callbackErrors = append(callbackErrors, err)
+			}))
 			var stepFinishes []provider.FinishReason
 			var streamFinishes []provider.FinishReason
 			for part := range result.FullStream() {
 				switch p := part.(type) {
+				case StreamError:
+					streamErrors = append(streamErrors, p.Error)
 				case StreamFinishStep:
 					stepFinishes = append(stepFinishes, p.FinishReason)
 				case StreamFinish:
@@ -3617,7 +3625,19 @@ func TestStreamText_TerminalPartOrder(t *testing.T) {
 			assert.Equal(t, []provider.FinishReason{tc.want}, stepFinishes)
 			assert.Equal(t, []provider.FinishReason{tc.want}, streamFinishes)
 			assert.Equal(t, "done", steps[0].Text)
-			assert.Error(t, result.Err())
+			assert.Equal(t, tc.wantErr, result.Err())
+			var wantEvents []error
+			for _, part := range tc.parts {
+				if part.Type == provider.PartError {
+					wantEvents = append(wantEvents, part.APICallError)
+				}
+			}
+			require.Len(t, streamErrors, len(wantEvents))
+			require.Len(t, callbackErrors, len(wantEvents))
+			for i, want := range wantEvents {
+				assert.Same(t, want, streamErrors[i])
+				assert.Same(t, want, callbackErrors[i])
+			}
 		})
 	}
 }

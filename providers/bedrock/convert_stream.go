@@ -3,6 +3,7 @@ package bedrock
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -117,33 +118,40 @@ func (m *model) runStream(ctx context.Context, body io.Reader, responseHeaders m
 		c.jsonExtractor = &jsonObjectTextExtractor{}
 	}
 
+	origin := provider.StreamErrorTransport
 	err := decodeEventStream(body, func(hdr frameHeader, payload []byte) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return c.handleFrame(hdr, payload)
+		err := c.handleFrame(hdr, payload)
+		if err != nil && err != errStreamTerminatedByException {
+			origin = provider.StreamErrorDecode
+		}
+		return err
 	})
 	switch {
 	case ctx.Err() != nil:
 		return
 	case err == nil:
-		c.emitFinish(ctx)
+		c.emitFinish(ctx, "")
 	case err == errStreamTerminatedByException:
 		// Exception frame already emitted a PartError and set the finish
 		// reason to error. Upstream still emits a terminal finish chunk so
 		// consumers can flush usage/finish state, so we do the same.
-		c.emitFinish(ctx)
+		c.emitFinish(ctx, provider.StreamNativeFailedFinish)
 	default:
 		// Transport-level failure (incomplete frame, CRC mismatch, etc.).
 		// Synthesize a retryable APICallError so the orchestration layer
 		// can decide whether to retry.
 		retryable := true
 		sendStreamPart(ctx, out, provider.StreamPart{
-			Type: provider.PartError,
+			Type:        provider.PartError,
+			Disposition: provider.StreamFatalFailure,
 			APICallError: provider.NewAPICallError(provider.APICallErrorOptions{
 				Message:     fmt.Sprintf("bedrock: stream decode failure: %v", err),
 				IsRetryable: &retryable,
 				Cause:       err,
+				Stream:      &provider.StreamErrorDetails{Origin: origin},
 			}),
 		})
 	}
@@ -172,9 +180,30 @@ func (c *streamConsumer) handleFrame(hdr frameHeader, payload []byte) error {
 
 	// Exception frames (message-type=exception) carry a Bedrock error JSON.
 	if hdr.MessageType == "exception" {
-		var berr converseError
-		_ = json.Unmarshal(payload, &berr) // best-effort decode
-		apiErr := bedrockExceptionToAPIError(hdr.ExceptionType, berr, payload)
+		var fields map[string]json.RawMessage
+		err := json.Unmarshal(payload, &fields)
+		if err == nil && fields == nil {
+			err = errors.New("bedrock: stream exception is not an object")
+		}
+		var legacy converseError
+		_ = json.Unmarshal(payload, &legacy)
+		apiErr := bedrockExceptionToAPIError(hdr.ExceptionType, legacy.Message, payload, err)
+		if err != nil {
+			apiErr.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
+			if len(raw) > 0 && !json.Valid(raw) {
+				raw = nil
+			}
+		} else {
+			var message *string
+			nativeMessage := "Amazon Bedrock stream failed with " + hdr.ExceptionType
+			if json.Unmarshal(fields["message"], &message) == nil && message != nil {
+				nativeMessage = *message
+			}
+			apiErr.Stream = &provider.StreamErrorDetails{
+				Origin: provider.StreamErrorProvider, Message: nativeMessage, Type: new(hdr.ExceptionType),
+				StatusCode: apiErr.StatusCode, IsRetryable: apiErr.IsRetryable, Data: rawFrameValue(hdr, payload),
+			}
+		}
 		if c.streamException != nil {
 			apiErr, raw = c.streamException(c.ctx, hdr.ExceptionType, apiErr, raw)
 		}
@@ -190,6 +219,9 @@ func (c *streamConsumer) handleFrame(hdr frameHeader, payload []byte) error {
 		// Match upstream: an error chunk flips the finish reason to "error".
 		// The terminal finish event is still emitted by runStream.
 		c.finish = provider.FinishReason{Unified: provider.FinishReasonError}
+		if err != nil {
+			return nil
+		}
 		// Bedrock closes the stream after an exception; stop consuming via
 		// our sentinel so runStream knows this is graceful termination
 		// (not a transport failure).
@@ -526,7 +558,7 @@ func (c *streamConsumer) handleMetadata(payload []byte) error {
 
 // emitFinish flushes the final finish event with the accumulated finish
 // reason, usage, and provider metadata. Called once per stream.
-func (c *streamConsumer) emitFinish(ctx context.Context) {
+func (c *streamConsumer) emitFinish(ctx context.Context, disposition provider.StreamDisposition) {
 	// JSON-response-tool collapse augments provider metadata with the marker
 	// so consumers know the text came from the synthetic json tool. Mirrors
 	// upstream's flush: when triggered, stopSequence is always written (null
@@ -559,6 +591,7 @@ func (c *streamConsumer) emitFinish(ctx context.Context) {
 	}
 	_ = sendStreamPart(ctx, c.out, provider.StreamPart{
 		Type:             provider.PartFinish,
+		Disposition:      disposition,
 		FinishReason:     &c.finish,
 		Usage:            usage,
 		ProviderMetadata: c.providerMD,
@@ -568,7 +601,7 @@ func (c *streamConsumer) emitFinish(ctx context.Context) {
 // bedrockExceptionToAPIError builds an APICallError from a Bedrock exception
 // frame. The exception type drives `IsRetryable` (throttling and 5xx are
 // retryable; validation/runtime are not).
-func bedrockExceptionToAPIError(exceptionType string, body converseError, raw []byte) *provider.APICallError {
+func bedrockExceptionToAPIError(exceptionType, message string, raw []byte, cause error) *provider.APICallError {
 	retryable := false
 	statusCode := 500
 	switch exceptionType {
@@ -590,7 +623,7 @@ func bedrockExceptionToAPIError(exceptionType string, body converseError, raw []
 		// Unknown exception types: default to non-retryable.
 		retryable = false
 	}
-	msg := body.Message
+	msg := message
 	if msg == "" {
 		msg = exceptionType
 		if exceptionType == "" {
@@ -602,5 +635,6 @@ func bedrockExceptionToAPIError(exceptionType string, body converseError, raw []
 		StatusCode:   statusCode,
 		ResponseBody: string(raw),
 		IsRetryable:  &retryable,
+		Cause:        cause,
 	})
 }

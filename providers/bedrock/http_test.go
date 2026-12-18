@@ -260,8 +260,12 @@ func TestDoStream_TruncatedFrame(t *testing.T) {
 	require.Len(t, deltas, 1)
 	assert.Equal(t, "hi", parts[deltas[0]].Delta)
 	require.Equal(t, []int{len(parts) - 1}, findParts(parts, provider.PartError))
-	apiErr := parts[len(parts)-1].APICallError
+	failure := parts[len(parts)-1]
+	assert.Equal(t, provider.StreamFatalFailure, failure.Disposition)
+	apiErr := failure.APICallError
 	require.NotNil(t, apiErr)
+	require.NotNil(t, apiErr.Stream)
+	assert.Equal(t, provider.StreamErrorTransport, apiErr.Stream.Origin)
 	assert.True(t, apiErr.IsRetryable)
 	assert.ErrorIs(t, apiErr, io.ErrUnexpectedEOF)
 	assert.Empty(t, findParts(parts, provider.PartFinish))
@@ -369,15 +373,20 @@ func TestDoStream_EOFBeforeMessageStop(t *testing.T) {
 				}
 			}
 			want := provider.FinishReasonInterrupted
+			var disposition provider.StreamDisposition
 			if tc.withError {
 				apiErr := parts[len(parts)-2].APICallError
 				require.NotNil(t, apiErr)
+				require.NotNil(t, apiErr.Stream)
+				assert.Equal(t, provider.StreamErrorProvider, apiErr.Stream.Origin)
 				assert.Contains(t, apiErr.Message, "Stream failed")
 				want = provider.FinishReasonError
+				disposition = provider.StreamNativeFailedFinish
 			}
 			finish := parts[len(parts)-1]
 			require.NotNil(t, finish.FinishReason)
 			assert.Equal(t, provider.FinishReason{Unified: want}, *finish.FinishReason)
+			assert.Equal(t, disposition, finish.Disposition)
 			require.NotNil(t, finish.Usage)
 			if tc.metadata {
 				assert.Equal(t, new(10), finish.Usage.InputTokens.Total)

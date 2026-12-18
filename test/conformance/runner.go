@@ -42,15 +42,11 @@ const (
 )
 
 type Config struct {
-	Operation Operation       `yaml:"operation,omitempty"`
-	Model     string          `yaml:"model"`
-	System    string          `yaml:"system,omitempty"`
-	Prompt    string          `yaml:"prompt,omitempty"`
-	Messages  []MessageConfig `yaml:"messages,omitempty"`
-	// AllowSystemInMessages is read by the generation tools, where upstream
-	// rejects system messages in messages unless it is set. Go replay accepts
-	// them without the opt-in, so the field is declared only to keep the
-	// accepted keys aligned with the tools.
+	Operation             Operation                     `yaml:"operation,omitempty"`
+	Model                 string                        `yaml:"model"`
+	System                string                        `yaml:"system,omitempty"`
+	Prompt                string                        `yaml:"prompt,omitempty"`
+	Messages              []MessageConfig               `yaml:"messages,omitempty"`
 	AllowSystemInMessages bool                          `yaml:"allowSystemInMessages,omitempty"`
 	UIMessages            []UIMessageConfig             `yaml:"uiMessages,omitempty"`
 	StopWhenStepCount     int                           `yaml:"stopWhenStepCount,omitempty"`
@@ -428,6 +424,7 @@ func (cfg *Config) BuildToolSet() (aisdk.ToolSet, error) {
 func (cfg *Config) buildStreamOptions(messages []provider.Message, tools aisdk.ToolSet, providerOpts []provider.ProviderOption, stopConditions []aisdk.StopCondition, out aisdk.Output, responseFormat *provider.ResponseFormat) []aisdk.StreamOption {
 	streamOpts := []aisdk.StreamOption{
 		aisdk.WithModelMessages(messages...),
+		aisdk.WithAllowSystemInMessages(cfg.AllowSystemInMessages),
 		aisdk.WithTools(tools),
 		aisdk.WithStopWhen(stopConditions...),
 		aisdk.WithProviderOptions(providerOpts...),
