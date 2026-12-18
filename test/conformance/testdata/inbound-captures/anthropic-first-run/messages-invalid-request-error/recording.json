@@ -1,0 +1,28 @@
+{
+  "api": "messages",
+  "mode": "direct",
+  "backend": {
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5-20251001"
+  },
+  "sdk": {
+    "name": "@anthropic-ai/sdk",
+    "version": "1.14.0"
+  },
+  "tool": {
+    "name": "record-conformance",
+    "version": "2ed37b0e2e56944911b7b5c061804cc21879e3af"
+  },
+  "inputs": [
+    "input-1.json"
+  ],
+  "http": [
+    {
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "request-id": "req_011Ci83QnSfCNWF8bdAp3Gr4"
+      }
+    }
+  ]
+}

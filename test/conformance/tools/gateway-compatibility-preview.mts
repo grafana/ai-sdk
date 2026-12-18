@@ -320,7 +320,8 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
     ...(counts.passed !== expectedCount || counts.invoked !== expectedCount ? ["not-all-expected-rows-passed-and-invoked"] : []),
   ];
   return {
-    schemaVersion: 1 as const, lane, scope: filtered ? "filtered" : "full-lane", expectedCount, reportedCount: report.rows.length, counts,
+    schemaVersion: 1 as const, lane, coverage: lane === "inbound" ? "legacy-inbound-matrix" : "providerwire-matrix",
+    scope: filtered ? "filtered" : "full-lane", expectedCount, reportedCount: report.rows.length, counts,
     reportedCheckoutRevision: sha.safeParse(revision).data ?? null, ci, limitations, completePass: limitations.length === 0, rows,
   };
 }
@@ -336,7 +337,7 @@ export function markdown(value: ReturnType<typeof preview>) {
       `Caller-supplied CI: run ${ci.runId}, attempt ${ci.attempt}, job ${ci.jobId}, artifact ${ci.artifactId}; step ${ci.stepConclusion} at ${ci.verifiedAt}.`] : []),
     `Rows: ${counts.passed} passed, ${counts.failed} failed, ${counts.notExecuted} not executed, ${counts.invoked} invoked.`,
     `Matched evidence: ${counts.evidence} row artifacts, ${counts.nativeRequests} native requests.`,
-    `Complete lane pass: ${value.completePass ? "yes" : "not established"}.`,
+    `Complete ${value.coverage.replaceAll("-", " ")} pass: ${value.completePass ? "yes" : "not established"}.`,
     ...limitations.map(reason => `- ${reason}`), "",
     "| Case / client | Pin | Inbound API / backend / host / source | Outcome / invoked | Native requests / evidence |",
     "| --- | --- | --- | --- | --- |",

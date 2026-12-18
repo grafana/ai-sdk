@@ -479,6 +479,30 @@ and versioned HTTP metadata (`recording.json`). Vertex OAuth is excluded.
 New bundles need explicit replay enrollment; Gateway observations are not
 independent expectations. Never add fake-provider output to the corpus.
 
+### Replay enrolled captures
+
+`testdata/recording-cases/` declares the enrolled runs and
+`testdata/inbound-captures/` holds their unmodified, screened bundles. The full
+`--lane inbound` check reuses the mounted host build and incremental replay gate.
+It reports these cases separately under `laneEvidence.inbound.capturedReplay`.
+The compatibility preview still summarizes the legacy inbound matrix.
+
+The Anthropic run verifies direct Messages SDK observations against native
+replay. Chat and Responses translation compare text, tool IDs, arguments,
+completion and usage derived from that native replay. Mounted Messages permits
+text-to-block conversion, native tool-streaming defaults and API version,
+canonical catalog model IDs, omitted direct-tool `caller` metadata, and omission
+of default/null telemetry fields. It checks ordered content and the remaining
+message envelope. The named pins cover signed thinking (#1302), cache markers
+and TTL detail (#1305), and local rejection of images (#1308). The image pin
+requires a successful text-only control, and an unexpected pass fails each pin.
+
+The invalid-request case verifies genuine Anthropic HTTP 400 on direct replay.
+Gateway rejects the same request before egress and must return the same status,
+error type and body shape. The sanitized message text, request ID in the body and
+headers (`request-id` / `x-request-id`), and JSON charset are intended differences
+for this local rejection until #1307 settles the error boundary.
+
 ## Structure
 
 ```text

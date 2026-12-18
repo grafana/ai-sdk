@@ -139,7 +139,7 @@ async function acquire(c: RecordingCase, settings: Settings, credentials: Creden
         const streamError = turn.expect?.streamError ?? false;
         tap.begin(request, turn.expect?.nativeStatus ?? 200, streamError);
         let sdkFailure: RecordingError | undefined;
-        const observed = await observeSDK(c.api, endpoint.origin, endpoint.prefix, token, request, signal, vertex).catch(error => {
+        const observed = await observeSDK(c.api, endpoint.origin, endpoint.prefix, token, request, signal, { vertex }).catch(error => {
           sdkFailure = transportFailure("official SDK", error);
           return undefined;
         });

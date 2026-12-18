@@ -73,7 +73,9 @@ test("preview binds a full inbound attempt to the source and sibling evidence wi
   const result = project();
   assert.deepEqual(result, baseline);
   assert.equal(result.schemaVersion, 1);
+  assert.equal(result.coverage, "legacy-inbound-matrix");
   assert.equal(result.completePass, true);
+  assert.match(markdown(result), /Complete legacy inbound matrix pass: yes/);
   assert.equal(result.ci?.binding, "same-commit");
   assert.ok(result.counts.nativeRequests > fixture.rows.length);
   assert.equal(result.rows[0].clientVersion, fixture.rows[0].clientVersion);

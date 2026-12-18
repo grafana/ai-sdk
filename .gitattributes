@@ -13,3 +13,11 @@ test/conformance/**/expected-parts.jsonl linguist-generated=true
 test/conformance/**/expected-results.jsonl linguist-generated=true
 
 test/conformance/**/input*.sse -text
+
+# Captured verbatim by mise run record-conformance.
+test/conformance/testdata/inbound-captures/**/input*.sse linguist-generated=true
+test/conformance/testdata/inbound-captures/**/input-*.json -text linguist-generated=true
+test/conformance/testdata/inbound-captures/**/input-*.eventstream -text linguist-generated=true
+test/conformance/testdata/inbound-captures/**/recorded-requests.jsonl -text linguist-generated=true
+test/conformance/testdata/inbound-captures/**/recorded-sdk.json -text linguist-generated=true
+test/conformance/testdata/inbound-captures/**/recording.json -text linguist-generated=true

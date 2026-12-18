@@ -1,0 +1,3 @@
+## Decisions
+
+Keep the six bundles byte-for-byte as acquired with Anthropic Haiku 4.5. Direct replay reproduces the pinned official Anthropic SDK observation; translated outcomes are compared to text, calls, finish reason and usage obtained by replaying the genuine native response through that SDK. Translate into bounded expectations for pinned OpenAI Chat and Responses clients instead of using the captured Gateway result as the oracle. Keep the legacy inventory and preview unchanged; the same L3 job reports enrolled captures separately. The registered Vercel baseline and existing Go provider fixtures are unchanged.
