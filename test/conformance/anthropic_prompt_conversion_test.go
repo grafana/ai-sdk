@@ -37,9 +37,10 @@ var anthropicMCPResultFallthroughWarnings = map[string]string{
 }
 
 type promptConversionCase struct {
-	Name        string             `json:"name"`
-	Description string             `json:"description"`
-	Prompt      []provider.Message `json:"prompt"`
+	Name            string                   `json:"name"`
+	Description     string                   `json:"description"`
+	Prompt          []provider.Message       `json:"prompt"`
+	ProviderOptions provider.ProviderOptions `json:"providerOptions"`
 }
 
 type promptConversionExpectation struct {
@@ -107,6 +108,7 @@ func TestAnthropicSyntheticPromptConversion(t *testing.T) {
 			result, err := model.DoGenerate(t.Context(), provider.CallOptions{
 				Prompt:          tc.Prompt,
 				MaxOutputTokens: &maxOutputTokens,
+				ProviderOptions: tc.ProviderOptions,
 			})
 			require.NoError(t, err)
 

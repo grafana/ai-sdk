@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,6 +79,9 @@ func TestNewAnthropic_ProtocolAndIdentity(t *testing.T) {
 				var body map[string]json.RawMessage
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 				assert.JSONEq(t, `"sweden-sonnet"`, string(body["model"]))
+				assert.JSONEq(t, `"fast"`, string(body["speed"]))
+				assert.NotContains(t, body, "service_tier")
+				assert.Equal(t, 1, strings.Count(strings.Join(r.Header.Values("anthropic-beta"), ","), "fast-mode-2026-02-01"))
 				assert.Contains(t, string(body["thinking"]), "adaptive")
 				assert.Contains(t, string(body["output_config"]), "low")
 				assert.Contains(t, string(body["tools"]), "lookup")
@@ -108,7 +112,12 @@ func TestNewAnthropic_ProtocolAndIdentity(t *testing.T) {
 			tokens := 4096
 			opts := provider.CallOptions{MaxOutputTokens: &tokens, Prompt: []provider.Message{message}, Tools: []provider.Tool{{Type: provider.ToolTypeFunction, Name: "lookup", InputSchema: json.RawMessage(`{"type":"object","properties":{"service":{"type":"string"}}}`)}}}
 			require.NoError(t, json.Unmarshal([]byte(`{"reasoning":"low"}`), &opts))
+			opts.ProviderOptions = provider.BuildProviderOptions(anthropic.AnthropicOptions{
+				Speed:       new(anthropic.InferenceSpeedFast),
+				ServiceTier: new(anthropic.ServiceTierPriority),
+			})
 			var usage provider.Usage
+			var warnings []provider.Warning
 			if stream {
 				result, err := model.DoStream(t.Context(), opts)
 				require.NoError(t, err)
@@ -117,6 +126,8 @@ func TestNewAnthropic_ProtocolAndIdentity(t *testing.T) {
 				for part := range result.Stream {
 					require.NotEqual(t, provider.PartError, part.Type, "%v", part.APICallError)
 					switch part.Type {
+					case provider.PartStreamStart:
+						warnings = part.Warnings
 					case provider.PartResponseMeta:
 						metadataCount++
 						assert.Equal(t, "azure", part.Provider)
@@ -151,7 +162,11 @@ func TestNewAnthropic_ProtocolAndIdentity(t *testing.T) {
 				assert.Equal(t, "lookup", result.Content[2].ToolName)
 				assert.JSONEq(t, `{"service":"api"}`, string(result.Content[2].Input))
 				usage = result.Usage
+				warnings = result.Warnings
 			}
+			require.Len(t, warnings, 1)
+			assert.Equal(t, provider.WarnUnsupported, warnings[0].Type)
+			assert.Equal(t, "serviceTier", warnings[0].Feature)
 			assert.Equal(t, 23, *usage.InputTokens.Total)
 			assert.Equal(t, 11, *usage.InputTokens.NoCache)
 			assert.Equal(t, 7, *usage.InputTokens.CacheRead)
