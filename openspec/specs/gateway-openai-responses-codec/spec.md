@@ -161,3 +161,11 @@ Each in-scope recorded OpenAI input SHALL be replayed to `openai-go` and to the 
 - **WHEN** the authenticated namespace route is exercised by the recorded successful stream comparison defined by `conformance-testing`
 - **THEN** the selection SHALL cover distinct supported stream and format families, including the property-name schema projection
 - **AND** a completed recording with the same native schema and no output limit SHALL NOT be required as a separate mounted terminal or format case
+
+### Requirement: Responses withholds undeclared streamed tool calls
+
+Before adding a streamed function item, the codec SHALL check that the normalized tool name matches a function declared in the current request. Existing provider-ownership, input-encoding and argument checks SHALL apply.
+
+#### Scenario: Undeclared streamed tool input
+- **WHEN** the provider starts streamed tool input for an undeclared name
+- **THEN** the codec emits `response.failed` with the fixed upstream error, without exposing that function item in any event or the terminal output

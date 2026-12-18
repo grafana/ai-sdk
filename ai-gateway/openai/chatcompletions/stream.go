@@ -96,7 +96,7 @@ func (s *streamState) consume(p provider.StreamPart, r mappedRequest) (*delta, e
 		s.textIDs[p.ID] = false
 		return nil, nil
 	case provider.PartToolInputStart:
-		if p.ID == "" || len(p.ID) > 256 || !utf8.ValidString(p.ID) || !namePattern.MatchString(p.ToolName) || s.tools[p.ID] != nil || p.ProviderExecuted || boolValue(p.Dynamic) || (p.InputEncoding != "" && p.InputEncoding != provider.ToolInputEncodingJSON) {
+		if p.ID == "" || len(p.ID) > 256 || !utf8.ValidString(p.ID) || r.toolValidators[p.ToolName] == nil || s.tools[p.ID] != nil || p.ProviderExecuted || boolValue(p.Dynamic) || (p.InputEncoding != "" && p.InputEncoding != provider.ToolInputEncodingJSON) {
 			return nil, errOutput
 		}
 		t := &toolState{call: toolCall{ID: p.ID, Type: kindFunction, Function: callFunction{Name: p.ToolName}}, index: len(s.tools)}
