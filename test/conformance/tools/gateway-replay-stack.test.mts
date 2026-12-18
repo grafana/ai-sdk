@@ -12,7 +12,7 @@ import type { Run } from "./gateway-command.mts";
 import { bedrockReplayCredentials } from "./gateway-native-replay.mts";
 import { openReplayControl } from "./gateway-replay-control.mts";
 import { listenForwarded, makeReplayTLS, stageReplay, startReplayStack } from "./gateway-replay-stack.mts";
-import type { ReplayCommand, ReplayFinish, ReplayPorts } from "./gateway-replay-sidecar.mts";
+import type { ReplayCommand, ReplayFinish } from "./gateway-replay-sidecar.mts";
 import { loadReplayFixture, replayRequestErrors, type ReplaySession } from "./replay.mts";
 
 const signal = new AbortController().signal;
@@ -44,18 +44,23 @@ test("bundled sidecar replays native OpenAI over TLS and requires Bedrock signat
   let connections = 0;
   const access = await listenForwarded(() => {
     connections++;
+    if (connections === 1) return spawn(process.execPath, ["-e", "console.error('earlier exec failed'); process.exit(1)"]);
     return spawn(process.execPath, [entry, "tunnel", local, port]);
   });
   const client = openReplayControl(access.url, token, 1);
   t.after(async () => { await client.close(); await access.close(); });
-  await client.ready(signal);
   const send = <T,>(input: ReplayCommand) => client.request<T>(input, signal);
   const credentials = {
     AWS_ACCESS_KEY_ID: "fixture-id", AWS_SECRET_ACCESS_KEY: "fixture-secret",
     AWS_SESSION_TOKEN: "fixture-session", AWS_EC2_METADATA_DISABLED: "true",
   };
   const certificate = await makeReplayTLS(directory, 2, signal);
-  const { host, providers, proxy } = await send<ReplayPorts>({ operation: "start", providers: ["anthropic", "bedrock", "openai"], credentials, lanes: 2, tls: certificate.tls });
+  const start = { operation: "start", providers: ["anthropic", "bedrock", "openai"], credentials, lanes: 2, tls: certificate.tls } satisfies ReplayCommand;
+  const { host, providers, proxy } = await client.start(start, signal, access.lastError);
+  assert.equal(access.lastError(), "earlier exec failed");
+  await assert.rejects(client.start(start, signal, access.lastError), {
+    message: "replay control returned 500: Error: replay sidecar already started",
+  });
   assert.equal(host, local);
   const activate = (provider: string, row: string, dir = join(import.meta.dirname, `../${provider}/recorded/simple-text`), instance = provider) => {
     const fixture = loadReplayFixture({ provider, dir, name: row });
@@ -167,7 +172,7 @@ test("bundled sidecar replays native OpenAI over TLS and requires Bedrock signat
   }
   const finished = await send<ReplayFinish>({ operation: "finish" });
   assert.deepEqual(finished.errors, []);
-  assert.equal(connections, 1, "control operations should reuse a single forwarded connection");
+  assert.equal(connections, 2, "after the initial failed tunnel, all control operations should reuse one connection");
   assert.deepEqual(finished.stray, [
     "anthropic replay received POST /v1/messages outside its row (after typescript)",
     "anthropic replay received POST /v1/messages outside its row (after incomplete)",

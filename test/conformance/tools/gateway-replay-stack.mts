@@ -11,7 +11,7 @@ import { grafanaHost, grafanaPort, removeContainer, replayHost } from "./gateway
 import { nativeProxyCertificate, type BedrockReplayCredentials } from "./gateway-native-replay.mts";
 import { nativeReplayAuthority } from "./gateway-lanes.mts";
 import { openReplayControl, replayControlPort } from "./gateway-replay-control.mts";
-import type { ReplayFinish, ReplayPorts } from "./gateway-replay-sidecar.mts";
+import type { ReplayFinish } from "./gateway-replay-sidecar.mts";
 import type { ReplayFixture, ReplaySession } from "./replay.mts";
 
 export const replayImage = "node:24-alpine";
@@ -150,8 +150,7 @@ export async function startReplayStack(options: { image: Image; providers: strin
       options.image.id, "node", `${mount}/${entry}`, "serve", "0.0.0.0", String(replayControlPort), `${mount}/control-token`], { signal: options.signal });
     controlForward = await forward("127.0.0.1", replayControlPort);
     const client = control = openReplayControl(controlForward.url, token, lanes);
-    await client.ready(options.signal);
-    const ports = await client.request<ReplayPorts>({ operation: "start", providers: options.providers, credentials: options.credentials, lanes, tls: override?.tls }, options.signal);
+    const ports = await client.start({ operation: "start", providers: options.providers, credentials: options.credentials, lanes, tls: override?.tls }, options.signal, controlForward.lastError);
     ready = true;
     access = await forward(grafanaHost, grafanaPort);
     const native = ports.proxy ? {
@@ -166,8 +165,6 @@ export async function startReplayStack(options: { image: Image; providers: strin
     };
   } catch (error) {
     const cleanup = await close();
-    const forwardingError = controlForward?.lastError();
-    if (forwardingError) cleanup.errors.unshift(`replay control tunnel: ${forwardingError}`);
     if (cleanup.errors.length) throw new Error(`replay stack startup: ${error}; ${cleanup.errors.join("; ")}`);
     throw error;
   }

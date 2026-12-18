@@ -295,6 +295,8 @@ How a run works:
    host runner forwards loopback-only listeners to Grafana and replay control.
    Control uses authenticated HTTP keep-alive with a credential unique to the
    run. Each pooled connection uses one Docker exec tunnel, not one per command.
+   The client caps idle reuse at 5 seconds even if the sidecar advertises its
+   30-second timeout. State-changing control calls are not blindly retried.
    Plugin preinstallation and update checks are disabled; no live model API is
    contacted.
 4. If the plugin rejects a provider type at startup (Grafana then exits), every
