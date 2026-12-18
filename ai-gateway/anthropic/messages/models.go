@@ -16,14 +16,14 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 )
 
-// ModelsPath is the Anthropic List Models adapter endpoint; the host supplies
-// authentication.
+// ModelsPath is the catalog model-list endpoint; the host supplies authentication.
 const ModelsPath = "/v1/models"
 
 const (
-	defaultModelsLimit = 20
-	maxModelsLimit     = 1000
-	unknownCreatedAt   = "1970-01-01T00:00:00Z"
+	defaultModelsLimit     = 20
+	maxModelsLimit         = 1000
+	unknownCreatedAt       = "1970-01-01T00:00:00Z"
+	anthropicVersionHeader = "Anthropic-Version"
 )
 
 var errListingPanicked = errors.New("anthropic messages: listing models panicked")
@@ -64,10 +64,9 @@ type modelList struct {
 type modelsHandler struct{ lister catalog.ModelLister }
 
 // NewModels constructs a List Models adapter over the host's model lister. It
-// serves every ID the lister returns, aliases included, ordered by ID, with
-// Anthropic's `limit`, `after_id` and `before_id` pagination. The host owns the
-// method, the path and the access decision, and a listing that panics fails as
-// an internal error.
+// serves IDs and aliases in ascending order: the Anthropic format with
+// pagination when Anthropic-Version is present, and the unpaginated OpenAI
+// format otherwise. The host owns the method, path and access decision.
 func NewModels(lister catalog.ModelLister) (http.Handler, error) {
 	if lister == nil {
 		return nil, errors.New("anthropic messages: model lister is nil")
@@ -77,10 +76,16 @@ func NewModels(lister catalog.ModelLister) (http.Handler, error) {
 
 func (h *modelsHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	page, ok := parseModelPage(req.URL.RawQuery)
-	if !ok {
-		WriteError(w, http.StatusBadRequest)
-		return
+	w.Header().Add("Vary", anthropicVersionHeader)
+	anthropic := len(req.Header.Values(anthropicVersionHeader)) > 0
+	var page modelPage
+	if anthropic {
+		var ok bool
+		page, ok = parseModelPage(req.URL.RawQuery)
+		if !ok {
+			WriteError(w, http.StatusBadRequest)
+			return
+		}
 	}
 	infos, err := h.listModels(req.Context())
 	if err != nil {
@@ -90,7 +95,12 @@ func (h *modelsHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(page.list(modelRows(infos))); err != nil {
+	if anthropic {
+		err = encoder.Encode(page.list(modelRows(infos)))
+	} else {
+		err = encoder.Encode(openAIList(infos))
+	}
+	if err != nil {
 		WriteError(w, http.StatusInternalServerError)
 		return
 	}

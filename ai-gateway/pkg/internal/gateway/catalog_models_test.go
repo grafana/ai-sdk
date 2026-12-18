@@ -11,6 +11,8 @@ import (
 
 	"github.com/grafana/authlib/types"
 	"github.com/grafana/grafana-app-sdk/resource"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -95,6 +97,20 @@ func TestCatalogAnthropicModels_ThroughPlatformHost(t *testing.T) {
 				})
 			}
 
+			t.Run("OpenAI SDK with service account", func(t *testing.T) {
+				token := h.host.AddServiceAccount("openai-models", testNamespace)
+				client := openai.NewClient(option.WithBaseURL(h.catalogURL("v1/")), option.WithAPIKey(token), option.WithUnsafeAllowHTTP(), option.WithMaxRetries(0))
+				page, err := client.Models.List(t.Context())
+				require.NoError(t, err)
+				require.Len(t, page.Data, 2)
+				assert.Equal(t, []string{"team", "team-model"}, []string{page.Data[0].ID, page.Data[1].ID})
+				for _, model := range page.Data {
+					assert.Equal(t, "model", string(model.Object))
+					assert.Equal(t, "grafana-ai-gateway", model.OwnedBy)
+					assert.Zero(t, model.Created)
+				}
+			})
+
 			user := allowed["user"]
 			t.Run("limit and cursors", func(t *testing.T) {
 				response, body := doWithoutRedirects(t, anthropicModelsRequest(t, h.catalogURL("v1/models")+"?limit=1", user))
@@ -118,9 +134,15 @@ func TestCatalogAnthropicModels_ThroughPlatformHost(t *testing.T) {
 			})
 			t.Run("anonymous caller", func(t *testing.T) {
 				anonymous := session(h.host.AddSession(types.TypeAnonymous, "anon", testNamespace))
-				response, body := doWithoutRedirects(t, anthropicModelsRequest(t, h.catalogURL("v1/models")+"?limit=1000", anonymous))
-				assert.Equal(t, http.StatusForbidden, response.StatusCode)
-				assert.JSONEq(t, anthropicModelsPermissionDocument, body)
+				url := h.catalogURL("v1/models") + "?limit=1000"
+				for _, request := range []*http.Request{
+					anthropicModelsRequest(t, url, anonymous),
+					discoveryRequest(t, url, anonymous),
+				} {
+					response, body := doWithoutRedirects(t, request)
+					assert.Equal(t, http.StatusForbidden, response.StatusCode)
+					assert.JSONEq(t, anthropicModelsPermissionDocument, body)
+				}
 			})
 			t.Run("missing catalog and wrong method", func(t *testing.T) {
 				response, _ := doWithoutRedirects(t, anthropicModelsRequest(t, h.url("modelcatalogs/missing/v1/models"), user))
@@ -154,6 +176,10 @@ func TestCatalogAnthropicModels_EmptyCatalog(t *testing.T) {
 	response, body := doWithoutRedirects(t, anthropicModelsRequest(t, h.catalogURL("v1/models")+"?limit=1000", user))
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	assert.Equal(t, `{"data":[],"first_id":null,"has_more":false,"last_id":null}`, body)
+
+	response, body = doWithoutRedirects(t, discoveryRequest(t, h.catalogURL("v1/models"), user))
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	assert.JSONEq(t, `{"object":"list","data":[]}`, body)
 }
 
 func TestCatalogAnthropicModels_ParentAndConfiguration(t *testing.T) {
@@ -217,6 +243,7 @@ func TestCatalogAnthropicModels_AnswersWithinClaudeCodesTimeout(t *testing.T) {
 		})
 		info := testCatalogInfo(parent)
 		request := callerRequest(bodyBYOKCaller, http.MethodGet, "/modelcatalogs/"+testCatalogName+"/v1/models?limit=1000", nil)
+		request.Header.Set("Anthropic-Version", "2023-06-01")
 		request = request.WithContext(resource.WithRouteRequestInfo(request.Context(), info))
 		response := httptest.NewRecorder()
 

@@ -68,7 +68,7 @@ flowchart LR
       chat[Chat Completions decoder and response encoder]
       responses[Responses decoder and response encoder]
       messages[Anthropic Messages decoder and response encoder]
-      anthropicmodels[Anthropic model list: paging and response encoder]
+      modelList[Catalog model list: Anthropic or OpenAI response]
     end
     subgraph shared[Model selection and execution]
       runtime[Execution runtime]
@@ -126,9 +126,9 @@ flowchart LR
   host -->|namespace inference| chat --> runtime
   host -->|namespace inference| responses --> runtime
   host -->|namespace inference| messages --> runtime
-  host -->|catalog model list| anthropicmodels
-  anthropicmodels -->|same listing as discovery| stack
-  anthropicmodels --> inventory
+  host -->|catalog model list| modelList
+  modelList -->|same listing as discovery| stack
+  modelList --> inventory
   host -->|catalog inference after parent and access checks| catalogIngress
   catalogIngress --> pw
   catalogIngress --> chat
@@ -210,8 +210,8 @@ Grafana reads the catalog as the caller, runs the route's declared access check
 `aigateway:modelinvoker` role grants discovery and invocation;
 `aigateway:catalogwriter` grants health and provider inventory. Chat checks `modelcatalogs/chat-completions`
 even though its route tail is `v1/chat/completions`, Responses checks
-`modelcatalogs/responses`, and the Anthropic model
-list (`v1/models`) checks `modelcatalogs/config`, the check discovery declares. Grafana then decrypts the
+`modelcatalogs/responses`, and the catalog model list (`v1/models`) checks
+`modelcatalogs/config`, the check discovery declares. Grafana then decrypts the
 keys and passes the object, its resource
 version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
@@ -240,11 +240,12 @@ Host failures use a closed set of categories (permission, internal, catalog conf
 discovery unsupported), which each adapter writes in its own format. Discovery
 is host-owned: the host lists the catalog for configured callers and returns the
 BYOK-discovery error for BYOK callers, and the adapter only projects the listed
-models into its document. The Anthropic model list is the one adapter that also
-takes the host's stack-catalog lister: it pages and encodes the listing that
-`config` uses, so Claude Code's `GET v1/models?limit=1000` gets the IDs `config`
-lists, plus an entry for each alias, from the same inventory cache. It does not
-redirect that request. The
+models into its document. The catalog model-list adapter uses the host's
+stack-catalog lister and the same inventory cache as `config`. Both formats
+add an entry for each alias. With `anthropic-version`, Claude Code's
+`GET v1/models?limit=1000` receives a paginated Anthropic response without a
+redirect. Without the header, the route returns the full effective list in
+OpenAI format. The
 [host contract](../../ai-gateway/internal/host/doc.go) lists what an adapter
 supplies and what the host provides. The plugin host owns transport and any
 operational endpoints, so there are no separate listeners and no `/live`,
