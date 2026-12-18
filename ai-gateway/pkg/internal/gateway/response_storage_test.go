@@ -151,6 +151,7 @@ func TestOpenAIResponseStorage_ByCredentialSourceAndRoute(t *testing.T) {
 								status, param = http.StatusBadRequest, `"store"`
 							}
 						case "v1/messages":
+							// The Messages translator already sends store:false for OpenAI, including saved catalogs.
 							request = chatRequest(t, caller.url(route), fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}],"max_tokens":16%s}`, caller.model, storeJSON), caller.auth)
 						case "v1/responses":
 							request = chatRequest(t, caller.url(route), fmt.Sprintf(`{"model":%q,"input":"hi"%s}`, caller.model, storeJSON), caller.auth)

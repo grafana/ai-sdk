@@ -21,7 +21,8 @@ The Gateway SHALL support `providers.<name>` instances with `type: openai`, a no
 #### Scenario: Inbound adapter is stateless
 - **WHEN** a caller uses the OpenAI-compatible `/v1/responses` adapter
 - **THEN** the adapter SHALL continue to require explicit `store: false` for every credential source because it supports stateless continuation, not replay by reference
-- **AND** Chat Completions SHALL continue to refuse `store: true`, and Anthropic Messages SHALL NOT introduce a storage field.
+- **AND** Chat Completions SHALL continue to refuse `store: true`
+- **AND** Anthropic Messages SHALL continue to expose no `store` field and translate OpenAI Responses calls to `store: false` for every supported credential source, including saved stack catalogs. This is an adapter rule, not an extension of the operator storage policy.
 
 #### Scenario: OpenAI provider without a base URL
 - **WHEN** a `type: openai` provider sets `apiKeyEnv` but no `baseURL`
