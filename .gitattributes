@@ -13,3 +13,10 @@ test/conformance/**/expected-parts.jsonl linguist-generated=true
 test/conformance/**/expected-results.jsonl linguist-generated=true
 
 test/conformance/**/input*.sse -text
+
+# Capture output from node --import tsx gateway-agent-capture.mts.
+test/conformance/testdata/inbound/agents/*/input-*.json -text linguist-generated=true
+test/conformance/testdata/inbound/agents/*/input-*.sse linguist-generated=true
+test/conformance/testdata/inbound/agents/*/input-*.empty -text linguist-generated=true
+test/conformance/testdata/inbound/agents/*/requests.jsonl -text linguist-generated=true
+test/conformance/testdata/inbound/agents/*/agent.json -text linguist-generated=true
