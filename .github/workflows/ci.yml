@@ -539,7 +539,10 @@ jobs:
           fi
 
       - name: Save Go build seed
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && steps.go-cache.outputs.build-hit != 'true' }}
+        if: >-
+          ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' &&
+              steps.go-cache.outputs.build-hit != 'true' && steps.bundle.outputs.replay-ready == 'true' &&
+              steps.bundle.outputs.command-ready == 'true' && steps.bundle.outputs.client-ready == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ steps.go-cache.outputs.build-path }}
