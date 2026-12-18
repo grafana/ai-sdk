@@ -401,5 +401,5 @@ func TestOTLPFactory_BusyStackRecoversAfterRejection(t *testing.T) {
 			require.EqualValues(t, 1, hits.Load())
 		}
 	}
-	require.EqualValues(t, 2, hits.Load())
+	require.EqualValues(t, 3, hits.Load(), "recovery sends the baseline before the accumulated measurements")
 }
