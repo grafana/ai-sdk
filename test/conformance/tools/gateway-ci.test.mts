@@ -15,12 +15,14 @@ test("gateway CI blocks the required conformance check without gating the plugin
   assert.equal(job.needs, "changes");
   const mise = job.steps.find((step: { uses?: string }) => step.uses?.startsWith("jdx/mise-action@"));
   assert.equal(mise?.with?.cache, true);
-  const vertex = job.steps.find((step: { run?: string }) => step.run === "mise run test-conformance-gateway-vertex");
-  assert.equal(vertex?.name, "Vertex Gateway fixture replay");
+  const script = readFileSync(resolve(repository, "scripts/test-gateway-conformance-ci.sh"), "utf8");
+  assert.match(script, /^phase vertex mise run test-conformance-gateway-vertex &/m);
   const vertexTask = readFileSync(resolve(repository, "mise.toml"), "utf8").split("[tasks.test-conformance-gateway-vertex]")[1]?.split(/\n\[/)[0];
   assert.match(vertexTask ?? "", /GATEWAY_REQUIRE_VERTEX_WITNESS=1/);
-  const matrix = job.steps.find((step: { run?: string }) => step.run === "mise run test-conformance-gateway");
+  const matrix = job.steps.find((step: { run?: string }) => step.run === "exec bash scripts/test-gateway-conformance-ci.sh");
   assert.ok(matrix, "gateway job runs the full matrix");
+  assert.match(script, /phase packaged-replay mise run test-conformance-gateway$/m);
+  assert.equal(matrix.env?.GRAFANA_PLATFORM, "linux/amd64");
   assert.equal(matrix.env?.AI_GATEWAY_VCS_REF, "${{ github.sha }}");
   const pinned = /grafana_version: \$\{GRAFANA_VERSION:-(nightly@sha256:[0-9a-f]{64})\}/.exec(readFileSync(resolve(repository, "ai-gateway/docker-compose.yaml"), "utf8"))?.[1];
   assert.ok(pinned, "ai-gateway/docker-compose.yaml pins the end-to-end Grafana nightly by digest");

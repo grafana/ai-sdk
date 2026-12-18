@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -383,12 +385,10 @@ describe("candidate-source workflow gates", () => {
     const direct = "direct-conformance-test";
     const gateway = "gateway-conformance-test";
     const sourcePath = "github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true'";
-    const gatewayHarness = /\bpnpm --filter @ai-sdk\/conformance-tools test:gateway(?:\s|$)/;
+    const gatewayChecks = /\bbash scripts\/test-gateway-conformance-ci\.sh\b/;
     const checks = [
       [direct, /\bmise run test-conformance(?:\s|$)/, `\${{ ${sourcePath} }}`],
-      [gateway, gatewayHarness, `\${{ ${sourcePath} }}`],
-      [gateway, /\bmise run test-conformance-gateway-vertex(?:\s|$)/, `\${{ ${sourcePath} }}`],
-      [gateway, /\bmise run test-conformance-gateway(?:\s|$)/, `\${{ (${sourcePath}) && (!cancelled()) }}`],
+      [gateway, gatewayChecks, `\${{ (${sourcePath}) && !cancelled() && steps.gateway-test-deps.outcome == 'success' }}`],
     ] as const;
     for (const [owner, command, guard] of checks) {
       const owners = Object.keys(jobs).flatMap(job => Array.from(commands(job).matchAll(new RegExp(command, "g")), () => job));
@@ -404,7 +404,11 @@ describe("candidate-source workflow gates", () => {
     assert.doesNotMatch(commands(gateway), /\b(?:mise run (?:typecheck-conformance|test-conformance-gateway-harness)\b|pnpm --filter @ai-sdk\/conformance-tools typecheck\b|go test[^\n]*-tags conformance)/);
     const gatewaySteps = steps(gateway);
     const install = gatewaySteps.findIndex(step => step.id === "gateway-test-deps");
-    assert.ok(install >= 0 && install < gatewaySteps.findIndex(step => gatewayHarness.test(step.run ?? "")));
+    assert.ok(install >= 0 && install < gatewaySteps.findIndex(step => gatewayChecks.test(step.run ?? "")));
+    const runner = readFileSync(resolve(root, "scripts/test-gateway-conformance-ci.sh"), "utf8");
+    assert.match(runner, /^phase harness pnpm --filter @ai-sdk\/conformance-tools test:gateway &/m);
+    assert.match(runner, /^phase vertex mise run test-conformance-gateway-vertex &/m);
+    assert.match(runner, /phase packaged-replay mise run test-conformance-gateway$/m);
   });
 
   it("fails conformance unless both independent jobs succeed", () => {
@@ -446,7 +450,7 @@ describe("candidate-source workflow gates", () => {
 
   it("requires both offline freshness checks and one unfiltered replay", () => {
     const job = "gateway-conformance-test";
-    const recorded = steps(job).find(step => step.id === "recorded-inbound");
+    const recorded = steps(job).find(step => step.id === "gateway-replay");
     assert.ok(recorded);
     const setup = steps(job).find(step => step.id === "gateway-test-deps");
     assert.ok(setup);
@@ -454,23 +458,25 @@ describe("candidate-source workflow gates", () => {
     assert.notEqual(setup["continue-on-error"], true);
     assert.ok(steps(job).indexOf(setup) < steps(job).indexOf(recorded));
     assert.equal(recorded.if, "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.gateway-test-deps.outcome == 'success' }}");
-    assert.equal(recorded.shell, "bash");
+    assert.equal(recorded.run, "exec bash scripts/test-gateway-conformance-ci.sh");
     assert.equal(recorded["continue-on-error"], undefined);
     assert.equal(steps(job).find(step => step.uses?.startsWith("actions/checkout@"))?.with?.ref, undefined);
     assert.deepEqual(jobs[job]!.permissions, { contents: "read" });
 
-    const allCommands = Object.keys(jobs).map(commands).join("\n");
+    const runner = readFileSync(resolve(root, "scripts/test-gateway-conformance-ci.sh"), "utf8");
+    const allCommands = [runner, ...Object.keys(jobs).map(commands)].join("\n");
     assert.equal(Array.from(allCommands.matchAll(/--lane inbound/g)).length, 1);
     assert.equal(Array.from(allCommands.matchAll(/CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk\/conformance-tools generate/g)).length, 1);
-    assert.match(recorded.run!, /^unset SCENARIO ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY OPENAI_COMPATIBLE_API_KEY\n/);
-    assert.match(recorded.run!, /for profile in openai-chat anthropic-messages; do\n  CONFORMANCE_PROFILE="\$profile" CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk\/conformance-tools generate\ndone\n/);
-    assert.doesNotMatch(recorded.run!, /install|mise run generate-conformance/);
-    assert.match(recorded.run!, /mise run gateway-conformance -- --lane inbound --output "\$evidence"\n/);
-    assert.doesNotMatch(recorded.run!, /--(?:row|scenario|backend|client|inbound-api)\b|secrets\.|record-conformance/);
+    assert.match(runner, /^  unset SCENARIO ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY OPENAI_COMPATIBLE_API_KEY$/m);
+    assert.match(runner, /for profile in openai-chat anthropic-messages; do\n    CONFORMANCE_PROFILE="\$profile" CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk\/conformance-tools generate \|\| return\n  done/);
+    assert.doesNotMatch(runner, /install|mise run generate-conformance/);
+    assert.match(runner, /mise run gateway-conformance -- --lane inbound --output "\$evidence" \|\| return/);
+    assert.match(runner, /phase inbound-replay replay_inbound/);
+    assert.doesNotMatch(runner, /--(?:row|scenario|backend|client|inbound-api)\b|secrets\.|record-conformance/);
 
     const upload = steps(job).find(step => step.with?.name === "gateway-inbound-platform-host");
-    assert.equal(upload?.with?.path, "${{ steps.recorded-inbound.outputs.evidence }}/");
-    assert.match(upload?.if ?? "", /!cancelled\(\) && steps\.recorded-inbound\.outputs\.evidence != ''/);
+    assert.equal(upload?.with?.path, "${{ steps.gateway-replay.outputs.evidence }}/");
+    assert.match(upload?.if ?? "", /!cancelled\(\) && always\(\) && steps\.gateway-replay\.outputs\.evidence != ''/);
   });
 
   it("requires the separate Responses replay and evidence publication on ordinary candidates", () => {
@@ -503,8 +509,9 @@ describe("candidate-source workflow gates", () => {
   });
 
   it("propagates check and replay failures and rejects missing or multiple reports", () => {
-    const script = steps("gateway-conformance-test").find(step => step.id === "recorded-inbound")!.run!;
+    const script = readFileSync(resolve(root, "scripts/test-gateway-conformance-ci.sh"), "utf8");
     const stubs = `pnpm() {
+  if [[ "$*" == '--filter @ai-sdk/conformance-tools test:gateway' ]]; then return 0; fi
   [[ "$*" == '--filter @ai-sdk/conformance-tools generate' ]] || return 99
   [[ "$CONFORMANCE_CHECK:${"$"}{SCENARIO+x}:${"$"}{ANTHROPIC_API_KEY+x}:${"$"}{ANTHROPIC_AUTH_TOKEN+x}:${"$"}{OPENAI_API_KEY+x}:${"$"}{OPENAI_COMPATIBLE_API_KEY+x}" == 1::::: ]] || return 99
   printf '%s\\n' "$CONFORMANCE_PROFILE" >> "$RUNNER_TEMP/trace"
@@ -515,6 +522,9 @@ describe("candidate-source workflow gates", () => {
   esac
 }
 mise() {
+  case "$*" in
+    'run test-conformance-gateway-vertex'|'run build-ai-gateway-conformance-plugin'|'run test-conformance-gateway') return 0;;
+  esac
   [[ "$*" == "run gateway-conformance -- --lane inbound --output $7" ]] || return 99
   echo replay >> "$RUNNER_TEMP/trace"
   if [[ "$REPLAY_EXIT" != 0 ]]; then return "$REPLAY_EXIT"; fi
@@ -537,7 +547,7 @@ mise() {
       try {
         const output = join(dir, "step-output");
         const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", stubs + script], {
-          env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, SCENARIO: "should-not-filter",
+          env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, "summary"), SCENARIO: "should-not-filter",
             ANTHROPIC_API_KEY: "dummy-must-be-unset", ANTHROPIC_AUTH_TOKEN: "dummy-must-be-unset", OPENAI_API_KEY: "dummy-must-be-unset",
             OPENAI_COMPATIBLE_API_KEY: "dummy-must-be-unset", CHAT_EXIT: String(chat), MESSAGES_EXIT: String(messages), REPLAY_EXIT: String(replay), REPORT: report },
           encoding: "utf8",
@@ -552,11 +562,49 @@ mise() {
           assert.equal(relative(dir, evidence).startsWith("recorded-inbound-"), true);
           assert.equal(existsSync(evidence), true);
         }
-        assert.equal(result.stderr.includes("did not produce exactly one nonempty report"), exit === 1);
+        assert.equal(result.stdout.includes("did not produce exactly one nonempty report"), exit === 1);
+        if (exit === 1) assert.match(result.stdout, /\| inbound-replay \| \d+ \| 1 \|/);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
     }
+  });
+
+  it("waits for replay cleanup and publishes phase output on cancellation", { timeout: 10_000 }, async t => {
+    const directory = mkdtempSync(join(tmpdir(), "gateway-ci-cancel-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const runner = readFileSync(resolve(root, "scripts/test-gateway-conformance-ci.sh"), "utf8");
+    const replay = `
+      const fs = require('node:fs');
+      const path = name => require('node:path').join(process.env.RUNNER_TEMP, name);
+      process.on('SIGTERM', () => setTimeout(() => {
+        fs.writeFileSync(path('cleaned'), 'yes');
+        process.exit(0);
+      }, 750));
+      fs.writeFileSync(path('ready'), 'yes');
+      setInterval(() => {}, 1000);
+    `;
+    const stubs = `pnpm() { echo 'harness output'; }
+  mise() {
+    if [[ "$*" == 'run test-conformance-gateway' ]]; then "$NODE_BIN" -e "$REPLAY_SCRIPT"; fi
+  }
+  `;
+    const launcher = steps("gateway-conformance-test").find(step => step.id === "gateway-replay")!.run!;
+    const child = spawn("bash", ["-c", launcher.replace("scripts/test-gateway-conformance-ci.sh", '-c "$RUNNER_SCRIPT"')], {
+      env: { ...process.env, NODE_BIN: process.execPath, REPLAY_SCRIPT: replay, RUNNER_SCRIPT: stubs + runner,
+        RUNNER_TEMP: directory, GITHUB_OUTPUT: join(directory, "outputs"), GITHUB_STEP_SUMMARY: join(directory, "summary") },
+    });
+    t.after(() => child.kill("SIGTERM"));
+    const exit = once(child, "close");
+    let output = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { output += chunk.toString(); });
+    for (let i = 0; i < 100 && !existsSync(join(directory, "ready")); i++) await delay(20);
+    assert.ok(existsSync(join(directory, "ready")), output);
+    child.kill("SIGTERM");
+    assert.deepEqual(await exit, [130, null], output);
+    assert.equal(readFileSync(join(directory, "cleaned"), "utf8"), "yes");
+    assert.match(output, /harness output/);
+    assert.match(output, /\| packaged-replay \| — \| interrupted \|/);
   });
 
   it("runs both official Chat Completions client suites exactly once in the required race job", () => {

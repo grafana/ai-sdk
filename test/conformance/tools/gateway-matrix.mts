@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { runLanes } from "./gateway-lanes.mts";
 import type { TestCase } from "./common.mts";
 import { command } from "./gateway-runtime.mts";
 
@@ -111,9 +112,10 @@ export function invokeClient(execution: Pick<Execution<string>, "invoked">, file
 }
 
 export async function runMatrix<R extends { id: string }, S extends string>(rows: readonly R[], {
-  signal, stage, attempt, record, unavailable,
+  signal, stage, attempt, record, unavailable, lanes = 1,
 }: {
   signal: AbortSignal;
+  lanes?: number;
   stage: S;
   attempt: (row: R, execution: Execution<NoInfer<S>>, index: number) => Promise<((result: R & Execution<S>) => void | Promise<void>) | void>;
   record?: (result: R & Execution<NoInfer<S>>) => void | Promise<void>;
@@ -123,7 +125,8 @@ export async function runMatrix<R extends { id: string }, S extends string>(rows
   const errors = inventoryErrors(rows);
   if (errors.length) return { rows: results, errors };
   let recordFailure: string | undefined;
-  for (const [index, row] of rows.entries()) {
+  await runLanes(rows.length, lanes, async index => {
+    const row = rows[index];
     const execution: Execution<S> = { stage, invoked: false, outcome: "not-executed", errors: [] };
     let save: ((result: R & Execution<S>) => void | Promise<void>) | void = undefined;
     const skip = recordFailure ?? unavailable?.() ?? (signal.aborted ? "run canceled before invocation" : undefined);
@@ -145,7 +148,7 @@ export async function runMatrix<R extends { id: string }, S extends string>(rows
       if (result.outcome === "passed") result.outcome = "failed";
       delete result.artifact;
     }
-    results.push(result);
+    results[index] = result;
     if (!recordFailure) {
       try { await record?.(result); }
       catch (error) {
@@ -153,7 +156,7 @@ export async function runMatrix<R extends { id: string }, S extends string>(rows
         errors.push(recordFailure);
       }
     }
-  }
+  });
   return { rows: results, errors: [...errors, ...reconcile(rows, results)] };
 }
 

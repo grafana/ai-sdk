@@ -77,6 +77,21 @@ pnpm --filter ./ai-gateway build
 (cd ai-gateway && mage -v buildPlugin)
 """
 
+[tasks.build-ai-gateway-conformance-plugin]
+description = "Build the package architecture used by packaged Gateway replay"
+run = """
+platform="${GRAFANA_PLATFORM:-$(docker version --format '{% raw %}{{.Server.Os}}/{{.Server.Arch}}{% endraw %}')}"
+case "$platform" in
+  linux/amd64) target=build:linux ;;
+  linux/arm64) target=build:linuxARM64 ;;
+  *) echo "unsupported Grafana platform: $platform" >&2; exit 1 ;;
+esac
+mise deps install --only test
+rm -rf ai-gateway/dist
+pnpm --filter ./ai-gateway build
+(cd ai-gateway && GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly -trimpath" mage -v "$target" && bash scripts/package-licenses.sh --conformance-arch "${platform#linux/}")
+"""
+
 [tasks.serve-ai-gateway]
 description = "Run the local AI Gateway plugin in Grafana OSS"
 dir = "ai-gateway"
@@ -468,7 +483,7 @@ run = """
 mise deps install --only test
 plugin_dir="${AI_GATEWAY_PLUGIN_DIR:-}"
 if [ -z "$plugin_dir" ]; then
-  mise run build-ai-gateway-plugin
+  mise run build-ai-gateway-conformance-plugin
   plugin_dir=ai-gateway/dist
 fi
 set -- --plugin-dir "$(cd "$plugin_dir" && pwd)" --grafana-image "grafana/${GRAFANA_IMAGE:-grafana}:$GRAFANA_VERSION"

@@ -7,6 +7,7 @@ import { stringify } from "yaml";
 import type { Config } from "./common.mts";
 import { replayAdapter } from "./replay.mts";
 import { command, maxLogBytes, type Run } from "./gateway-command.mts";
+import { bedrockLaneRegion, nativeReplayAuthority, replayInstance } from "./gateway-lanes.mts";
 import { imageArgs, imageReference, verifyRunningImage, type Image, type RunningImage } from "./gateway-image.mts";
 
 export { command, type Run } from "./gateway-command.mts";
@@ -21,9 +22,6 @@ export const pluginID = "grafana-aigateway-app";
 export const routePrefix = "/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default";
 export const replayHost = "replay";
 export const backendKey = "conformance-backend-key";
-export const bedrockRegion = "us-east-2";
-export const openAIAuthority = "api.openai.com:443";
-export const bedrockAuthority = `bedrock-runtime.${bedrockRegion}.amazonaws.com:443`;
 const providerKeySetting = "conformance_provider_key";
 const providerKeyEnv = `GF_PLUGIN_${providerKeySetting.toUpperCase()}`;
 const pluginMount = `/var/lib/grafana/plugins/${pluginID}`;
@@ -57,15 +55,17 @@ export interface Route {
   model: string;
   replayURL: string;
   policy: CandidatePolicy;
+  lane: number;
 }
 
-export function route(rowID: string, provider: string, config: Pick<Config, "model" | "providerOptions">, replayPort: number): Route {
+export function route(rowID: string, provider: string, config: Pick<Config, "model" | "providerOptions">, replayPort: number, lane = 0): Route {
+  const instance = replayInstance(provider, lane);
   return {
     rowID, provider, model: config.model,
-    instance: provider,
-    modelID: `conformance/${provider}/${config.model}`,
+    instance, lane,
+    modelID: `conformance/${instance}/${config.model}`,
     replayURL: provider === "openai"
-      ? `https://${openAIAuthority}/v1`
+      ? `https://${nativeReplayAuthority(provider, lane)}/v1`
       : `http://${replayHost}:${replayPort}${replayAdapter(provider).basePath}`,
     policy: candidatePolicy(provider, config.providerOptions),
   };
@@ -108,9 +108,9 @@ export function catalog(routes: Route[]): string {
   for (const r of routes) {
     const backend = providers[r.instance];
     if (backend?.baseURL && backend.baseURL !== r.replayURL) throw new Error(`provider instance ${r.instance} has more than one replay URL`);
-    providers[r.instance] = r.provider === "bedrock" ? { type: "bedrock", region: bedrockRegion } : {
+    providers[r.instance] = r.provider === "bedrock" ? { type: "bedrock", region: bedrockLaneRegion(r.lane) } : {
       type: r.provider, apiKeyEnv: providerKeyEnv,
-      ...(r.provider === "openai" ? {} : { baseURL: r.replayURL }),
+      ...(r.provider === "openai" && !r.lane ? {} : { baseURL: r.replayURL }),
       ...(r.provider === "openai-compatible" ? { providerName: "openai-compatible", supportsStructuredOutputs: true } : {}),
     };
     models.set(r.modelID, [...models.get(r.modelID) ?? [], r]);
@@ -177,7 +177,7 @@ export interface Stack {
   admitted: Route[];
   rejected: Map<string, ProviderRejection>;
   boots: Array<{ providers: string[]; outcome: string; image?: RunningImage }>;
-  logs(since: Date, until?: Date): Promise<string>;
+  logs(since?: Date, until?: Date): Promise<string>;
   alive(): Promise<boolean>;
   close(): Promise<void>;
 }
@@ -199,10 +199,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     await removeContainer(name, run);
     running = false;
   };
-  const logs = async (since?: Date, until?: Date) => {
-    const window = [...(since ? ["--since", since.toISOString()] : []), ...(until ? ["--until", until.toISOString()] : [])];
-    return run("docker", ["logs", ...window, name], { includeStderr: true });
-  };
+  const logs = (window: string[] = [], signal?: AbortSignal) => run("docker", ["logs", ...window, name], { includeStderr: true, signal });
   const close = async () => {
     try { await remove(); } finally { rmSync(directory, { recursive: true, force: true }); }
   };
@@ -255,9 +252,15 @@ export async function startStack(options: StackOptions): Promise<Stack> {
             return response.ok;
           } catch { return false; }
         };
-        return { url, token, admitted, rejected, boots, logs: async (since, until) => bounded(await logs(since, until)), alive, close };
+        const scopedLogs: Stack["logs"] = async (since, until) => bounded(await logs([
+          ...(since ? ["--since", since.toISOString()] : ["--tail", "500"]),
+          ...(until ? ["--until", until.toISOString()] : []),
+        ], options.signal));
+        return { url, token, admitted, rejected, boots, logs: scopedLogs, alive, close };
       }
-      const output = await logs();
+      options.signal.throwIfAborted();
+      const output = await logs([], options.signal);
+      options.signal.throwIfAborted();
       const state = await inspect(name, run);
       await remove();
       const rejection = !state.OOMKilled && !state.Error ? providerRejection(output, admitted) : undefined;
@@ -270,8 +273,11 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     }
   } catch (error) {
     if (!(error instanceof StackError) && running) {
-      let output: string;
-      try { output = bounded(await logs()); } catch (logError) { output = `startup logs unavailable: ${logError}`; }
+      let output = "startup logs unavailable: canceled";
+      if (!options.signal.aborted) {
+        try { output = bounded(await logs([], options.signal)); }
+        catch (logError) { output = `startup logs unavailable: ${logError}`; }
+      }
       try { await close(); }
       catch (cleanupError) { throw new StackError(`gateway stack startup and cleanup failed: ${error}; ${cleanupError}`, { logs: output }); }
       throw new StackError(`gateway stack startup failed: ${error}`, { logs: output });

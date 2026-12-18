@@ -125,6 +125,32 @@ test("the selected runner retains row identity and only the inner client spawn c
   assert.match(results[4].errors.join(), /canceled before invocation/);
 });
 
+test("matrix reuses only the lane that finished and retains inventory order", { timeout: 5_000 }, async () => {
+  const rows = Array.from({ length: 4 }, (_, index) => ({ id: String(index) }));
+  const started = rows.map(() => Promise.withResolvers<void>());
+  const release = rows.map(() => Promise.withResolvers<void>());
+  const visited: number[] = [];
+  const run = runMatrix(rows, {
+    lanes: 2, stage: "harness", signal: new AbortController().signal,
+    attempt: async (_row, execution, index) => {
+      execution.invoked = true;
+      visited.push(index);
+      started[index].resolve();
+      await release[index].promise;
+    },
+  });
+  await Promise.all([started[0].promise, started[1].promise]);
+  assert.deepEqual(visited, [0, 1]);
+  release[1].resolve();
+  await started[3].promise;
+  assert.deepEqual(visited, [0, 1, 3]);
+  for (const step of release) step.resolve();
+  const results = await run;
+  assert.deepEqual(results.errors, []);
+  assert.deepEqual(results.rows.map(row => row.id), rows.map(row => row.id));
+  assert.ok(results.rows.every(row => row.outcome === "passed"));
+});
+
 test("a spawned SDK child still has a duration if canceled before settling", async t => {
   const execution = { invoked: false };
   const timings: RowTimings = {};

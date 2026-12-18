@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { connect as connectTLS } from "node:tls";
 import { command, type Run } from "./gateway-command.mts";
-import { bedrockReplayCredentials, nativeProxyCertificate } from "./gateway-native-replay.mts";
-import { listenForGrafana, stageReplay, startReplayStack } from "./gateway-replay-stack.mts";
+import { bedrockReplayCredentials } from "./gateway-native-replay.mts";
+import { listenForGrafana, makeReplayTLS, stageReplay, startReplayStack } from "./gateway-replay-stack.mts";
 import type { ReplayCommand, ReplayFinish, ReplayPorts } from "./gateway-replay-sidecar.mts";
 import { loadReplayFixture, replayRequestErrors, type ReplaySession } from "./replay.mts";
 
@@ -31,12 +31,16 @@ test("bundled sidecar replays native OpenAI over TLS and requires Bedrock signat
   const closed = once(child, "close");
   t.after(async () => { child.kill("SIGKILL"); await closed; });
   const send = async <T,>(input: ReplayCommand): Promise<T> => JSON.parse(await command(process.execPath, [entry, "send", socketPath], { input, timeout: 7_000 }));
-  const credentials = bedrockReplayCredentials();
-  const { host, providers, proxy } = await send<ReplayPorts>({ operation: "start", providers: ["anthropic", "bedrock", "openai"], credentials });
+  const credentials = {
+    AWS_ACCESS_KEY_ID: "fixture-id", AWS_SECRET_ACCESS_KEY: "fixture-secret",
+    AWS_SESSION_TOKEN: "fixture-session", AWS_EC2_METADATA_DISABLED: "true",
+  };
+  const certificate = await makeReplayTLS(directory, 2, signal);
+  const { host, providers, proxy } = await send<ReplayPorts>({ operation: "start", providers: ["anthropic", "bedrock", "openai"], credentials, lanes: 2, tls: certificate.tls });
   assert.equal(host, local);
-  const activate = (provider: string, row: string, dir = join(import.meta.dirname, `../${provider}/recorded/simple-text`)) => {
+  const activate = (provider: string, row: string, dir = join(import.meta.dirname, `../${provider}/recorded/simple-text`), instance = provider) => {
     const fixture = loadReplayFixture({ provider, dir, name: row });
-    return send({ operation: "activate", provider, row, fixture: { unary: fixture.unary, responses: fixture.responses.map(response => response.toString("base64")) } });
+    return send({ operation: "activate", provider: instance, row, fixture: { unary: fixture.unary, responses: fixture.responses.map(response => response.toString("base64")) } });
   };
   const endpoint = `http://${local}:${providers.anthropic}/v1/messages`;
   const raw = join(directory, "raw");
@@ -93,38 +97,55 @@ test("bundled sidecar replays native OpenAI over TLS and requires Bedrock signat
   deniedSocket.destroy();
 
   await activate("openai", "native-https");
-  const [openAIResponse, openAISocket] = await connectProxy(proxy, "api.openai.com:443");
-  assert.equal(openAIResponse.statusCode, 200);
-  const openAITLS = connectTLS({ socket: openAISocket, servername: "api.openai.com", ca: readFileSync(nativeProxyCertificate) });
-  t.after(() => { openAITLS.destroy(); });
-  await once(openAITLS, "secureConnect");
-  assert.equal(openAITLS.authorized, true);
-  openAITLS.write("POST /v1/responses HTTP/1.1\r\nHost: api.openai.com\r\nContent-Length: 2\r\nAuthorization: Bearer synthetic-key\r\nConnection: close\r\n\r\n{}");
-  const openAIChunks: Buffer[] = [];
-  for await (const chunk of openAITLS) openAIChunks.push(chunk);
-  const openAIReply = Buffer.concat(openAIChunks).toString();
-  assert.match(openAIReply, /^HTTP\/1.1 200/);
-  assert.match(openAIReply, /response\.completed/);
-  const openAI = await send<ReplaySession>({ operation: "deactivate", provider: "openai" });
-  assert.equal(openAI.requestCount, 1);
-  assert.equal(openAI.requests[0].bodyJSON, "{}");
-  assert.deepEqual(replayRequestErrors(openAI), []);
+  await activate("openai", "other-lane", undefined, "openai-1");
+  await Promise.all([443, 4401].map(async (port, lane) => {
+    const [response, socket] = await connectProxy(proxy, `api.openai.com:${port}`);
+    assert.equal(response.statusCode, 200);
+    const tls = connectTLS({ socket, servername: "api.openai.com", ca: certificate.tls.cert });
+    t.after(() => { tls.destroy(); });
+    await once(tls, "secureConnect");
+    assert.equal(tls.authorized, true);
+    const body = JSON.stringify({ lane });
+    tls.write(`POST /v1/responses HTTP/1.1\r\nHost: api.openai.com\r\nContent-Length: ${body.length}\r\nAuthorization: Bearer synthetic-key\r\nConnection: close\r\n\r\n${body}`);
+    const chunks: Buffer[] = [];
+    for await (const chunk of tls) chunks.push(chunk);
+    const reply = Buffer.concat(chunks).toString();
+    assert.match(reply, /^HTTP\/1.1 200/);
+    assert.match(reply, /response\.completed/);
+    const session = await send<ReplaySession>({ operation: "deactivate", provider: lane === 0 ? "openai" : "openai-1" });
+    assert.equal(session.requestCount, 1);
+    assert.equal(session.requests[0].bodyJSON, body);
+    assert.deepEqual(replayRequestErrors(session), []);
+  }));
 
-  await activate("bedrock", "bad-signature");
-  const servername = "bedrock-runtime.us-east-2.amazonaws.com";
-  const [accepted, acceptedSocket] = await connectProxy(proxy, `${servername}:443`);
-  assert.equal(accepted.statusCode, 200);
-  const tls = connectTLS({ socket: acceptedSocket, servername, ca: readFileSync(nativeProxyCertificate) });
-  await once(tls, "secureConnect");
-  assert.equal(tls.authorized, true);
-  tls.write(`POST /model/m/converse-stream HTTP/1.1\r\nHost: ${servername}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`);
-  const chunks: Buffer[] = [];
-  for await (const chunk of tls) chunks.push(chunk);
-  assert.match(Buffer.concat(chunks).toString(), /^HTTP\/1.1 400/);
-  const rejected = await send<ReplaySession>({ operation: "deactivate", provider: "bedrock" });
-  assert.equal(rejected.requestCount, 1);
-  assert.deepEqual(rejected.requests, []);
-  assert.match(replayRequestErrors(rejected).join("\n"), /expected scoped SigV4/);
+  const servername = "bedrock-runtime.us-east-3.amazonaws.com";
+  for (const region of ["us-east-3", "us-east-2", ""]) {
+    await activate("bedrock", `signature:${region}`, undefined, "bedrock-1");
+    const [accepted, acceptedSocket] = await connectProxy(proxy, `${servername}:443`);
+    assert.equal(accepted.statusCode, 200);
+    const tls = connectTLS({ socket: acceptedSocket, servername, ca: certificate.tls.cert });
+    t.after(() => { tls.destroy(); });
+    await once(tls, "secureConnect");
+    assert.equal(tls.authorized, true);
+    const signing = region ? [
+      `Authorization: AWS4-HMAC-SHA256 Credential=${credentials.AWS_ACCESS_KEY_ID}/20261207/${region}/bedrock/aws4_request, SignedHeaders=host;x-amz-date;x-amz-security-token, Signature=5a24477ffe4042e5e841fc5b855f8b177a296eb83b591756b98fcc4c2da4c538`,
+      "X-Amz-Date: 20261207T120000Z", `X-Amz-Security-Token: ${credentials.AWS_SESSION_TOKEN}`, "",
+    ].join("\r\n") : "";
+    tls.write(`POST /model/m/converse-stream HTTP/1.1\r\nHost: ${servername}\r\n${signing}Content-Length: 2\r\nConnection: close\r\n\r\n{}`);
+    const chunks: Buffer[] = [];
+    for await (const chunk of tls) chunks.push(chunk);
+    const session = await send<ReplaySession>({ operation: "deactivate", provider: "bedrock-1" });
+    assert.equal(session.requestCount, 1);
+    if (region === "us-east-3") {
+      assert.match(Buffer.concat(chunks).toString(), /^HTTP\/1.1 200/);
+      assert.equal(session.requests[0].bodyJSON, "{}");
+      assert.deepEqual(replayRequestErrors(session), []);
+    } else {
+      assert.match(Buffer.concat(chunks).toString(), /^HTTP\/1.1 400/);
+      assert.deepEqual(session.requests, []);
+      assert.match(replayRequestErrors(session).join("\n"), /expected scoped SigV4/);
+    }
+  }
   const finished = await send<ReplayFinish>({ operation: "finish" });
   assert.deepEqual(finished.errors, []);
   assert.deepEqual(finished.stray, [

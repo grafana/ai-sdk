@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { command, commandEnvironment, type Run } from "./gateway-command.mts";
 import { imageArgs, type Image } from "./gateway-image.mts";
 import { grafanaHost, grafanaPort, removeContainer, replayHost } from "./gateway-runtime.mts";
 import { nativeProxyCertificate, type BedrockReplayCredentials } from "./gateway-native-replay.mts";
+import { nativeReplayAuthority } from "./gateway-lanes.mts";
 import type { ReplayCommand, ReplayFinish, ReplayPorts } from "./gateway-replay-sidecar.mts";
 import type { ReplayFixture, ReplaySession } from "./replay.mts";
 
@@ -68,7 +69,19 @@ export async function listenForGrafana(dial: () => ChildProcessWithoutNullStream
   };
 }
 
-export async function startReplayStack(options: { image: Image; providers: string[]; credentials: BedrockReplayCredentials; signal: AbortSignal; run?: Run }) {
+export async function makeReplayTLS(directory: string, lanes: number, signal: AbortSignal, run: Run = command) {
+  const names = ["api.openai.com", ...Array.from({ length: lanes }, (_, lane) => nativeReplayAuthority("bedrock", lane)!.split(":")[0])];
+  const config = join(directory, "replay-tls.cnf");
+  const certificate = join(directory, "replay-ca.pem");
+  const keyFile = join(directory, "replay-key.pem");
+  writeFileSync(config, `[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=Gateway offline replay\n[ext]\nbasicConstraints=critical,CA:TRUE\nsubjectAltName=${names.map(name => `DNS:${name}`).join(",")}\n`);
+  try {
+    await run("openssl", ["req", "-config", config, "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", keyFile, "-out", certificate], { signal });
+    return { certificate, tls: { cert: readFileSync(certificate, "utf8"), key: readFileSync(keyFile, "utf8") } };
+  } finally { rmSync(keyFile, { force: true }); }
+}
+
+export async function startReplayStack(options: { image: Image; providers: string[]; lanes?: number; credentials: BedrockReplayCredentials; signal: AbortSignal; run?: Run }) {
   const run = options.run ?? command;
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "gateway-conformance-replay-")));
   const network = `conformance-${randomUUID()}`;
@@ -106,6 +119,8 @@ export async function startReplayStack(options: { image: Image; providers: strin
   };
   try {
     await stageReplay(directory);
+    const lanes = options.lanes ?? 1;
+    const override = lanes > 1 && options.providers.includes("bedrock") ? await makeReplayTLS(directory, lanes, options.signal, run) : undefined;
     options.signal.throwIfAborted();
     creatingNetwork = true;
     await run("docker", ["network", "create", "--driver", "bridge", "--internal", "--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated", network], { signal: options.signal });
@@ -114,12 +129,12 @@ export async function startReplayStack(options: { image: Image; providers: strin
       "--network", network, "--network-alias", replayHost, "--volume", `${directory}:${mount}:ro,z`,
       ...["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"].flatMap(key => ["--env", `${key}=`]),
       options.image.id, "node", `${mount}/${entry}`, "serve", "0.0.0.0"], { signal: options.signal });
-    const ports = await send<ReplayPorts>({ operation: "start", providers: options.providers, credentials: options.credentials }, options.signal);
+    const ports = await send<ReplayPorts>({ operation: "start", providers: options.providers, credentials: options.credentials, lanes, tls: override?.tls }, options.signal);
     ready = true;
     access = await listenForGrafana(() => spawn("docker", args("tunnel", grafanaHost, String(grafanaPort)), { env: commandEnvironment() }));
     const native = ports.proxy ? {
       proxy: `http://${replayHost}:${ports.proxy}`,
-      ca: nativeProxyCertificate,
+      ca: override?.certificate ?? nativeProxyCertificate,
       env: options.providers.includes("bedrock") ? options.credentials : {},
     } : undefined;
     return {

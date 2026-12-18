@@ -343,8 +343,9 @@ test("cancellation after a rejected boot keeps both boot outcomes and removes th
   const http = (async () => { controller.abort(); throw new Error("connection refused"); }) as typeof fetch;
   await assert.rejects(
     startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes, boots, signal: controller.signal, run: fake.run, fetch: http }),
-    (error: unknown) => error instanceof StackError && error.evidence.logs === "booting",
+    (error: unknown) => error instanceof StackError && error.evidence.logs === "startup logs unavailable: canceled",
   );
   assert.deepEqual(boots, [{ providers: ["anthropic", "bedrock"], outcome: "rejected bedrock", image: runningImage }, { providers: ["anthropic"], outcome: "failed", image: runningImage }]);
+  assert.equal(fake.calls.filter(args => args[0] === "logs").length, 1);
   assert.equal(fake.calls.filter(args => args[0] === "rm").length, 2);
 }));

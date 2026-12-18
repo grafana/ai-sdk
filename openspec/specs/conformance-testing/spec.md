@@ -1095,13 +1095,13 @@ Gateway conformance SHALL target the candidate plugin package loaded by one Graf
 
 #### Scenario: Plugin uses the same-revision package
 - **WHEN** the harness runs without an explicit plugin directory
-- **THEN** it builds the plugin package from the checkout with the repository's plugin build task
+- **THEN** it builds the plugin package from the checkout for only the Linux architecture of the selected Grafana image
 - **AND** the report records the package source revision and the backend's module inventory
 
 #### Scenario: One stack serves every row
 - **WHEN** the full matrix runs
 - **THEN** a single Grafana stack serves all admitted rows after at most one boot per rejected provider type
-- **AND** the catalog has one provider instance and replay server per provider type and one public model per provider and backend model, so its size does not grow with the number of fixtures
+- **AND** the catalog has one provider instance and replay listener per provider type and configured lane, and one public model per provider, lane and backend model
 
 #### Scenario: Catalog mirrors the direct provider setup
 - **WHEN** the harness generates the gateway catalog
@@ -1110,7 +1110,13 @@ Gateway conformance SHALL target the candidate plugin package loaded by one Graf
 
 ### Requirement: Independent bounded gateway attempts
 
-The harness SHALL isolate replay counters, request capture and tool mock state between fixture/client attempts by running rows one at a time and binding each provider's replay server to the active row's fixture for that row only. A replay request received while no row is active, including a late request from a finished row, SHALL be refused and SHALL fail the run with the provider and previous row recorded. It SHALL bound startup, readiness, execution, and teardown and release owned containers, listeners, processes and staging files on success, failure, timeout, and cancellation, including after ambiguous container creation failures. A provider setup failure or scenario failure SHALL NOT terminate unrelated rows. A provider unavailable before client invocation SHALL remain a failed row with explicit setup-stage evidence, not a claimed client execution.
+The harness SHALL isolate replay counters, request capture and tool state by assigning row `i` to lane `i % N` and binding each listener to its one active fixture. It SHALL bound startup, readiness, execution and teardown, and SHALL NOT terminate unrelated rows on provider setup or scenario failure.
+
+#### Scenario: Concurrent packaged replay
+- **WHEN** the full packaged matrix runs with `N` lanes
+- **THEN** up to `N` rows SHALL execute concurrently, but a lane SHALL start its next row only after its current row has settled
+- **AND** different lanes SHALL retain independent provider destinations and preserve native TLS and Bedrock SigV4 validation
+- **AND** results SHALL reconcile against the full fixture/client inventory in its original order
 
 #### Scenario: Missing backend support
 - **WHEN** the plugin exits at startup with an explicit unsupported-type reason for a configured provider instance
@@ -1136,12 +1142,16 @@ The harness SHALL isolate replay counters, request capture and tool mock state b
 #### Scenario: Request outside its row
 - **WHEN** a replay server receives a request after its row finished or before the next row starts
 - **THEN** the request is refused without consuming a fixture response
-- **AND** the run fails with a harness error naming the provider and the previous row
+- **AND** the run fails with a harness error naming the provider and the previous row, if there was one
 
 #### Scenario: Scenario timeout
 - **WHEN** a client or stream exceeds its execution deadline
 - **THEN** that row fails with its stage and available evidence
 - **AND** owned resources are cleaned up and subsequent attempts continue
+
+#### Scenario: Release owned resources
+- **WHEN** the run succeeds, fails, expires or is canceled, including after an ambiguous container creation failure
+- **THEN** the harness SHALL release the containers, listeners, processes and staging files it owns
 
 ### Requirement: Shared upstream conformance oracle
 
@@ -1470,6 +1480,15 @@ Packaged ProviderWire and recorded inbound conformance SHALL record phase durati
 - **WHEN** a packaged row reaches replay activation, SDK child execution, replay deactivation, comparison, or Docker log collection
 - **THEN** its evidence records each observed duration separately
 - **AND** SDK child duration covers observed process spawn through command settlement, not SDK CPU time
+
+#### Scenario: Parallel Gateway conformance preparation
+- **WHEN** the existing Gateway conformance job runs
+- **THEN** the conformance package build, inbound race build and independent harness and Vertex checks SHALL be able to overlap, while all existing checks remain required
+- **AND** the job SHALL record phase durations separately without changing the release package build
+
+#### Scenario: Failure diagnostics
+- **WHEN** a packaged run completes or a row fails after invoking its client
+- **THEN** the harness SHALL collect bounded container logs once for the run and separately for each failed invoked row, without collecting row-specific logs for clean passes
 
 #### Scenario: Recorded inbound row
 - **WHEN** an inbound row closes a ready host, tears down replay, or compares evidence

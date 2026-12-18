@@ -2,11 +2,12 @@ import { createServer, request } from "node:http";
 import { connect } from "node:net";
 import { existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { checkBedrockRequest, startNativeReplayProxy, type BedrockReplayCredentials } from "./gateway-native-replay.mts";
+import { checkBedrockRequest, startNativeProviderProxy, type BedrockReplayCredentials } from "./gateway-native-replay.mts";
+import { nativeReplayAuthority, replayInstance } from "./gateway-lanes.mts";
 import { startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
 
 export type ReplayCommand =
-  | { operation: "start"; providers: string[]; credentials: BedrockReplayCredentials }
+  | { operation: "start"; providers: string[]; credentials: BedrockReplayCredentials; lanes?: number; tls?: { cert: string; key: string } }
   | { operation: "activate"; provider: string; row: string; fixture: { responses: string[]; unary: boolean } }
   | { operation: "deactivate"; provider: string }
   | { operation: "finish" };
@@ -18,7 +19,7 @@ const controlSocket = "/tmp/gateway-conformance-replay.sock";
 function serve(socketPath: string, host: string) {
   const replays = new Map<string, ReplayServer>();
   const sessions = new Map<string, ReplaySession>();
-  let native: Awaited<ReturnType<typeof startNativeReplayProxy>> | undefined;
+  let native: Awaited<ReturnType<typeof startNativeProviderProxy>> | undefined;
   let started = false;
 
   const run = async (input: ReplayCommand) => {
@@ -27,18 +28,20 @@ function serve(socketPath: string, host: string) {
         if (started) throw new Error("replay sidecar already started");
         started = true;
         const ports: ReplayPorts = { host, providers: {} };
+        const targets: Record<string, string> = {};
         for (const provider of input.providers) {
-          const check = provider === "bedrock" ? (req: Parameters<typeof checkBedrockRequest>[0], body: Buffer) => checkBedrockRequest(req, body, input.credentials) : undefined;
-          const replay = await startReplayServer(provider, host, check);
-          replays.set(provider, replay);
-          ports.providers[provider] = Number(new URL(replay.url).port);
+          for (let lane = 0; lane < (input.lanes ?? 1); lane++) {
+            const instance = replayInstance(provider, lane);
+            const check = provider === "bedrock" ? (req: Parameters<typeof checkBedrockRequest>[0], body: Buffer) => checkBedrockRequest(req, body, input.credentials, lane) : undefined;
+            const replay = await startReplayServer(provider, host, check);
+            replays.set(instance, replay);
+            ports.providers[instance] = Number(new URL(replay.url).port);
+            const authority = nativeReplayAuthority(provider, lane);
+            if (authority) targets[authority] = `http://127.0.0.1:${ports.providers[instance]}`;
+          }
         }
-        const { openai, bedrock } = ports.providers;
-        if (openai || bedrock) {
-          native = await startNativeReplayProxy(host, {
-            openai: openai ? `http://127.0.0.1:${openai}` : undefined,
-            bedrock: bedrock ? `http://127.0.0.1:${bedrock}` : undefined,
-          });
+        if (Object.keys(targets).length) {
+          native = await startNativeProviderProxy(targets, { host, ...input.tls });
           ports.proxy = Number(new URL(native.url).port);
         }
         return ports;
