@@ -585,12 +585,17 @@ The recorder still takes provider output, argument values and call IDs from
 the real SDK. A different stop reason, missing call or premature text reply
 does not satisfy a declared case.
 
-## Opt-in mounted OpenAI Responses replay
+## Mounted OpenAI Responses replay
 
-Use an explicitly selected offline run to compare the pinned official Go and
-Node SDKs directly against native OpenAI fixtures and through the Gateway's
-authenticated public **namespace** route. The existing required ProviderWire
-and Chat/Messages inbound selections do not include these rows.
+The required conformance workflow separately replays the [registered six
+Responses rows](tools/gateway-responses-ci-inventory.json): pinned official Go
+and Node SDKs against native OpenAI fixtures directly and through the
+Gateway's authenticated public **namespace** route. This runs in the existing
+direct conformance job, in parallel with the Gateway conformance job. It runs
+on candidate-source PR, main, and merge-group CI, except positively classified
+docs-only PRs. The
+existing packaged ProviderWire and Chat/Messages inbound selections are
+unchanged. To select these rows locally:
 
 ```bash
 mise run gateway-conformance -- --lane inbound --backend openai-responses
@@ -624,7 +629,7 @@ missing wire fields. The event checks describe this selected corpus, not all
 Responses item shapes. The runner also checks that anonymous, wrong-method,
 and disallowed-storage probes send no
 native request. A local platform test host is not a packaged Grafana deployment
-or a real Codex run. This opt-in selection does not prove the model-catalog
+or a real Codex run. This inventory does not prove the model-catalog
 route, original HTTP timing, unary behavior, or live Responses access.
 The selected native tapes all terminate with `response.completed`. In
 particular, `structured-json-output-length` is not evidence of
@@ -632,6 +637,13 @@ particular, `structured-json-output-length` is not evidence of
 codec failure tests are separate evidence; neither is a mounted SDK failure
 result. Fresh official-client acquisition is required for an official live
 acquisition claim.
+
+CI matches the exact registered IDs and per-row turn counts, and uploads
+`gateway-recorded-responses-<candidate-sha>-<attempt>`. Its `evidence.json`
+identifies the tested checkout, event, run and attempt, recorded-input digests,
+and the SDK/native and refusal checks. Only this allowlisted summary is
+uploaded, not SDK payloads, native request bodies, or process logs. An incomplete
+or failed run cannot satisfy the gate; failed runs may publish bounded diagnostics.
 
 ## Structure
 

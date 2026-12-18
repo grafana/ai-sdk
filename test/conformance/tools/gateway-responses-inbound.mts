@@ -100,6 +100,14 @@ function completedItem(item: ResponseOutputItem) {
   }
 }
 
+export function recordedResponsesOutcome(response: Response) {
+  assert.equal(response.status, "completed");
+  assert.equal(response.error, null, "completed response contains an error");
+  assert.equal(response.incomplete_details, null, "completed response contains an incomplete reason");
+  assert.ok(Array.isArray(response.output) && response.output.length === 1, "completed response is missing the recorded item");
+  return { ...completedItem(response.output[0]), usage: usage(response) };
+}
+
 export function observeResponses(capture: Capture, driver: Driver) {
   const observed = observeRecordedTurn(capture, capture.events, driver);
   if (driver === "openai-node") {
@@ -189,13 +197,8 @@ function observeRecordedTurn(capture: Capture, events: ResponseStreamEvent[], dr
   for (const response of [terminal.response, final]) {
     assert.equal(response.id, created.response.id);
     assert.equal(response.model, created.response.model);
-    assert.equal(response.status, "completed");
-    assert.equal(response.error, null, "completed response contains an error");
-    assert.equal(response.incomplete_details, null, "completed response contains an incomplete reason");
-    assert.ok(Array.isArray(response.output) && response.output.length === 1, "completed response is missing the recorded item");
+    assert.deepEqual(recordedResponsesOutcome(response), { ...outcome, usage: terminalUsage });
     assert.equal(response.output[0].id, item.id);
-    assert.deepEqual(completedItem(response.output[0]), outcome);
-    assert.deepEqual(usage(response), terminalUsage);
   }
   assert.deepEqual(events.map(event => event.sequence_number), events.map((_, i) => i), "event sequence is not contiguous");
   return { ...outcome, events: events.map(event => event.type), interim, usage: terminalUsage };
@@ -214,7 +217,7 @@ export function checkResponsesReplayRequest(
   assert.deepEqual(JSON.parse(body.toString("utf8")), expectedBody, "native Responses request body differs from the recorded snapshot");
 }
 
-type Refusal = { method: string; authenticated: boolean; status: number };
+type Refusal = { method: string; authenticated: boolean; status: number; allow?: string; parameter?: unknown };
 
 async function refusals(url: string, token: string, request: Body, signal: AbortSignal, dispatcher: Agent, outcomes: Refusal[]) {
   for (const probe of [
@@ -229,10 +232,19 @@ async function refusals(url: string, token: string, request: Body, signal: Abort
     };
     const response = await fetch(url, options);
     const raw = await response.text();
-    outcomes.push({ method: probe.method, authenticated: !!probe.token, status: response.status });
+    const refusal: Refusal = { method: probe.method, authenticated: !!probe.token, status: response.status };
+    outcomes.push(refusal);
     assert.equal(response.status, probe.status, `unexpected ${probe.method} refusal status`);
-    if (probe.method === "GET") assert.equal(response.headers.get("allow"), "POST");
-    if (probe.status === 400) assert.equal(JSON.parse(raw).error.param, "store");
+    if (probe.method === "GET") {
+      const allow = response.headers.get("allow");
+      assert.equal(allow, "POST");
+      refusal.allow = allow;
+    }
+    if (probe.status === 400) {
+      const parameter: unknown = JSON.parse(raw).error.param;
+      assert.equal(parameter, "store");
+      refusal.parameter = parameter;
+    }
   }
 }
 
@@ -330,7 +342,7 @@ export async function attemptResponses(
     async function exchange(mode: "direct" | "mounted", replay: ReplayServer, baseURL: string, credential: string, model: string, replayKey: string) {
       let request: Body = { ...first, model };
       const session = replay.activate(`${row.id}/${mode}`, fixture);
-      const side = { transport: new URL(replay.url).protocol.slice(0, -1), captures: [] as Capture[], native: session, credentialMatched: false };
+      const side = { transport: new URL(replay.url).protocol.slice(0, -1), sdkInvocations: 0, captures: [] as Capture[], native: session, credentialMatched: false };
       evidence[mode] = side;
       const observations = [];
       try {
@@ -338,7 +350,7 @@ export async function attemptResponses(
           expectation = { body: expectedBody, credential: replayKey };
           execution.stage = "client-invocation";
           const input: DriverInput & { certificate: string } = { baseURL, token: credential, request, certificate: tls.certificate };
-          const invocation = mode === "mounted" ? execution : { invoked: false };
+          const invocation = { invoked: false };
           const invocationOptions = { cwd: tools, input, signal, timeout: 20_000 };
           const stdout = await (row.driver === "openai-go"
             ? invokeClient(invocation, driverFile, ["responses"], invocationOptions)
@@ -346,6 +358,11 @@ export async function attemptResponses(
             .catch(error => {
               addRowErrors(execution, "native-request", replayRequestErrors(session));
               throw error;
+            }).finally(() => {
+              if (invocation.invoked) {
+                side.sdkInvocations++;
+                if (mode === "mounted") execution.invoked = true;
+              }
             });
           const capture = JSON.parse(stdout) as Capture;
           side.captures.push(capture);

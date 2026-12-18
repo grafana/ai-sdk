@@ -25,8 +25,8 @@ export function pinnedModule(contents: string, module: string) {
   return line.trim().split(/\s+/)[1];
 }
 
-function cli() {
-  const { values } = parseArgs({ options: {
+function cli(args: string[]) {
+  const { values } = parseArgs({ args, options: {
     lane: { type: "string" }, scenario: { type: "string" }, client: { type: "string" },
     backend: { type: "string" }, row: { type: "string" }, output: { type: "string" },
     "plugin-dir": { type: "string" }, "grafana-image": { type: "string" }, "grafana-platform": { type: "string" },
@@ -95,13 +95,11 @@ export function inboundPins(goMod: string, deps: Record<string, string>) {
   };
 }
 
-async function main() {
-  const { values, filter } = cli();
+export async function runGatewayConformance(args: string[], signal: AbortSignal) {
+  const { values, filter } = cli(args);
   const baseline = parse(readFileSync(join(root, "upstream.yaml"), "utf8"));
   const deps = JSON.parse(readFileSync(join(tools, "package.json"), "utf8")).dependencies;
   const { rows, wireRows, inbound } = discoverGatewayInventory(root, gateway, deps, filter);
-  const controller = new AbortController();
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort(new Error(signal)));
   const caller = process.env.MISE_ORIGINAL_CWD ?? process.env.INIT_CWD ?? process.cwd();
   const outputRoot = resolve(caller, values.output ?? join(root, "gateway-results"));
   mkdirSync(outputRoot, { recursive: true });
@@ -139,10 +137,12 @@ async function main() {
     save("report.json", { ...report, errors: [...report.errors, "runner did not complete"] });
   };
   try {
-    report.candidate.revision = (await command("git", ["rev-parse", "HEAD"], { cwd: repository })).trim();
-    report.candidate.checkoutStatus = (await command("git", ["status", "--short"], { cwd: repository })).trim();
+    signal.throwIfAborted();
+    report.candidate.revision = (await command("git", ["rev-parse", "HEAD"], { cwd: repository, signal })).trim();
+    signal.throwIfAborted();
+    report.candidate.checkoutStatus = (await command("git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], { cwd: repository, signal })).trim();
     if (inbound.length) {
-      const evidence = await runInbound(inbound, gateway, tools, controller.signal, save, record, protect);
+      const evidence = await runInbound(inbound, gateway, tools, signal, save, record, protect);
       report.rows = evidence.rows.map(row => rowResult(row, row));
       report.laneEvidence.inbound = evidence.metadata;
       report.errors.push(...evidence.errors.map(error => `inbound ${evidence.stage}: ${error}`));
@@ -153,11 +153,11 @@ async function main() {
         if (!image) throw new Error("set GRAFANA_VERSION or pass --grafana-image");
         let plugin = values["plugin-dir"] ?? process.env.AI_GATEWAY_PLUGIN_DIR;
         if (!plugin) {
-          await command("mise", ["run", "build-ai-gateway-plugin"], { cwd: repository, signal: controller.signal, timeout: 600_000 });
+          await command("mise", ["run", "build-ai-gateway-plugin"], { cwd: repository, signal, timeout: 600_000 });
           plugin = join(gateway, "dist");
         }
         const evidence = await runProviderWire(wireRows, {
-          pluginDirectory: resolve(caller, plugin), image, platform: values["grafana-platform"] ?? process.env.GRAFANA_PLATFORM, signal: controller.signal, protect,
+          pluginDirectory: resolve(caller, plugin), image, platform: values["grafana-platform"] ?? process.env.GRAFANA_PLATFORM, signal, protect,
           save: (name, value) => save(`providerwire/${name}`, value),
           record: (row, metadata) => {
             report.laneEvidence.providerwire = metadata;
@@ -189,7 +189,13 @@ async function main() {
     ].join("\n")));
     console.log(`Report: ${join(output, "report.json")}`);
   }
-  if (report.errors.length || report.rows.some(row => row.outcome !== "passed")) process.exitCode = 1;
+  return { output, passed: !signal.aborted && report.errors.length === 0 && report.rows.every(row => row.outcome === "passed") };
 }
 
-if (import.meta.main) main().catch(error => { console.error(error); process.exitCode = 1; });
+if (import.meta.main) {
+  const controller = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort(new Error(signal)));
+  runGatewayConformance(process.argv.slice(2), controller.signal).then(({ passed }) => {
+    if (!passed) process.exitCode = 1;
+  }).catch(error => { console.error(error); process.exitCode = 1; });
+}
