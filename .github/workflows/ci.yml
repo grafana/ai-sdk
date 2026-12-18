@@ -676,7 +676,7 @@ jobs:
 
       - name: Gateway conformance harness tests
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: mise run test-conformance-gateway-harness
+        run: cd test && pnpm --filter @ai-sdk/conformance-tools test:gateway
 
       - name: Vertex Gateway fixture replay
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
