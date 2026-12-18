@@ -25,7 +25,7 @@ sha256=$(sha256sum "$archive")
 {
   printf 'artifact-name=gateway-ci-build-%s-%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT"
   printf 'sha256=%s\n' "${sha256%% *}"
-  for kind in replay command; do
+  for kind in replay command client; do
     ready=false
     if jq -e --arg key "${kind}Ready" '.[$key] == true' "$bundle/binaries/build.json" >/dev/null 2>&1; then
       ready=true

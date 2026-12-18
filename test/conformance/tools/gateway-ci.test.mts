@@ -13,7 +13,8 @@ test("the Vertex replay command must fail without the required test witness", ()
   assert.match(task ?? "", /GATEWAY_REQUIRE_VERTEX_WITNESS=1/);
 });
 
-test("timed-out race replay preparation does not discard completed command builds", () => {
+for (const timeout of [true, false]) test(timeout ? "a timed-out replay build does not discard command builds"
+  : "a failed ProviderWire build does not discard the independent Vertex build", () => {
   const scratch = mkdtempSync(join(tmpdir(), "gateway-ci-timeout-"));
   try {
     const marker = join(scratch, "stuck-go");
@@ -23,9 +24,11 @@ const args = process.argv.slice(2);
 if (args[0] === 'list') {
   const root = ${JSON.stringify(repository)};
   console.log(JSON.stringify({ Dir: args.at(-1).endsWith('/grafana') ? root + '/providers/grafana' : root }));
-} else if (args.includes('-race')) {
+} else if (${timeout} && args.includes('-race')) {
   fs.writeFileSync(${JSON.stringify(marker)}, String(process.pid));
   setInterval(() => {}, 60_000);
+} else if (${!timeout} && args.includes('./cmd/gateway-client')) {
+  process.exit(23);
 } else {
   fs.writeFileSync(args[args.indexOf('-o') + 1], 'fake executable');
 }
@@ -37,13 +40,16 @@ if (args[0] === 'list') {
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stderr, /replay build failed:.*command canceled/);
+    assert.match(result.stderr, timeout ? /replay build failed:.*command canceled/ : /ProviderWire client build failed:.*exited 23/);
     const receipt = JSON.parse(readFileSync(join(output, "binaries/build.json"), "utf8"));
-    assert.equal(receipt.replayReady, false);
+    assert.equal(receipt.replayReady, !timeout);
     assert.equal(receipt.commandReady, true);
-    const stuck = Number(readFileSync(marker, "utf8"));
-    assert.ok(stuck > 0);
-    assert.throws(() => process.kill(stuck, 0), { code: "ESRCH" });
+    assert.equal(receipt.clientReady, timeout);
+    if (timeout) {
+      const stuck = Number(readFileSync(marker, "utf8"));
+      assert.ok(stuck > 0);
+      assert.throws(() => process.kill(stuck, 0), { code: "ESRCH" });
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
