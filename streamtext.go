@@ -516,21 +516,21 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	}
 
 	if cfg.toolCallConcurrency != nil && *cfg.toolCallConcurrency < 1 {
-		r.emitConfigurationError(fmt.Errorf("aisdk: toolCallConcurrency must be >= 1, got %d", *cfg.toolCallConcurrency), cfg.onError)
+		r.emitInvocationError(fmt.Errorf("aisdk: toolCallConcurrency must be >= 1, got %d", *cfg.toolCallConcurrency), cfg.onError)
 		return
 	}
 	if err := validateToolRoutes(cfg.tools, cfg.toolRoutes); err != nil {
-		r.emitConfigurationError(err, cfg.onError)
+		r.emitInvocationError(err, cfg.onError)
 		return
 	}
 	if err := validateToolExecutors(cfg.tools); err != nil {
-		r.emitConfigurationError(err, cfg.onError)
+		r.emitInvocationError(err, cfg.onError)
 		return
 	}
 
 	toolSearch, err := newToolSearchState(cfg.tools, cfg.toolRoutes)
 	if err != nil {
-		r.emitConfigurationError(err, cfg.onError)
+		r.emitInvocationError(err, cfg.onError)
 		return
 	}
 
@@ -542,13 +542,13 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		var err error
 		msgs, err = ConvertToModelMessages(cfg.messages, WithTools(cfg.tools))
 		if err != nil {
-			r.emitError(err, cfg.onError)
+			r.emitInvocationError(err, cfg.onError)
 			return
 		}
 	}
 
 	if err := cfg.validateConversationMessages(msgs); err != nil {
-		r.emitConfigurationError(err, cfg.onError)
+		r.emitInvocationError(err, cfg.onError)
 		return
 	}
 	initialMessages := cloneMessages(msgs)
@@ -562,7 +562,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	preApprovalMessageCount := len(msgs)
 	msgs, err = r.resolveToolApprovals(ctx, cfg, msgs)
 	if err != nil {
-		r.emitError(err, cfg.onError)
+		r.emitInvocationError(err, cfg.onError)
 		return
 	}
 	r.mu.Lock()
@@ -590,6 +590,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		stepNum := len(r.steps)
 		currentModel := model
 		currentMsgs := msgs
+		var messagesFromStep bool
 		toolChoice := cfg.toolChoice
 		activeTools := cfg.activeTools
 		activeToolsSet := cfg.activeToolsSet
@@ -637,6 +638,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 					currentModel = result.Model
 				}
 				if result.Messages != nil {
+					messagesFromStep = true
 					currentMsgs = slices.Clone(result.Messages)
 					if err := cfg.validateConversationMessages(currentMsgs); err != nil {
 						r.emitError(err, cfg.onError)
@@ -706,7 +708,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			if maxOutputTokensFromStep {
 				r.emitError(err, cfg.onError)
 			} else {
-				r.emitConfigurationError(err, cfg.onError)
+				r.emitInvocationError(err, cfg.onError)
 			}
 			return
 		}
@@ -726,7 +728,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		executionTools, modelTools, callerMessages := prepareToolsForCallers(stepTools, cfg.toolRoutes)
 		modelTools = resolveToolDescriptions(modelTools, stepContext)
 		if err := validateToolExecutors(executionTools); err != nil {
-			r.emitError(err, cfg.onError)
+			r.emitInvocationError(err, cfg.onError)
 			return
 		}
 		currentMsgs = appendToolCallerMessages(currentMsgs, callerMessages)
@@ -747,7 +749,11 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 
 		providerPrompt, err := sanitizePromptForProvider(currentMsgs)
 		if err != nil {
-			r.emitError(err, cfg.onError)
+			if messagesFromStep {
+				r.emitError(err, cfg.onError)
+			} else {
+				r.emitInvocationError(err, cfg.onError)
+			}
 			return
 		}
 
@@ -822,8 +828,11 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 		transformStopped := transforms != nil && transforms.stopped && transforms.ctx.Err() == nil
 		if err != nil && (ctx.Err() == nil || transformStopped) {
-			r.emitError(err, cfg.onError)
+			r.emitInvocationError(err, cfg.onError)
 			return
+		}
+		if transformStopped && !outcome.confirmedFailure {
+			outcome.failure = nil
 		}
 		if transformStopped && !completed && len(r.steps) == 0 {
 			return
@@ -2443,9 +2452,13 @@ func canonicalPartialJSON(data json.RawMessage) (string, error) {
 	return string(canonical), err
 }
 
-func (r *StreamTextResult) emitConfigurationError(err error, onError func(error)) {
+func (r *StreamTextResult) emitInvocationError(err error, onError func(error)) {
+	if r.transforms == nil {
+		r.emitError(err, onError)
+		return
+	}
 	r.recordStreamError(err)
-	r.emitError(err, onError)
+	r.emit(StreamError{Error: err})
 }
 
 func (r *StreamTextResult) emitError(err error, onError func(error)) {

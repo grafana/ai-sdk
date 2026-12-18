@@ -44,6 +44,15 @@ describe("post-orchestration stream transforms", () => {
     assertTransformedMessage(await assemble(response.body!));
   });
 
+  it("assembles a queued provider finish when smoothing exceeds the chunk budget", async () => {
+    const response = await fetchScenario("stream-transform-paced-finish");
+    expect(response.status).toBe(200);
+    const { chunks, parts } = await assemble(response.body!);
+    expect(chunks.map(c => c.type)).toEqual(["start", "start-step", "text-start", "text-delta", "text-delta", "text-end", "finish-step", "finish"]);
+    expect(chunks.at(-1)).toEqual({ type: "finish", finishReason: "stop" });
+    expect(parts).toEqual([{ type: "step-start" }, { type: "text", state: "done", text: "Hello, world!" }]);
+  });
+
   it("assembles a stopped prefix when the transform supplies terminal parts", async () => {
     const response = await fetchScenario("stream-transform-stop");
     expect(response.status).toBe(200);

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
@@ -14,6 +15,7 @@ import (
 func init() {
 	registerScenario("stream-transforms", handleStreamTransforms)
 	registerScenario("stream-transform-stop", handleStreamTransformStop(true))
+	registerScenario("stream-transform-paced-finish", handleStreamTransformPacedFinish)
 	registerScenario("stream-transform-bare-stop", handleStreamTransformStop(false))
 	registerScenario("stream-transform-setup-abort", handleStreamTransformSetupFailure(false))
 	registerScenario("stream-transform-continuation-filtered", handleStreamTransformSetupFailure(true))
@@ -145,6 +147,17 @@ func handleStreamTransformRecoveredError(w http.ResponseWriter, r *http.Request)
 		aisdk.WithModelMessages(provider.UserText("recover")), aisdk.WithStreamTransforms(transform),
 	)
 	if err := aisdk.WriteUIMessageStream(w, result, aisdk.OnUIMessageStreamError(func(err error) string { return err.Error() })); err != nil && r.Context().Err() == nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+func handleStreamTransformPacedFinish(w http.ResponseWriter, r *http.Request) {
+	result := aisdk.StreamText(r.Context(), &simpleTextModel{ping: true},
+		aisdk.WithModelMessages(provider.UserText("hello")),
+		aisdk.WithTimeout(aisdk.TimeoutConfig{Chunk: 150 * time.Millisecond}),
+		aisdk.WithStreamTransforms(aisdk.SmoothStream(aisdk.WithSmoothStreamDelay(350*time.Millisecond))),
+	)
+	if err := aisdk.WriteUIMessageStream(w, result); err != nil && r.Context().Err() == nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }

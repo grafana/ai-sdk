@@ -585,6 +585,14 @@ knownGaps:
       stop before recording the step. The registered reference keeps an error
       finish for a filtered tool-choice violation, but has no equivalent Err
       accessor or fatal and native-finish provider dispositions.
+  - id: transform-model-output-wait-clock
+    surface: core-streamtext
+    status: intentional-deviation
+    description: Go pauses model-output timeouts during synchronous transform
+      processing and counts only time waiting for provider parts. The registered
+      reference can observe provider stalls concurrently with downstream pacing.
+      Go still applies the remaining wait budget when intake resumes; caller,
+      total, step, and tool deadlines keep their own scopes.
   - id: transform-stop-before-model-step
     surface: core-streamtext
     status: intentional-deviation
