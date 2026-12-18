@@ -68,12 +68,17 @@ export function readInventory(value: unknown = readJSON(join(tools, "gateway-res
 
 type Inventory = ReturnType<typeof readInventory>;
 
-function fixtureWitness(row: Inventory[number]) {
+function recordedInputs(row: Inventory[number]) {
   const dir = join(fixtureRoot, row.scenario);
   const names = replayInputFiles(dir);
   check(names.length === row.turns && names.every(name => name.endsWith(".chunks.txt")), `${row.id}: unexpected recorded inputs`);
   const tapes = names.map(name => readFileSync(join(dir, name)));
   const inputs = names.map((name, i) => ({ name, sha256: createHash("sha256").update(tapes[i]).digest("hex") }));
+  return { dir, tapes, inputs };
+}
+
+function fixtureWitness(row: Inventory[number]) {
+  const { dir, tapes, inputs } = recordedInputs(row);
   const outcomes = tapes.map(tape => {
     const events: ResponseStreamEvent[] = tape.toString("utf8").trimEnd().split("\n").map(line => JSON.parse(line));
     const frame = events.at(-1);
@@ -86,16 +91,16 @@ function fixtureWitness(row: Inventory[number]) {
   return { inputs, snapshots, outcomes, nativeBodies: responsesNativeRequests(bodies, tapes) };
 }
 
-export function verifyResponsesEvidence({ report: rawReport, readRow, expected, revision }: {
-  report: unknown; readRow: (name: string) => unknown; expected: Inventory; revision: string;
+export function verifyResponsesEvidence({ report: rawReport, readRow, expected, revision, shard = false }: {
+  report: unknown; readRow: (name: string) => unknown; expected: Inventory; revision: string; shard?: boolean;
 }) {
   const report = object(rawReport, "invalid replay report");
   const candidate = object(report.candidate, "missing checkout evidence");
   check(candidate.revision === revision && candidate.checkoutStatus === "", "replay was not built from the clean candidate revision");
-  check(report.scope === "filtered" && isDeepStrictEqual(report.filter, requiredFilter) && isDeepStrictEqual(report.profiles, [backend]), "unexpected Responses replay scope");
+  check(report.scope === (shard ? "shard" : "filtered") && isDeepStrictEqual(report.filter, requiredFilter) && isDeepStrictEqual(report.profiles, [backend]), "unexpected Responses replay scope");
   const expectedIDs = new Set(expected.map(row => row.id));
   const selected = list(report.expectedRows, "missing replay selection");
-  check(selected.length === expected.length && isDeepStrictEqual(new Set(selected), expectedIDs), "replay selection differs from required identity set");
+  check((shard || expectedIDs.size > 0) && selected.length === expected.length && isDeepStrictEqual(new Set(selected), expectedIDs), "replay selection differs from required identity set");
   check(empty(report.errors), "replay did not complete cleanly");
 
   const pins = requiredSDKPins();
@@ -210,6 +215,55 @@ function requiredSDKPins() {
   };
 }
 
+export function verifyPublishedResponsesEvidence(raw: unknown, candidate: Candidate, replayIDs: Set<string>, terminalIDs: Set<string>) {
+  const proof = object(raw, "missing or invalid required Responses evidence");
+  check(proof.version === 1 && proof.status === "passed" && isDeepStrictEqual(proof.candidate, candidate), "invalid required Responses run attribution or verdict");
+  check(isDeepStrictEqual(proof.filter, requiredFilter) && isDeepStrictEqual(proof.profiles, [backend]), "unexpected published Responses replay scope");
+  const pins = requiredSDKPins();
+  const build = object(proof.build, "missing verified Responses build evidence");
+  check(build.revision === candidate.revision && build.host === "platform-test-host" && build.pluginRace === true && build.hostRace === true &&
+    build.pluginTestTrust === "gatewaytest", "incorrect verified Responses build evidence");
+  const expected = readInventory().filter(row => replayIDs.has(row.id));
+  const selected = list(proof.expectedRows, "missing published Responses selection");
+  check(expected.length === replayIDs.size && selected.length === replayIDs.size && isDeepStrictEqual(new Set(selected), replayIDs), "unexpected published Responses selection");
+  const results = list(proof.rows, "missing published Responses rows").map(row => object(row, "invalid published Responses row"));
+  check(results.length === expected.length, "wrong number of published Responses rows");
+  for (const row of expected) {
+    const matches = results.filter(result => result.id === row.id);
+    const result = matches[0];
+    check(matches.length === 1 && result.outcome === "passed" && result.invoked === true && result.client === row.client &&
+      result.clientVersion === pins[row.client] && result.publicTransport === "https" && result.refusalNativeRequestCount === 0 &&
+      isDeepStrictEqual(result.refusals, refusals), `${row.id}: missing or incorrect published SDK execution`);
+    check(isDeepStrictEqual(result.inputs, recordedInputs(row).inputs), `${row.id}: published input digests do not match`);
+    for (const leg of ["direct", "mounted"]) {
+      const side = object(result[leg], `${row.id}: missing published ${leg} leg`);
+      check(side.transport === "https" && side.sdkInvocations === row.turns && side.nativeRequests === row.turns && side.credentialMatched === true &&
+        Array.isArray(side.observations) && side.observations.length === row.turns && side.observations.every((raw, i) => {
+          const observed = object(raw, "invalid published SDK observation");
+          return observed.sdkRequestMatched === true && observed.terminalStatus === "completed" && observed.toolContinuation === (i > 0);
+        }), `${row.id}: incorrect published ${leg} leg`);
+    }
+  }
+  const terminals = object(proof.terminals, "missing published terminal evidence");
+  const rows = list(terminals.rows, "missing published terminal rows");
+  if (!terminalIDs.size) {
+    check(terminals.status === "not-started" && rows.length === 0, "unexpected terminal evidence");
+    return;
+  }
+  const expectedTerminals = terminalRows.filter(row => terminalIDs.has(row.id));
+  check(expectedTerminals.length === terminalIDs.size && terminals.status === "passed" && terminals.groupErrorCount === 0, "terminal group did not complete successfully");
+  const rawRows = rows.map(entry => {
+    const row = object(entry, "invalid published terminal row");
+    check(row.passed === true && list(row.exchanges, "missing published terminal exchanges").every(exchange =>
+      object(exchange, "invalid published terminal exchange").passed === true), "terminal evidence contains a failed row or exchange");
+    return { ...row, errors: [] };
+  });
+  const verified = inspectRequiredTerminalEvidence({ ...terminals, started: true, errors: [], rows: rawRows }, {
+    pins, rows: expectedTerminals, input: loadQuota(resolve(tools, "..")).provenance,
+  });
+  check(verified.status === "passed", "incomplete or incorrect published terminal evidence");
+}
+
 export async function runResponsesCI(output: string, signal: AbortSignal, {
   candidate = candidateSource(process.env), selected,
 }: { candidate?: Candidate; selected?: { rows: Inventory; terminals: readonly TerminalRow[] } } = {}) {
@@ -250,7 +304,7 @@ export async function runResponsesCI(output: string, signal: AbortSignal, {
       const duration = phaseDuration(raw);
       if (selected && id && duration !== undefined) durationsMs[id] = duration;
       return raw;
-    }, expected, revision: candidate.revision });
+    }, expected, revision: candidate.revision, shard: selected !== undefined });
   } catch (error) {
     diagnostic = error instanceof InvalidEvidence ? error.message : "Responses replay or evidence collection failed";
   } finally {

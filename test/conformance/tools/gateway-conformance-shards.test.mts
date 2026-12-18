@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { discoverRequiredReplay, mergeShardReports, planShards, weightRows } from "./gateway-conformance-shards.mts";
-import { command } from "./gateway-runtime.mts";
+import { readInventory, requiredFilter } from "./gateway-responses-ci.mts";
+import { loadQuota, terminalRows } from "./gateway-responses-terminal-cases.mts";
 import { summarizeTimings } from "./gateway-shard-timings.mts";
 
 const source = { revision: "1".repeat(40), runID: "765", attempt: "1", event: "merge_group" } as const;
@@ -50,18 +53,34 @@ test("unknown rows prefer client then family medians and no timing is an executi
 });
 
 function reports() {
+  const required = readInventory().find(row => row.scenario === "simple-text" && row.client === "openai-go")!;
+  const terminal = terminalRows.find(row => row.scenario === "imported-quota" && row.driver === "openai-go")!;
   const input = [
-    { id: "providerwire/a/go", kind: "providerwire", weight: 5 }, { id: "inbound/a/responses/openai-go", kind: "responses", weight: 1 },
-    { id: "responses-terminal/a/openai-node", kind: "terminal", weight: 4 },
+    { id: "providerwire/a/go", kind: "providerwire", weight: 5 }, { id: required.id, kind: "responses", weight: 1 },
+    { id: terminal.id, kind: "terminal", weight: 4 },
   ] as const;
+  const goPin = readFileSync(join(import.meta.dirname, "../../../ai-gateway/go.mod"), "utf8").match(/github\.com\/openai\/openai-go\/v4 (v\S+)/)![1];
+  const tape = "input.chunks.txt";
+  const sha256 = createHash("sha256").update(readFileSync(join(import.meta.dirname, "../openai/recorded/simple-text", tape))).digest("hex");
+  const leg = () => ({ transport: "https", sdkInvocations: 1, nativeRequests: 1, credentialMatched: true,
+    observations: [{ sdkRequestMatched: true, terminalStatus: "completed", toolContinuation: false }] });
   const plan = planShards(input, 2);
   const pass = ({ id }: { id: string }) => ({ id, outcome: "passed", invoked: true });
   const inputs = plan.map(({ rows }, i) => {
     const results = rows.map(pass);
     return { report: { version: 1, candidate: { ...source, attempt: "1" }, shard: { index: i + 1, count: 2 }, rows: results, errors: [] as string[] },
       responses: i === 0 ? undefined : {
-        version: 1, candidate: source, status: "passed", expectedRows: [input[1].id], rows: [pass(input[1])],
-        terminals: { status: "passed", rows: [{ id: input[2].id, passed: true, exchanges: [{ invoked: true }] }] },
+        version: 1, candidate: source, status: "passed", expectedRows: [required.id], filter: requiredFilter, profiles: ["openai-responses"],
+        build: { revision: source.revision, host: "platform-test-host", pluginRace: true, hostRace: true, pluginTestTrust: "gatewaytest" },
+        rows: [{ ...pass(input[1]), inputs: [{ name: tape, sha256 }], client: required.client, clientVersion: goPin, publicTransport: "https", refusalNativeRequestCount: 0,
+          refusals: [{ method: "POST", authenticated: false, status: 401 }, { method: "GET", authenticated: true, status: 405, allow: "POST" },
+            { method: "POST", authenticated: true, status: 400, parameter: "store" }], direct: leg(), mounted: leg() }],
+        terminals: { status: "passed", groupErrorCount: 0, input: loadQuota(join(import.meta.dirname, "..")).provenance,
+          publicPath: "/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default/v1/responses",
+          rows: [{ ...terminal, sdkVersion: goPin, passed: true, exchanges: [
+            { side: "direct", stage: "complete", passed: true, invoked: true, nativeRequests: 1, status: 200, sdk: "stream-error", wireEnd: "unread", wireTerminals: [], errorCode: "insufficient_quota" },
+            { side: "mounted", stage: "complete", passed: true, invoked: true, nativeRequests: 1, status: 429, sdk: "http-error", wireEnd: "eof", wireTerminals: [], errorCode: "rate_limit_exceeded" },
+          ] }] },
       } };
   });
   return { plan, inputs };
@@ -77,6 +96,7 @@ test("merge requires exactly the planned current-attempt execution and Responses
     ["stray row", inputs => { inputs[0].report.rows[0].id = "foreign"; }, /unexpected result/],
     ["misassigned rows even with complete global IDs", inputs => { [inputs[0].report.rows[0], inputs[1].report.rows[0]] = [inputs[1].report.rows[0], inputs[0].report.rows[0]]; }, /unexpected result/],
     ["wrong attempt", inputs => { inputs[0].report.candidate.attempt = "2"; }, /wrong shard plan or candidate/],
+    ["wrong run", inputs => { Reflect.set(inputs[0].report.candidate, "runID", "earlier"); }, /wrong shard plan or candidate/],
     ["wrong count", inputs => { inputs[0].report.shard.count = 3; }, /wrong shard plan or candidate/],
     ["invalid report", inputs => { Reflect.set(inputs[0].report.rows[0], "invoked", "true"); }, /invalid shard report/],
     ["pass without invocation", inputs => { inputs[0].report.rows[0].invoked = false; }, /passed without client invocation/],
@@ -84,9 +104,14 @@ test("merge requires exactly the planned current-attempt execution and Responses
     ["failed execution", inputs => { inputs[0].report.rows[0].outcome = "failed"; }, /failed:/],
     ["runner error", inputs => { inputs[0].report.errors.push("late replay request"); }, /late replay request/],
     ["missing Responses proof", inputs => { inputs[1].responses = undefined; }, /missing or invalid required Responses evidence/],
-    ["missing terminal proof row", inputs => { inputs[1].responses!.terminals.rows.pop(); }, /missing result: responses-terminal/],
-    ["missing success proof row", inputs => { inputs[1].responses!.rows.pop(); }, /missing result: inbound/],
-    ["terminal not invoked", inputs => { inputs[1].responses!.terminals.rows[0].exchanges[0].invoked = false; }, /missing or invalid required Responses evidence/],
+    ["missing terminal proof row", inputs => { inputs[1].responses!.terminals.rows.pop(); }, /incomplete or incorrect published terminal evidence/],
+    ["missing terminal direct leg", inputs => { inputs[1].responses!.terminals.rows[0].exchanges.shift(); }, /incomplete or incorrect published terminal evidence/],
+    ["missing success proof row", inputs => { inputs[1].responses!.rows.pop(); }, /wrong number of published Responses rows/],
+    ["missing success direct leg", inputs => { Reflect.deleteProperty(inputs[1].responses!.rows[0], "direct"); }, /missing published direct leg/],
+    ["missing success mounted leg", inputs => { Reflect.deleteProperty(inputs[1].responses!.rows[0], "mounted"); }, /missing published mounted leg/],
+    ["wrong turn count", inputs => { inputs[1].responses!.rows[0].mounted.sdkInvocations++; }, /incorrect published mounted leg/],
+    ["missing input digest", inputs => { Reflect.deleteProperty(inputs[1].responses!.rows[0].inputs[0], "sha256"); }, /published input digests do not match/],
+    ["terminal not invoked", inputs => { inputs[1].responses!.terminals.rows[0].exchanges[0].invoked = false; }, /incomplete or incorrect published terminal evidence/],
     ["stray evidence", inputs => { inputs[0].responses = inputs[1].responses; }, /unexpected Responses evidence/],
   ];
   for (const [name, change, expected] of cases) {
@@ -108,16 +133,25 @@ test("the shard CLI rejects manual selectors and reports the assigned row when s
   assert.ok(index >= 0, "expected a shard containing only packaged rows");
   const shard = `${index + 1}/${plan.length}`;
   const args = ["--shard", shard, "--output", join(scratch, "out")];
-  const call = (options: string[]) => command(process.execPath, ["--import", "tsx", "gateway-conformance.mts", ...options], { cwd: import.meta.dirname });
+  const call = (options: string[]) => spawnSync(process.execPath, ["--import", "tsx", "gateway-conformance.mts", ...options], {
+    cwd: import.meta.dirname, encoding: "utf8", timeout: 10_000, env: { ...process.env, PATH: `${scratch}:${process.env.PATH}`, GITHUB_ACTIONS: "false" },
+  });
   try {
-    await assert.rejects(call([...args, "--lane", "providerwire"]), /Unknown option '--lane'/);
-    await assert.rejects(call(["--shard", "0/1", "--output", scratch]), /shard must be i\/N/);
-    const selected = plan[index].rows.filter(row => row.kind === "providerwire").map(row => row.id);
-    await assert.rejects(call([...args, "--grafana-image", ""]), /exited 1/);
+    const git = join(scratch, "git");
+    const prefix = `#!/bin/sh\nif [ "$1" = rev-parse ]; then echo ${source.revision}; exit 0; fi\n`;
+    writeFileSync(git, `${prefix}echo ' M changed.mts'\n`, { mode: 0o700 });
+    assert.match(call([...args, "--lane", "providerwire"]).stderr, /Unknown option '--lane'/);
+    assert.match(call(["--shard", "0/1", "--output", scratch]).stderr, /shard must be i\/N/);
+    assert.match(call([...args, "--run-id", "local-test"]).stderr, /required replay needs a clean checkout/);
+    writeFileSync(git, `${prefix}exit 0\n`);
+    assert.match(call(args).stderr, /provide a unique --run-id/);
+    const selected = plan[index].rows.map(row => row.id);
+    const failed = call([...args, "--run-id", "local-test", "--grafana-image", ""]);
+    assert.equal(failed.status, 1, failed.stderr);
     const report = JSON.parse(readFileSync(join(scratch, "out", "shard-report.json"), "utf8"));
     assert.deepEqual(report.shard, { index: index + 1, count: plan.length });
-    assert.ok(selected.length);
-    assert.deepEqual(new Set(report.rows.filter((row: { id: string }) => row.id.startsWith("providerwire/")).map((row: { id: string }) => row.id)), new Set(selected));
+    assert.equal(report.candidate.runID, "local-test");
+    assert.deepEqual(new Set(report.rows.map((row: { id: string }) => row.id)), new Set(selected));
     assert.ok(report.errors.includes("providerwire replay failed; see lane diagnostics"));
   } finally {
     rmSync(scratch, { recursive: true, force: true });

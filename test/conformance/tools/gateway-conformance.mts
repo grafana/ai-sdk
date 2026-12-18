@@ -141,7 +141,7 @@ export async function runGatewayConformance(args: string[], signal: AbortSignal,
   };
   const protect = (...values: string[]) => values.forEach(value => { if (value) secrets.add(value); });
   const report = {
-    scope: scope(filter), filter,
+    scope: rowIDs ? "shard" : scope(filter), filter,
     profiles: requiredResponses ? [responsesAPI] : [...new Set(inbound.map(row =>
       row.inboundAPI === responsesAPI ? responsesAPI : row.inboundAPI === anthropicMessages.name ? anthropicMessages.name : openAIChat.name))],
     candidate: { revision: "unknown", checkoutStatus: "unknown" }, baseline,
@@ -211,9 +211,14 @@ export async function runGatewayConformance(args: string[], signal: AbortSignal,
 
 if (import.meta.main) {
   const controller = new AbortController();
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => controller.abort(new Error(signal)));
   const args = process.argv.slice(2);
-  const run = args.some(arg => arg === "--shard" || arg.startsWith("--shard="))
+  const sharded = args.some(arg => arg === "--shard" || arg.startsWith("--shard="));
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    const abort = () => controller.abort(new Error(signal));
+    if (sharded) process.on(signal, abort);
+    else process.once(signal, abort);
+  }
+  const run = sharded
     ? import("./gateway-conformance-shards.mts").then(({ runShardCLI }) => runShardCLI(args, controller.signal))
     : runGatewayConformance(args, controller.signal);
   run.then(({ passed }) => {

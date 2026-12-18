@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { dirname } from "node:path";
 import { test } from "node:test";
 import { runGatewayConformance } from "./gateway-conformance.mts";
-import { loadQuota, terminalRows } from "./gateway-responses-terminal-cases.mts";
+import { loadQuota, runResponsesTerminals, terminalRows } from "./gateway-responses-terminal-cases.mts";
 import { inspectRequiredTerminalEvidence } from "./gateway-responses-terminal-evidence.mts";
 
 const input = loadQuota(dirname(import.meta.dirname)).provenance;
@@ -84,6 +84,14 @@ test("a terminal shard validates just its planned rows without ignoring extra or
   assert.equal(inspectRequiredTerminalEvidence(partial, { ...expected, rows: [rows[0], rows[0]] }).status, "failed");
   partial.rows[0].exchanges[0].invoked = false;
   assert.equal(inspectRequiredTerminalEvidence(partial, expected).status, "failed");
+});
+
+test("a terminal-only Node slice fails before host setup when its SDK pin differs", async () => {
+  const invalidPath = "/not-a-terminal-build";
+  await assert.rejects(runResponsesTerminals({
+    binaries: invalidPath, gateway: invalidPath, tools: invalidPath, driverFile: invalidPath,
+    signal: AbortSignal.timeout(2_000), tls: { certificate: "", keyFile: "" }, pins, protect() {},
+  }, terminalRows.filter(row => row.driver === "openai-node").slice(0, 1)), /installed official OpenAI client must match the manifest pin/);
 });
 
 test("required terminal mode cannot be applied to a partial or non-Responses invocation", async () => {

@@ -5,7 +5,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
 import { discoverGatewayInventory, runGatewayConformance } from "./gateway-conformance.mts";
 import { inventoryErrors, reconcile } from "./gateway-matrix.mts";
-import { candidateSource, readInventory, requiredFilter, runResponsesCI, type Candidate } from "./gateway-responses-ci.mts";
+import { candidateSource, readInventory, requiredFilter, runResponsesCI, verifyPublishedResponsesEvidence, type Candidate } from "./gateway-responses-ci.mts";
 import { terminalRows } from "./gateway-responses-terminal-cases.mts";
 import { command } from "./gateway-runtime.mts";
 import { median, phaseDuration, positiveMilliseconds, readJSON, record } from "./gateway-shard-timings.mts";
@@ -105,9 +105,15 @@ function parseShard(value: string) {
   return { index, count };
 }
 
-async function candidate(signal: AbortSignal): Promise<Candidate> {
+async function candidate(signal: AbortSignal, runID?: string): Promise<Candidate> {
   const revision = (await command("git", ["rev-parse", "HEAD"], { cwd: repository, signal })).trim();
-  if (process.env.GITHUB_ACTIONS !== "true") return { revision, runID: "local", attempt: "1", event: "local" };
+  const status = (await command("git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], { cwd: repository, signal })).trim();
+  assert.equal(status, "", "required replay needs a clean checkout");
+  if (process.env.GITHUB_ACTIONS !== "true") {
+    assert.ok(runID && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(runID), "provide a unique --run-id for this local shard run");
+    return { revision, runID, attempt: "1", event: "local" };
+  }
+  assert.equal(runID, undefined, "CI does not accept an override of the run ID");
   const source = candidateSource(process.env);
   assert.equal(source.revision, revision, "checkout revision differs from the CI candidate");
   return source;
@@ -119,7 +125,7 @@ function writeReport(path: string, value: unknown) {
 
 export async function runShardCLI(args: string[], signal: AbortSignal) {
   const { values } = parseArgs({ args, options: {
-    shard: { type: "string" }, output: { type: "string" }, "plugin-dir": { type: "string" },
+    shard: { type: "string" }, output: { type: "string" }, "run-id": { type: "string" }, "plugin-dir": { type: "string" },
     "grafana-image": { type: "string" }, "grafana-platform": { type: "string" },
   } });
   assert.ok(values.shard && values.output, "--shard and a new --output directory are required");
@@ -128,7 +134,7 @@ export async function runShardCLI(args: string[], signal: AbortSignal) {
   const { rows } = planShards(weightedInventory(inventory.rows), shard.count)[shard.index - 1];
   const caller = process.env.MISE_ORIGINAL_CWD ?? process.env.INIT_CWD ?? process.cwd();
   const output = resolve(caller, values.output);
-  const source = await candidate(signal);
+  const source = await candidate(signal, values["run-id"]);
   mkdirSync(output);
   const durationsMs: Record<string, number> = {};
   const report: ShardReport = { version: 1, candidate: source, shard, rows: [], errors: [], durationsMs };
@@ -143,8 +149,13 @@ export async function runShardCLI(args: string[], signal: AbortSignal) {
           if (value !== undefined) options.push(`--${option}`, value);
         }
         const result = await runGatewayConformance(options, signal, { rowIDs: assigned.map(row => row.id) });
-        if (result.report.candidate.revision !== source.revision) report.errors.push(`${lane} replay revision mismatch`);
+        const { candidate: checkout, laneEvidence } = result.report;
+        if (checkout.revision !== source.revision || checkout.checkoutStatus !== "") report.errors.push(`${lane} replay did not run from the clean candidate`);
         if (!result.passed) report.errors.push(`${lane} replay failed; see lane diagnostics`);
+        if (result.passed && lane === "providerwire" && source.event !== "local" &&
+            record(record(laneEvidence.providerwire).plugin).revisionVerified !== true) {
+          report.errors.push("packaged replay did not use a verified candidate plugin");
+        }
         for (const { id, outcome, invoked, artifact } of result.report.rows) {
           report.rows.push({ id, outcome, invoked });
           if (outcome !== "passed" || !artifact) continue;
@@ -159,7 +170,8 @@ export async function runShardCLI(args: string[], signal: AbortSignal) {
     const selected = { rows: inventory.registered.filter(row => ids.has(row.id)), terminals: terminalRows.filter(row => ids.has(row.id)) };
     if (!signal.aborted && (selected.rows.length || selected.terminals.length)) {
       try {
-        const { proof, durationsMs: durations } = await runResponsesCI(join(output, responsesName), signal, { candidate: source, selected });
+        const responsesSignal = AbortSignal.any([signal, AbortSignal.timeout(12 * 60_000)]);
+        const { proof, durationsMs: durations } = await runResponsesCI(join(output, responsesName), responsesSignal, { candidate: source, selected });
         report.rows.push(...(proof.rows ?? []).map(({ id, outcome, invoked }) => ({ id, outcome, invoked })));
         for (const terminal of proof.terminals.rows) {
           report.rows.push({ id: terminal.id, outcome: terminal.passed ? "passed" : "failed", invoked: terminal.exchanges.every(exchange => exchange.invoked === true) });
@@ -179,28 +191,13 @@ export async function runShardCLI(args: string[], signal: AbortSignal) {
   return { passed };
 }
 
-const responsesShape = z.object({
-  version: z.literal(1), candidate: candidateShape, status: z.literal("passed"), expectedRows: z.array(z.string()),
-  rows: z.array(z.object({ id: z.string(), outcome: z.literal("passed"), invoked: z.literal(true) })),
-  terminals: z.object({ status: z.enum(["passed", "not-started"]), rows: z.array(z.object({
-    id: z.string(), passed: z.literal(true), exchanges: z.array(z.object({ invoked: z.literal(true) })).min(1),
-  })) }),
-});
-
 function checkResponsesProof(shard: Plan[number], candidate: Candidate, raw: unknown) {
-  const success = shard.rows.filter(row => row.kind === "responses");
-  const terminals = shard.rows.filter(row => row.kind === "terminal");
-  if (success.length + terminals.length === 0) return raw === undefined ? [] : ["unexpected Responses evidence"];
-  const parsed = responsesShape.safeParse(raw);
-  if (!parsed.success || !isDeepStrictEqual(parsed.data.candidate, candidate)) return ["missing or invalid required Responses evidence"];
-  const evidence = parsed.data;
-  const ids = success.map(row => row.id).sort();
-  const expectedStatus = terminals.length ? "passed" : "not-started";
-  if (!isDeepStrictEqual(evidence.expectedRows.toSorted(), ids) || evidence.terminals.status !== expectedStatus) return ["unexpected Responses evidence scope"];
-  return [
-    ...(success.length || evidence.rows.length ? reconcile(success, evidence.rows) : []),
-    ...(terminals.length || evidence.terminals.rows.length ? reconcile(terminals, evidence.terminals.rows.map(row => ({ ...row, outcome: "passed", invoked: true }))) : []),
-  ];
+  const success = new Set(shard.rows.filter(row => row.kind === "responses").map(row => row.id));
+  const terminals = new Set(shard.rows.filter(row => row.kind === "terminal").map(row => row.id));
+  if (!success.size && !terminals.size) return raw === undefined ? [] : ["unexpected Responses evidence"];
+  try { verifyPublishedResponsesEvidence(raw, candidate, success, terminals); }
+  catch (error) { return [String(error)]; }
+  return [];
 }
 
 export function mergeShardReports(plan: Plan, source: Candidate, inputs: readonly { report: unknown; responses?: unknown }[]) {
@@ -253,23 +250,26 @@ async function main([mode, ...args]: string[]) {
     const plan = planShards(weighted, count);
     console.log(JSON.stringify({ count, shards: plan.map(({ estimatedMs, rows }, i) => ({ shard: `${i + 1}/${count}`, estimatedMs, rows: rows.length })) }));
   } else if (mode === "merge") {
-    const { values } = parseArgs({ args, options: { shards: { type: "string" }, reports: { type: "string" }, output: { type: "string" } } });
-    assert.ok(values.shards && values.reports && values.output, "merge requires --shards, --reports and --output");
-    const plan = planShards(weighted, Number(values.shards));
-    const source = await candidate(AbortSignal.timeout(10_000));
+    const { values } = parseArgs({ args, options: {
+      shards: { type: "string" }, reports: { type: "string" }, output: { type: "string" }, "run-id": { type: "string" },
+    } });
+    const { shards, reports, output } = values;
+    assert.ok(shards && reports && output, "merge requires --shards, --reports and --output");
+    const plan = planShards(weighted, Number(shards));
+    const source = await candidate(AbortSignal.timeout(10_000), values["run-id"]);
     const errors: string[] = [];
-    const inputs = readdirSync(values.reports, { withFileTypes: true }).flatMap(entry => {
+    const inputs = readdirSync(reports, { withFileTypes: true }).flatMap(entry => {
       if (!entry.isDirectory()) {
         errors.push(`unexpected report entry ${entry.name}`);
         return [];
       }
-      const path = join(values.reports!, entry.name);
+      const path = join(reports, entry.name);
       return [{ report: readInput(path, reportName, errors), responses: readInput(path, responsesName, errors, true) }];
     });
     const merged = mergeShardReports(plan, source, inputs);
     merged.errors.push(...errors);
     merged.passed &&= !errors.length;
-    writeReport(values.output, merged);
+    writeReport(output, merged);
     console.log(`Replayed ${merged.rows.filter(row => row.outcome === "passed").length}/${rows.length} required rows across ${plan.length} shards.`);
     if (!merged.passed) {
       for (const error of merged.errors) console.error(error);
