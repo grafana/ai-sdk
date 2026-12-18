@@ -1,0 +1,38 @@
+{
+  "api": "messages",
+  "mode": "direct",
+  "backend": {
+    "provider": "vertex",
+    "model": "claude-haiku-4-5@20251001",
+    "project": "grafanalabs-dev",
+    "location": "us-east5"
+  },
+  "sdk": {
+    "name": "@anthropic-ai/vertex-sdk",
+    "version": "1.2.1"
+  },
+  "tool": {
+    "name": "record-conformance",
+    "version": "417ca56fab6c0e0ecec1773717cfc5740e6da155"
+  },
+  "inputs": [
+    "input-1.sse",
+    "input-2.sse"
+  ],
+  "http": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "request-id": "req_vrtx_011Ci9GqdjzRUmGnreggyvvh"
+      }
+    },
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "request-id": "req_vrtx_011Ci9Gqkt7E8tj9uUyVz17x"
+      }
+    }
+  ]
+}

@@ -1,10 +1,25 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { nativeProxyCertificate, nativeProxyEnvironment, startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
 import { verifiesConverseSignature } from "../../../ai-gateway/test/providerwire-v4/native-bedrock.ts";
 import { bedrockAuthority, bedrockRegion, openAIAuthority } from "./gateway-runtime.mts";
+import { RecordingError } from "./inbound-record-case.mts";
 
 export { nativeProxyCertificate, nativeProxyEnvironment };
+
+export function localGatewayCertificate(hosts: string[]) {
+  try {
+    const pem = execFileSync("openssl", ["req", "-x509", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", "-", "-sha256", "-days", "1",
+      "-subj", "/CN=conformance-recorder", "-addext", `subjectAltName=${hosts.map(host => `DNS:${host}`).join(",")}`], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR }, timeout: 10_000,
+    });
+    const key = pem.match(/-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA )?PRIVATE KEY-----/)?.[0];
+    const cert = pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/)?.[0];
+    if (!key || !cert) throw new Error("missing Gateway PEM material");
+    return { cert, key };
+  } catch { throw new RecordingError("could not create a local Gateway capture certificate with openssl"); }
+}
 
 export function redactReplaySecrets(value: string, secrets: string[]) {
   return secrets.reduce((text, secret) => secret ? text.replaceAll(secret, "<redacted>") : text, value);

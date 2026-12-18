@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -8,6 +8,7 @@ import type { RequestListener } from "node:http";
 import { stringify } from "yaml";
 import { startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
+import { localGatewayCertificate } from "./gateway-native-replay.mts";
 import { check, checkRequest, loadRecordingCases, RecordingError, screenPublic, transportFailure, type RecordingCase } from "./inbound-record-case.mts";
 import { checkSDKResult, clientSDK, continueRequest, observeSDK, vertexOAuthHost, vertexRecordingClient, type Observation } from "./inbound-record-sdk.mts";
 import { listenLocal, nativeHost, screenExchange, startTap, withRecordingEndpoint, type NativeExchange } from "./inbound-record-transport.mts";
@@ -58,18 +59,6 @@ function backendCredentials(c: RecordingCase, env: NodeJS.ProcessEnv, secrets: S
   }
   return { key: requireEnv(backend.provider === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"),
     env: {}, catalog: { type: backend.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY" } };
-}
-
-function localGatewayCertificate(hosts: string[]) {
-  const { privateKey: key } = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" },
-    privateKeyEncoding: { type: "pkcs8", format: "pem" } });
-  try {
-    const cert = execFileSync("openssl", ["req", "-x509", "-new", "-sha256", "-days", "1", "-key", "/dev/stdin", "-subj", "/CN=conformance-recorder",
-      "-addext", `subjectAltName=${hosts.map(host => `DNS:${host}`).join(",")}`], {
-      input: key, stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR }, timeout: 10_000,
-    });
-    return { cert, key };
-  } catch { throw new RecordingError("could not create a local Gateway capture certificate with openssl"); }
 }
 
 async function openGateway(c: RecordingCase, binaries: string, token: string, credentials: ReturnType<typeof backendCredentials>,

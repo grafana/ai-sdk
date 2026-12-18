@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
+import { createPrivateKey, X509Certificate } from "node:crypto";
 import { test } from "node:test";
-import { checkBedrockRequest, redactReplaySecrets } from "./gateway-native-replay.mts";
+import { checkBedrockRequest, localGatewayCertificate, redactReplaySecrets } from "./gateway-native-replay.mts";
+
+test("native replay generates an in-memory key and certificate for the approved hosts", () => {
+  const hosts = ["oauth2.googleapis.com", "us-east5-aiplatform.googleapis.com"];
+  const pair = localGatewayCertificate(hosts);
+  const certificate = new X509Certificate(pair.cert);
+  assert.ok(hosts.every(host => certificate.checkHost(host)), "certificate is missing an approved host");
+  assert.equal(certificate.checkHost("api.openai.com"), undefined);
+  assert.ok(certificate.checkPrivateKey(createPrivateKey(pair.key)), "certificate does not match the generated key");
+});
 
 test("Bedrock replay requires the regional SigV4 scope and fixture session token", () => {
   const credentials = {

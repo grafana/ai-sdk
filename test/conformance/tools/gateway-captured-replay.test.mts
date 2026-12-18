@@ -30,6 +30,18 @@ test("enrolled OpenAI captures retain six exchanges and named gaps", () => {
   assert.ok(error?.fixture.http?.[0]?.headers?.["x-request-id"]);
 });
 
+test("enrolled Vertex captures include eight model exchanges and no OAuth requests", () => {
+  const captures = loadCapturedInbound(root).filter(c => c.plan.backend.provider === "vertex");
+  assert.equal(captures.length, 4);
+  assert.equal(captures.reduce((count, c) => count + c.fixture.responses.length, 0), 8);
+  assert.deepEqual(captures.filter(c => c.knownGap).map(c => c.knownGap), [1302, 1305]);
+  assert.equal(captures.filter(c => c.plan.mode === "direct").length, 2);
+  for (const c of captures) {
+    assert.ok(c.requests.every(request => request.path.endsWith(":streamRawPredict")), "expected only native model requests");
+    assert.ok(c.requests.every(request => !request.headers.authorization && !request.headers["x-api-key"]));
+  }
+});
+
 test("malformed capture HTTP metadata fails before opening a replay listener", t => {
   const isolated = mkdtempSync(join(tmpdir(), "capture-metadata-test-"));
   t.after(() => rmSync(isolated, { recursive: true, force: true }));

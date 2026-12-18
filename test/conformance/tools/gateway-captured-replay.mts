@@ -11,12 +11,14 @@ import { clientSDK, continueRequest, observeSDK, type Observation } from "./inbo
 import { screenExchange, type NativeExchange } from "./inbound-record-transport.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { nativeProxyEnvironment, startNativeReplayProxy } from "./gateway-native-replay.mts";
+import { startCapturedVertexReplay } from "./gateway-vertex-replay.mts";
 import { replayHeaderAllowed, replayHTTPResponse } from "./replay-response.mts";
 import { replayRequestErrors, replayStreamingErrors, startReplayServer, type ReplayFixture, type ReplaySession } from "./replay.mts";
 
 const knownGaps = new Map([
   ["messages-thinking-tool-loop", 1302], ["messages-prompt-cache-tool-loop", 1305], ["messages-image-input", 1308],
   ["chat-native-tool-loop", 1330], ["responses-encrypted-reasoning-tool-loop", 1348], ["responses-max-output-tokens", 1349],
+  ["vertex-messages-thinking-tool-loop", 1302], ["vertex-messages-prompt-cache-tool-loop", 1305],
 ]);
 
 interface Capture {
@@ -45,8 +47,8 @@ export function loadCapturedInbound(root: string): Capture[] {
     const plans = loadRecordingCases(readFileSync(join(plansRoot, suite + ".yaml"), "utf8"));
     assert.deepEqual(readdirSync(directory).sort(), plans.map(c => c.name).sort(), "capture suite inventory differs from its case declarations");
     for (const plan of plans) {
-      assert.ok(plan.backend.provider === "anthropic" || (plan.backend.provider === "openai" && plan.mode === "direct"),
-        "captured replay supports Anthropic and direct OpenAI recordings");
+      assert.ok(plan.backend.provider === "anthropic" || plan.backend.provider === "vertex" ||
+        (plan.backend.provider === "openai" && plan.mode === "direct"), "unsupported captured replay backend");
       const dir = join(directory, plan.name);
       assert.ok(lstatSync(dir).isDirectory());
       const read = (name: string) => {
@@ -56,7 +58,8 @@ export function loadCapturedInbound(root: string): Capture[] {
       };
       const metadata = JSON.parse(read("recording.json").toString());
       expect({ api: metadata.api, mode: metadata.mode, backend: metadata.backend, sdk: metadata.sdk },
-        { api: plan.api, mode: plan.mode, backend: plan.backend, sdk: clientSDK(plan.api) }, `capture identity differs for ${plan.name}`);
+        { api: plan.api, mode: plan.mode, backend: plan.backend, sdk: clientSDK(plan.api, plan.mode === "direct" && plan.backend.provider === "vertex") },
+        `capture identity differs for ${plan.name}`);
       assert.match(metadata.tool.version, /^[a-f0-9]{40}$/);
       const unary = plan.turns[0].request.stream !== true;
       const framing = unary ? "json" : "sse";
@@ -95,14 +98,17 @@ async function replayCapture(capture: Capture, mode: "direct" | "gateway" | "ima
   const key = `backend-${randomUUID()}`;
   const mounted = mode !== "direct";
   const openai = plan.backend.provider === "openai";
+  const vertex = plan.backend.provider === "vertex" ? plan.backend : undefined;
+  let vertexReplay: Awaited<ReturnType<typeof startCapturedVertexReplay>> | undefined;
   const chatHistoryGap = mounted && capture.knownGap === 1330;
   const reasoningControl = mode === "reasoning-history-control";
   const rejectedLocally = mode === "gateway" && (chatHistoryGap || capture.knownGap === 1308 || plan.turns[0].expect?.nativeStatus === 400);
   const nativeReference = !mounted && plan.mode === "gateway";
   const api = nativeReference ? "messages" : plan.api;
-  const replay = await startReplayServer(plan.backend.provider, undefined, ({ headers }) => {
-    assert.ok(mounted && !openai ? headers["x-api-key"] === key && !headers.authorization
-      : headers.authorization === `Bearer ${mounted ? key : token}` && !headers["x-api-key"],
+  const replay = await startReplayServer(vertex ? "anthropic" : plan.backend.provider, undefined, ({ headers }) => {
+    const bearer = vertex ? vertexReplay?.token : mounted ? key : token;
+    assert.ok(mounted && !openai && !vertex ? headers["x-api-key"] === key && !headers.authorization
+      : bearer && headers.authorization === `Bearer ${bearer}` && !headers["x-api-key"],
       "unexpected replay credential role");
   });
   let session: ReplaySession;
@@ -117,12 +123,16 @@ async function replayCapture(capture: Capture, mode: "direct" | "gateway" | "ima
       : reasoningControl ? { ...fixture, responses: fixture.responses.slice(1), http: fixture.http?.slice(1), holdAfter: "response.in_progress" as const }
       : mounted && openai ? { ...fixture, holdAfter: "response.in_progress" as const } : fixture;
     session = replay.activate(plan.name, response, 5_000);
+    if (vertex) vertexReplay = await startCapturedVertexReplay(plan, replay.url, mounted, signal);
     if (mounted && openai) proxy = await startNativeReplayProxy("127.0.0.1", { openai: replay.url });
     if (mounted) host = await startPlatformHost({ binaries, gateway, token, key, signal,
-      env: proxy ? nativeProxyEnvironment(proxy.url) : undefined, catalog: stringify({
-      providers: { replay: { type: plan.backend.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", ...(!openai ? { baseURL: replay.url } : {}) } },
-      models: { "public/conformance": { name: "Conformance", aliases: ["conformance"], primary: { provider: "replay", model: plan.backend.model } } },
-    }) });
+      env: proxy ? nativeProxyEnvironment(proxy.url) : vertexReplay?.env, catalog: stringify({
+        providers: { replay: vertex ? { type: "vertex", project: vertex.project, location: vertex.location, auth: "service-account", serviceAccountKeyEnv: "VERTEX_SERVICE_ACCOUNT_KEY" }
+          : { type: plan.backend.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", ...(!openai ? { baseURL: replay.url } : {}) } },
+        models: { "public/conformance": { name: "Conformance", aliases: ["conformance"], primary: {
+          provider: "replay", model: plan.backend.model, ...(vertex ? { publisher: "anthropic" } : {}),
+        } } },
+      }) });
     const endpoint = new URL(host?.namespaceURL ?? replay.url);
     let request: NativeBody = { ...plan.turns[0].request, ...(mounted ? { model: "conformance" } : {}) };
     if (mode === "image-control") {
@@ -142,10 +152,11 @@ async function replayCapture(capture: Capture, mode: "direct" | "gateway" | "ima
     });
     if (reasoningControl) request = { ...JSON.parse(requests[1].body) as NativeBody, model: "conformance" };
     for (let i = 0; i < (chatHistoryGap || reasoningControl ? 1 : plan.turns.length); i++) {
-      if (nativeReference) request = JSON.parse(requests[i].body);
+      if (nativeReference) request = { ...JSON.parse(requests[i].body) as NativeBody, ...(vertex ? { model: vertex.model } : {}) };
       else if (i) request = continueRequest(request, sdk[i - 1].result, plan.turns[i]);
       sdk.push(await observeSDK(api, endpoint.origin, mounted ? endpoint.pathname : "", token, request, signal, {
         firstEvent: () => session.reportClientEvent?.(i + 1),
+        vertex: vertexReplay?.vertex,
         responseHeaders: headers => httpHeaders.push(Object.fromEntries([...headers].filter(([name]) => replayHeaderAllowed(name)))),
         errorEnvelope: openai && api === "chat" && mode !== "chat-history-control" ? envelope => errorEnvelopes.push(envelope) : undefined,
       }));
@@ -153,7 +164,7 @@ async function replayCapture(capture: Capture, mode: "direct" | "gateway" | "ima
   } finally {
     try { await host?.close(); }
     finally {
-      try { await proxy?.stop(); }
+      try { await proxy?.stop(); await vertexReplay?.close(); }
       finally { await replay.close(); }
     }
   }
@@ -197,15 +208,17 @@ function checkNative(capture: Capture, observed: Replayed, mounted: boolean) {
     assert.equal(request.method, expected.method);
     assert.equal(request.path, expected.path);
     const wire = JSON.parse(expected.body);
-    if (mounted && capture.plan.mode === "direct" && capture.plan.backend.provider === "anthropic") {
+    const { authorization: _authorization, "x-api-key": _apiKey, ...headers } = request.headers;
+    if (mounted && capture.plan.mode === "direct" && capture.plan.api === "messages") {
       expect(messagesRequest(request.body as NativeBody, capture.knownGap, false), messagesRequest(wire, capture.knownGap, true), description);
-      expect(request.headers["anthropic-version"], "2023-06-01", "Gateway must use its native Anthropic API version");
-      const beta = expected.headers["anthropic-beta"] ?? (wire.tools?.length ? "structured-outputs-2025-11-13" : undefined);
-      expect(request.headers["anthropic-beta"], beta, "unexpected Anthropic beta header");
-      expect(request.headers["content-type"], expected.headers["content-type"], "native request content type differs");
+      if (capture.plan.backend.provider === "anthropic") {
+        expect(headers["anthropic-version"], "2023-06-01", "Gateway must use its native Anthropic API version");
+        const beta = expected.headers["anthropic-beta"] ?? (wire.tools?.length ? "structured-outputs-2025-11-13" : undefined);
+        expect(headers["anthropic-beta"], beta, "unexpected Anthropic beta header");
+        expect(headers["content-type"], expected.headers["content-type"], "native request content type differs");
+      } else expect(headers, expected.headers, `protocol headers on ${description}`);
     } else {
       expect(request.body, wire, description);
-      const { authorization: _authorization, "x-api-key": _apiKey, ...headers } = request.headers;
       expect(headers, expected.headers, `protocol headers on ${description}`);
     }
   }
