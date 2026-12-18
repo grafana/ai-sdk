@@ -206,7 +206,7 @@ func TestIncompleteImageDataURLRequest(t *testing.T) {
 	}
 }
 
-func checkFileRequest(t *testing.T, providerName string, prompt []provider.Message, wantMessages, wantError string) {
+func checkFileRequest(t *testing.T, providerName string, prompt []provider.Message, wantMessages, wantError string, extraOpts ...Option) {
 	t.Helper()
 	for _, streaming := range []bool{false, true} {
 		name := "generate"
@@ -238,7 +238,7 @@ func checkFileRequest(t *testing.T, providerName string, prompt []provider.Messa
 			if providerName != "" {
 				options = append(options, WithProviderName(providerName))
 			}
-			model := New("test-model", options...)
+			model := New("test-model", append(options, extraOpts...)...)
 			var requestBody json.RawMessage
 			if streaming {
 				result, callErr := model.DoStream(context.Background(), provider.CallOptions{Prompt: prompt})

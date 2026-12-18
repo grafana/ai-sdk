@@ -1528,3 +1528,49 @@ The conformance runner SHALL support explicitly selected current official Go and
 - **WHEN** a selected row does not run, cannot consume or match the expected native inputs, or the run, evidence validation, publication, or cleanup fails
 - **THEN** the required Responses check SHALL NOT pass
 - **AND** when execution can publish diagnostics, they SHALL be bounded and shall not include raw SDK, native, or process output
+
+### Requirement: Recorded Responses successful stream breadth
+
+The mounted Responses replay SHALL compare direct and mounted successful streams with both pinned official SDKs for distinct supported families in the legacy tape set. It SHALL preserve the original inputs and existing selected text, single-tool and strict-object cases.
+
+#### Scenario: Sibling calls and dependent turns
+
+- **WHEN** a recording contains multiple calls in one turn or a chain of dependent calls
+- **THEN** the comparison SHALL check each item's ordered lifecycle and argument fragments with their item and call identities
+- **AND** each SDK-observed call SHALL receive its corresponding recorded application result in the correct continuation
+- **AND** the replay SHALL check the actual request issued by each SDK, then verify each native request against its separately recorded history and backend credential role
+
+#### Scenario: Reasoning and structured outputs
+
+- **WHEN** a recording contains reasoning together with text or tool items, or returns a distinct declared structured format
+- **THEN** the comparison SHALL check reasoning summaries, item order, text and completed usage, accounting for the codec's omission of encrypted reasoning and its omission of reasoning items from the native continuation
+- **AND** structured text SHALL satisfy the recorded native format, including array and choice wrappers and schema-less JSON objects
+- **AND** saved evidence SHALL redact opaque encrypted reasoning without relaxing the runtime request comparison
+
+#### Scenario: Missing or misassociated stream evidence
+
+- **WHEN** a comparison has a lost or reordered fragment, or a continuation binds an output to the wrong recorded call
+- **THEN** the comparison SHALL fail even if a terminal answer is present.
+
+### Requirement: Mounted Responses failure and interruption evidence
+Credential-free Gateway conformance SHALL test the mounted namespace `POST /v1/responses` route through the registered official OpenAI Go and Node clients. It SHALL distinguish the HTTP response, wire events and SDK interpretation. The required Responses invocation SHALL reuse its tagged build for an isolated terminal test host and require separate terminal evidence, without changing the recorded-success inventory.
+
+#### Scenario: An imported early error is not a mounted failed event
+- **WHEN** the registered upstream quota tape is replayed directly and through the mounted route
+- **THEN** direct wire evidence SHALL retain the native failure sequence, with SDK errors reported separately
+- **AND** the Gateway SHALL respond with a redacted HTTP rate-limit error before starting SSE
+
+#### Scenario: An active stream fails
+- **WHEN** a synthetic backend fails after emitting output with a live caller
+- **THEN** the mounted stream SHALL emit exactly one redacted `response.failed` after that output and SHALL NOT report completion or an incomplete result
+- **AND** a control that omits the native failure SHALL NOT produce the explicit native error's mapped category
+
+#### Scenario: Transport interrupts the stream
+- **WHEN** a transport is truncated, a mounted caller aborts after receiving output, or the test host route deadline expires during a mounted response
+- **THEN** the test SHALL distinguish that interruption from a provider terminal
+- **AND** canceled or expired mounted streams SHALL NOT synthesize a terminal event or retry the provider request
+
+#### Scenario: Incomplete outcomes
+- **WHEN** a synthetic backend reports a length or content-filter finish
+- **THEN** the mounted clients and wire SHALL observe exactly one incomplete terminal with the correct reason, output and usage
+- **AND** an explicit replay of the length-limited native acquisition SHALL require its validated original SSE and provenance; missing evidence SHALL fail, not pass or skip

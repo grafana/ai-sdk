@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -237,34 +238,37 @@ func TestDoStream_HTTPErrorBeforeStream(t *testing.T) {
 	assert.False(t, apiErr.IsRetryable)
 }
 
-func TestDoStream_TransportFailureMidStream(t *testing.T) {
-	// Server starts writing valid bytes but cuts off mid-frame.
-	frames := encodeFixtures(t, `{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"hi"}}}`)
-	truncated := frames[:len(frames)/2]
+func TestDoStream_TruncatedFrame(t *testing.T) {
+	text := encodeFixture(t, `{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"hi"}}}`)
+	stop := encodeFixture(t, `{"messageStop":{"stopReason":"end_turn"}}`)
+	body := append(text, stop[:len(stop)/2]...)
 	lm := newStubBedrockProvider(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
-		w.WriteHeader(http.StatusOK)
-		_, err := w.Write(truncated)
-		require.NoError(t, err)
-		// Hijack and close so the client sees a truncated body.
-		if hj, ok := w.(http.Hijacker); ok {
-			conn, _, _ := hj.Hijack()
-			_ = conn.Close()
-		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, err := w.Write(body)
+		assert.NoError(t, err)
 	}))
 
-	result, err := lm.DoStream(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("x")}})
+	result, err := lm.DoStream(t.Context(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("x")}})
 	require.NoError(t, err)
 
-	var sawError bool
-	for p := range result.Stream {
-		if p.Type == provider.PartError {
-			sawError = true
-			require.NotNil(t, p.APICallError)
-			assert.True(t, p.APICallError.IsRetryable)
-		}
+	var parts []provider.StreamPart
+	for part := range result.Stream {
+		parts = append(parts, part)
 	}
-	assert.True(t, sawError, "expected a PartError for truncated stream")
+	deltas := findParts(parts, provider.PartTextDelta)
+	require.Len(t, deltas, 1)
+	assert.Equal(t, "hi", parts[deltas[0]].Delta)
+	require.Equal(t, []int{len(parts) - 1}, findParts(parts, provider.PartError))
+	failure := parts[len(parts)-1]
+	assert.Equal(t, provider.StreamFatalFailure, failure.Disposition)
+	apiErr := failure.APICallError
+	require.NotNil(t, apiErr)
+	require.NotNil(t, apiErr.Stream)
+	assert.Equal(t, provider.StreamErrorTransport, apiErr.Stream.Origin)
+	assert.True(t, apiErr.IsRetryable)
+	assert.ErrorIs(t, apiErr, io.ErrUnexpectedEOF)
+	assert.Empty(t, findParts(parts, provider.PartFinish))
 }
 
 func TestDoStream_ContextCancellation(t *testing.T) {
@@ -286,45 +290,61 @@ func TestDoStream_ContextCancellation(t *testing.T) {
 }
 
 func TestDoStream_EOFBeforeMessageStop(t *testing.T) {
+	const toolStart = `{"contentBlockStart":{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"call-1","name":"weather"}}}}`
+	const blockStop = `{"contentBlockStop":{"contentBlockIndex":0}}`
+	const textDelta = `{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"partial"}}}`
+	textParts := []provider.StreamPartType{provider.PartTextStart, provider.PartTextDelta}
 	for _, tc := range []struct {
 		name      string
 		lines     []string
-		partType  provider.StreamPartType
+		parts     []provider.StreamPartType
 		wantDelta string
+		withError bool
+		metadata  bool
 	}{
 		{name: "empty body"},
 		{
 			name: "partial text",
 			lines: []string{
 				`{"messageStart":{"role":"assistant"}}`,
-				`{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"partial"}}}`,
+				textDelta,
 			},
-			partType: provider.PartTextDelta, wantDelta: "partial",
+			parts: textParts, wantDelta: "partial",
 		},
 		{
-			name: "closed text block",
-			lines: []string{
-				`{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"partial"}}}`,
-				`{"contentBlockStop":{"contentBlockIndex":0}}`,
-			},
-			partType: provider.PartTextDelta, wantDelta: "partial",
+			name: "closed text block", lines: []string{textDelta, blockStop},
+			parts: []provider.StreamPartType{provider.PartTextStart, provider.PartTextDelta, provider.PartTextEnd}, wantDelta: "partial",
 		},
 		{
-			name: "partial tool input",
-			lines: []string{
-				`{"messageStart":{"role":"assistant"}}`,
-				`{"contentBlockStart":{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"call-1","name":"weather"}}}}`,
-				`{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":"}}}}`,
-			},
-			partType: provider.PartToolInputDelta, wantDelta: `{"city":`,
+			name:  "partial reasoning",
+			lines: []string{`{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"Considering"}}}}`},
+			parts: []provider.StreamPartType{provider.PartReasoningStart, provider.PartReasoningDelta}, wantDelta: "Considering",
 		},
 		{
-			name:  "metadata without messageStop",
-			lines: []string{`{"metadata":{"usage":{"inputTokens":10,"outputTokens":5}}}`},
+			name:  "partial tool input",
+			lines: []string{toolStart, `{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":"}}}}`},
+			parts: []provider.StreamPartType{provider.PartToolInputStart, provider.PartToolInputDelta}, wantDelta: `{"city":`,
+		},
+		{
+			name:  "completed tool call",
+			lines: []string{toolStart, `{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":\"Paris\"}"}}}}`, blockStop},
+			parts: []provider.StreamPartType{provider.PartToolInputStart, provider.PartToolInputDelta, provider.PartToolInputEnd, provider.PartToolCall}, wantDelta: `{"city":"Paris"}`,
+		},
+		{
+			name: "exception after partial text", lines: []string{textDelta},
+			parts: []provider.StreamPartType{provider.PartTextStart, provider.PartTextDelta, provider.PartError}, wantDelta: "partial", withError: true,
+		},
+		{
+			name:     "metadata without messageStop",
+			lines:    []string{`{"metadata":{"usage":{"inputTokens":10,"outputTokens":5},"serviceTier":{"type":"priority"}}}`},
+			metadata: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := encodeFixtures(t, tc.lines...)
+			if tc.withError {
+				body = append(body, encodeFrame(frameHeader{MessageType: "exception", ExceptionType: "modelStreamErrorException"}, []byte(`{"message":"Stream failed"}`))...)
+			}
 			lm := newStubBedrockProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.True(t, strings.HasSuffix(r.URL.Path, "/converse-stream"))
 				w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
@@ -335,26 +355,47 @@ func TestDoStream_EOFBeforeMessageStop(t *testing.T) {
 			result, err := lm.DoStream(ctx, provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}})
 			require.NoError(t, err)
 			var parts []provider.StreamPart
+			var types []provider.StreamPartType
+			var delta strings.Builder
 			for part := range result.Stream {
 				parts = append(parts, part)
+				types = append(types, part.Type)
+				delta.WriteString(part.Delta)
 			}
 			require.NoError(t, ctx.Err())
-			if tc.partType != "" {
-				indices := findParts(parts, tc.partType)
-				require.Len(t, indices, 1)
-				assert.Equal(t, tc.wantDelta, parts[indices[0]].Delta)
+			wantParts := append([]provider.StreamPartType{provider.PartStreamStart, provider.PartResponseMeta}, tc.parts...)
+			require.Equal(t, append(wantParts, provider.PartFinish), types)
+			assert.Equal(t, tc.wantDelta, delta.String())
+			for _, part := range parts {
+				if part.Type == provider.PartToolCall {
+					assert.Equal(t, "call-1", part.ToolCallID)
+					assert.JSONEq(t, `{"city":"Paris"}`, part.Input)
+				}
 			}
-			assert.Empty(t, findParts(parts, provider.PartFinish))
-			assert.Empty(t, findParts(parts, provider.PartToolCall))
-			assert.Empty(t, findParts(parts, provider.PartToolInputEnd))
-			indices := findParts(parts, provider.PartError)
-			require.Len(t, indices, 1)
-			assert.Equal(t, len(parts)-1, indices[0])
-			apiErr := parts[indices[0]].APICallError
-			require.NotNil(t, apiErr)
-			assert.True(t, apiErr.IsRetryable)
-			assert.Contains(t, apiErr.Message, "stream ended before messageStop")
-			assert.ErrorIs(t, apiErr, io.ErrUnexpectedEOF)
+			want := provider.FinishReasonInterrupted
+			var disposition provider.StreamDisposition
+			if tc.withError {
+				apiErr := parts[len(parts)-2].APICallError
+				require.NotNil(t, apiErr)
+				require.NotNil(t, apiErr.Stream)
+				assert.Equal(t, provider.StreamErrorProvider, apiErr.Stream.Origin)
+				assert.Contains(t, apiErr.Message, "Stream failed")
+				want = provider.FinishReasonError
+				disposition = provider.StreamNativeFailedFinish
+			}
+			finish := parts[len(parts)-1]
+			require.NotNil(t, finish.FinishReason)
+			assert.Equal(t, provider.FinishReason{Unified: want}, *finish.FinishReason)
+			assert.Equal(t, disposition, finish.Disposition)
+			require.NotNil(t, finish.Usage)
+			if tc.metadata {
+				assert.Equal(t, new(10), finish.Usage.InputTokens.Total)
+				assert.Equal(t, new(5), finish.Usage.OutputTokens.Total)
+				assert.JSONEq(t, `{"serviceTier":{"type":"priority"}}`, string(finish.ProviderMetadata["amazonBedrock"]))
+				assert.Equal(t, finish.ProviderMetadata["amazonBedrock"], finish.ProviderMetadata["bedrock"])
+			} else {
+				assert.Equal(t, &provider.Usage{}, finish.Usage)
+			}
 		})
 	}
 }

@@ -169,6 +169,11 @@ fixed Chat error where the writer remains usable.
 - **THEN** the adapter emits a fixed upstream error where writable and does not
   emit `[DONE]`.
 
+#### Scenario: Interrupted provider finish
+- **WHEN** the provider emits an otherwise valid `interrupted` finish, with or without open content blocks
+- **THEN** the adapter emits its fixed `upstream_error` where writable and does not emit a successful finish or `[DONE]`
+- **AND** a finish with an invalid shape, an unfinished tool preview, or open blocks under any other finish reason still fails lifecycle validation
+
 #### Scenario: Additional native segment is refused
 - **WHEN** another part, metadata, start or finish follows the first finish
   instead of channel closure

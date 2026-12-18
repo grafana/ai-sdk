@@ -3,8 +3,10 @@ package responses
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -210,6 +212,49 @@ func TestStream_Failures(t *testing.T) {
 			response := last.data["response"].(map[string]any)
 			assert.Equal(t, "failed", response["status"])
 			assert.Equal(t, tc.code, response["error"].(map[string]any)["code"])
+		})
+	}
+}
+
+func TestStream_InterruptedFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		closeText bool
+		invalid   bool
+		code      string
+	}{
+		{name: "open text", code: "upstream_error"},
+		{name: "closed text", closeText: true, code: "upstream_error"},
+		{name: "missing finish usage", invalid: true, code: "internal_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := []provider.StreamPart{
+				{Type: provider.PartTextStart, ID: "t"},
+				{Type: provider.PartTextDelta, ID: "t", Delta: "partial-answer"},
+			}
+			if tc.closeText {
+				parts = append(parts, provider.StreamPart{Type: provider.PartTextEnd, ID: "t"})
+			}
+			finish := finishPart(provider.FinishReasonInterrupted)
+			if tc.invalid {
+				finish.Usage = nil
+			}
+			parts = append(parts, finish)
+			w := serve(t, &fakeModel{parts: parts}, body(`,"stream":true`))
+			require.Equal(t, http.StatusOK, w.Code)
+			evs := events(t, w)
+			require.NotEmpty(t, evs)
+			names := types(evs)
+			assert.Contains(t, names, "response.output_text.delta")
+			assert.NotContains(t, names, "response.completed")
+			assert.NotContains(t, names, "response.incomplete")
+			assert.Equal(t, tc.closeText, slices.Contains(names, "response.output_item.done"))
+			last := evs[len(evs)-1]
+			require.Equal(t, "response.failed", last.name)
+			response := last.data["response"].(map[string]any)
+			assert.Equal(t, tc.code, response["error"].(map[string]any)["code"])
+			item := response["output"].([]any)[0].(map[string]any)
+			assert.Equal(t, "partial-answer", item["content"].([]any)[0].(map[string]any)["text"])
 		})
 	}
 }

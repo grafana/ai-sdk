@@ -2,6 +2,7 @@ package messages
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -169,26 +170,47 @@ func TestMapRequest_TextBlockBoundaries(t *testing.T) {
 
 func TestHandler_TruncatedStream(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		parts []provider.StreamPart
+		name             string
+		empty, closeText bool
+		terminal         provider.StreamPart
+		message          string
 	}{
-		{name: "empty"},
-		{name: "after text", parts: []provider.StreamPart{
-			{Type: provider.PartTextStart, ID: "text"},
-			{Type: provider.PartTextDelta, ID: "text", Delta: "partial"},
-			{Type: provider.PartTextEnd, ID: "text"},
-		}},
+		{name: "empty", empty: true, message: "upstream failure"},
+		{name: "EOF after closed text", closeText: true, message: "upstream failure"},
+		{name: "interrupted with open text", terminal: finish(provider.FinishReasonInterrupted), message: "upstream failure"},
+		{name: "interrupted with closed text", closeText: true, terminal: finish(provider.FinishReasonInterrupted), message: "upstream failure"},
+		{name: "invalid finish", terminal: provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonInterrupted}}, message: "internal error"},
+		{name: "status-less decode error", terminal: provider.StreamPart{Type: provider.PartError, APICallError: &provider.APICallError{IsRetryable: true}}, message: "internal error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var parts []provider.StreamPart
+			if !tc.empty {
+				parts = []provider.StreamPart{
+					{Type: provider.PartTextStart, ID: "text"},
+					{Type: provider.PartTextDelta, ID: "text", Delta: "partial"},
+				}
+			}
+			if tc.closeText {
+				parts = append(parts, provider.StreamPart{Type: provider.PartTextEnd, ID: "text"})
+			}
+			if tc.terminal.Type != "" {
+				parts = append(parts, tc.terminal)
+			}
 			h := testHandler(t, &fakeModel{stream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
-				return streamOf(tc.parts...), nil
+				return streamOf(parts...), nil
 			}})
 			req := httptest.NewRequest("POST", Path, strings.NewReader(`{"model":"alias","max_tokens":8,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)
 			assert.Equal(t, "no", w.Header().Get("X-Accel-Buffering"))
-			assert.Contains(t, w.Body.String(), "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"upstream failure\"}}\n\n")
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, 1, strings.Count(w.Body.String(), "event: error\n"))
+			assert.Contains(t, w.Body.String(), "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\""+tc.message+"\"}}\n\n")
+			if !tc.empty {
+				assert.Contains(t, w.Body.String(), `"text":"partial"`)
+			}
+			assert.NotContains(t, w.Body.String(), "event: message_delta")
 			assert.NotContains(t, w.Body.String(), "event: message_stop")
 		})
 	}

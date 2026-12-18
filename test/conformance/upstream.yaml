@@ -64,6 +64,20 @@ knownGaps:
       zero. Synthetic HTTP generation and streaming tests cover this policy;
       existing imported compaction fixtures contain no cache activity, so live
       cached-compaction conformance is not claimed.
+  - id: claude-adaptive-only-model-acceptance
+    surface: provider-anthropic
+    status: gap
+    description: Opus 5.5, Fable 5.1 and Fable 5.2 request handling on direct
+      Anthropic and Bedrock Converse is verified offline. Anthropic Messages
+      computer toolset coverage uses synthetic HTTP tests and schema-parsed UI
+      streams with the pinned TypeScript SDK, not live toolset acceptance.
+  - id: anthropic-computer-toolset-message-start
+    surface: provider-anthropic
+    status: intentional-deviation
+    description: Anthropic Messages validates and maps computer toolset members
+      in prepopulated message_start content just as it does in ordinary stream
+      blocks. The pinned adapter instead emits these calls with the raw member
+      name. Go keeps the same member guard regardless of SSE event placement.
   - id: anthropic-explicit-configuration
     surface: provider-anthropic
     status: intentional-deviation
@@ -174,15 +188,6 @@ knownGaps:
       upstream. Adjacent user messages left after an omitted unsigned-only
       assistant message remain separate unless the earlier one carries tool
       results, matching upstream.
-  - id: bedrock-converse-premature-eof
-    surface: provider-bedrock
-    status: intentional-deviation
-    description: Go rejects clean frame-boundary EOF before messageStop with a
-      retryable APICallError and no finish or synthesized incomplete tool call.
-      The registered upstream reference emits finish with interrupted and
-      no raw reason instead. EOF after messageStop remains valid without
-      metadata, including empty or unmapped stop reasons. Synthetic HTTP and
-      frame tests cover this transport failure; no provider recording is claimed.
   - id: bedrock-converse-validated-exception-cutoff
     surface: provider-bedrock
     status: intentional-deviation
@@ -285,6 +290,13 @@ knownGaps:
       preempts ambient authentication and supports per-attempt API-key rotation.
       Hosting-specific capability restrictions, approved deployments and
       residency policy belong to consumers. No live Foundry recording is claimed.
+  - id: grafana-static-token-sources
+    surface: provider-grafana
+    status: intentional-deviation
+    description: Grafana's token-exchange client resolves an access token per
+      call and may reuse a valid exchanged token. Direct access-token and
+      service-account constructors take fixed strings; unlike Vercel Gateway
+      apiKey, those Grafana flows do not accept a credential callback.
   - id: gateway-execution-overview-metadata
     surface: conformance-gateway
     status: documented-deviation
@@ -391,6 +403,13 @@ knownGaps:
       targets /chat/completions only, so completion prompt conversion, its
       validation errors and completion response parsing are outside the current
       supported provider surface.
+  - id: openai-compatible-multipart-tool-content-live-acceptance
+    surface: provider-openai-compatible
+    status: gap
+    description: Pinned upstream unary and streaming request snapshots verify
+      opt-in multipart tool message conversion. They use an offline transport
+      and do not establish live acceptance of native content arrays, media
+      formats or provider file IDs on tool messages.
   - id: openai-compatible-user-file-reference-evidence
     surface: provider-openai-compatible
     status: gap
@@ -398,16 +417,13 @@ knownGaps:
       namespace and emit file.file_id, including empty identifiers. Synthetic
       unary and streaming request tests cover exact namespaces, pre-I/O errors,
       media independence, ordering, metadata and input immutability. No recorded
-      or imported fixture establishes live server acceptance of file IDs;
-      multipart tool-result support remains separate.
-  - id: openai-incomplete-stream
+      or imported fixture establishes live server acceptance of user file IDs.
+  - id: openai-legacy-stream-error-envelope
     surface: provider-openai
     status: intentional-deviation
-    description: Legacy nested-error envelopes terminate stream consumption. A
-      plain EOF without a terminal or error event does not synthesize a provider
-      finish, preserving Go's incomplete-stream distinction, where the registered
-      upstream reference emits finish with interrupted; complete upstream EOF
-      parity is not claimed.
+    description: The Go Responses adapter stops reading after a legacy nested
+      error envelope that lacks the type error discriminator. A typed error
+      frame can be followed by more Responses events, as at the registered pin.
   - id: openai-responses-error-envelope-compatibility
     surface: provider-openai
     status: intentional-deviation

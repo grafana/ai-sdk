@@ -1,18 +1,26 @@
 package aisdk
 
 import (
+	"maps"
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
 )
 
-// TimeoutConfig configures timeout levels for StreamText and GenerateText.
-// All fields default to zero (disabled).
+// TimeoutConfig configures timeout levels for StreamText, GenerateText, and agents.
+// Timeouts are disabled by default.
 type TimeoutConfig struct {
 	Total      time.Duration
 	Step       time.Duration
 	FirstChunk time.Duration
 	Chunk      time.Duration
+
+	// Tool sets the default timeout for each local tool execution. A non-positive
+	// value leaves the default unset.
+	Tool time.Duration
+	// Tools overrides Tool by exact tool name. A non-positive entry sets a
+	// deadline that has already expired.
+	Tools map[string]time.Duration
 }
 
 // StreamOption configures a StreamText call.
@@ -217,6 +225,7 @@ func WithMaxRetries(n int) Option {
 
 // WithTimeout sets the timeout configuration for the operation.
 func WithTimeout(cfg TimeoutConfig) Option {
+	cfg.Tools = maps.Clone(cfg.Tools)
 	return sharedOption{fn: func(c *baseConfig) {
 		c.timeout = cfg
 		c.timeoutSet = true

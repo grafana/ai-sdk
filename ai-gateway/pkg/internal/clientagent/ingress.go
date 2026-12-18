@@ -26,10 +26,11 @@ const (
 type Agent string
 
 const (
-	// ClaudeCode, OpenCode and Pi are the supported base agents.
+	// ClaudeCode, OpenCode, Pi and Codex are the supported base agents.
 	ClaudeCode Agent = "claude-code"
 	OpenCode   Agent = "opencode"
 	Pi         Agent = "pi"
+	Codex      Agent = "codex"
 
 	claudeSubagent = "claude-code/subagent"
 )
@@ -84,6 +85,12 @@ func extract(protocol Protocol, headers http.Header) Hints {
 	switch protocol {
 	case Messages:
 		return claudeCodeHints(headers)
+	case Responses:
+		id := singleHeader(headers, "Session-Id")
+		if singleHeader(headers, "X-Grafana-Coding-Agent") == string(Codex) && validSessionID(id) {
+			return Hints{Agent: Codex, SessionID: id}
+		}
+		return Hints{}
 	case ChatCompletions:
 		openCodeID := singleHeader(headers, "X-Opencode-Session-Id")
 		piID := singleHeader(headers, "X-Session-Affinity")

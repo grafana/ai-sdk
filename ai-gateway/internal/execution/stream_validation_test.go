@@ -223,6 +223,10 @@ func TestStreamValidator_InterruptedFinish(t *testing.T) {
 				require.ErrorIs(t, v.Check(metadata), ErrInvalidOutput)
 				require.NoError(t, v.Check(interrupted))
 				assert.True(t, v.SegmentFinished())
+				assert.True(t, v.abandonedOpenBlocks)
+				require.NoError(t, v.Check(metadata))
+				require.NoError(t, v.Check(interrupted))
+				assert.False(t, v.abandonedOpenBlocks)
 			})
 		}
 	}

@@ -538,7 +538,7 @@ func reasoningOutputEffort(value any) any {
 
 func normalizeAnthropicDisabledThinking(modelID string, resolved, explicit *ReasoningConfig, rawEffort any) []provider.Warning {
 	caps := getAnthropicReasoningCapabilities(modelID)
-	if caps.preserveLegacyReasoning || claudeRejectsThinkingFieldPattern.MatchString(modelID) {
+	if claudeRejectsThinkingFieldPattern.MatchString(modelID) {
 		resolved.Type = ""
 		return nil
 	}
@@ -739,14 +739,8 @@ func reasoningEffort(modelID string, isAnthropic bool, reasoning provider.Reason
 	case provider.ReasoningXHigh:
 		if !passThrough {
 			mapped = provider.ReasoningHigh
-			if isAnthropic {
-				caps := getAnthropicReasoningCapabilities(modelID)
-				switch {
-				case caps.preserveLegacyReasoning:
-					mapped = provider.ReasoningMax
-				case caps.supportsXHighEffort:
-					mapped = provider.ReasoningXHigh
-				}
+			if isAnthropic && getAnthropicReasoningCapabilities(modelID).supportsXHighEffort {
+				mapped = provider.ReasoningXHigh
 			}
 		}
 	case provider.ReasoningMax:

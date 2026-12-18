@@ -77,6 +77,7 @@ type streamAdapter struct {
 	finishDisposition      provider.StreamDisposition
 	finishResponse         *responses.Response
 	finishReason           provider.FinishReason
+	outputConversionFailed bool
 
 	ongoingToolCalls          map[int64]*ongoingToolCall
 	ongoingAnnotations        []json.RawMessage
@@ -113,6 +114,7 @@ func newStreamAdapter(warnings []provider.Warning, br buildResult, requestBody r
 		response:                  response,
 		responseHeaders:           responseHeaders,
 		generateID:                generateID,
+		finishReason:              provider.FinishReason{Unified: provider.FinishReasonInterrupted},
 		providerOptionsName:       providerOptionsName,
 		providerIdentity:          providerIdentity,
 		retrievedFileIDs:          make(map[string]bool),
@@ -534,6 +536,7 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 		a.hasFunctionCall = true
 		input, err := mapComputerCallInput(v)
 		if err != nil {
+			a.outputConversionFailed = true
 			ch <- provider.StreamPart{Type: provider.PartError, APICallError: wrapAsAPICallError(err)}
 			return
 		}
@@ -668,6 +671,7 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 		toolName := "mcp." + v.Name
 		result, err := mcpCallResult(v)
 		if err != nil {
+			a.outputConversionFailed = true
 			ch <- provider.StreamPart{Type: provider.PartError, APICallError: wrapAsAPICallError(err)}
 			return
 		}
@@ -854,7 +858,7 @@ func (a *streamAdapter) flush(ch chan<- provider.StreamPart) {
 			ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: call.toolCallID, Delta: delta}
 		}
 	}
-	if a.finishResponse == nil && !a.encounteredStreamError {
+	if a.outputConversionFailed && a.finishReason.Unified == provider.FinishReasonInterrupted {
 		return
 	}
 	resp := a.finishResponse

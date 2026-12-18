@@ -51,6 +51,7 @@ type model struct {
 	region               string
 	baseURL              string
 	bearerToken          string
+	bearerTokenFunc      func(context.Context) (string, error)
 	sigV4Only            bool
 	protectMappedRequest bool
 	streamException      streamExceptionTransform
@@ -96,8 +97,8 @@ func New(modelID string, opts ...Option) provider.LanguageModel {
 	// used. We trim because the upstream provider also rejects whitespace-only
 	// values.
 	if m.sigV4Only {
-		m.bearerToken = ""
-	} else if m.bearerToken == "" {
+		m.bearerToken, m.bearerTokenFunc = "", nil
+	} else if m.bearerToken == "" && m.bearerTokenFunc == nil {
 		m.bearerToken = strings.TrimSpace(os.Getenv(bearerTokenEnv))
 	}
 

@@ -1,6 +1,7 @@
 package openaicompatible
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -12,7 +13,21 @@ type Option func(*model)
 
 // WithAPIKey sets the bearer token used for Authorization.
 func WithAPIKey(apiKey string) Option {
-	return func(m *model) { m.apiKey = apiKey }
+	return func(m *model) {
+		m.apiKey, m.apiKeyFunc = apiKey, nil
+	}
+}
+
+// WithAPIKeyFunc replaces the static API key with a callback invoked on each
+// request attempt. A nil callback, an empty key, or a callback error fails
+// the call before sending the request. The callback may run concurrently.
+func WithAPIKeyFunc(resolve func(context.Context) (string, error)) Option {
+	if resolve == nil {
+		resolve = func(context.Context) (string, error) { return "", nil }
+	}
+	return func(m *model) {
+		m.apiKey, m.apiKeyFunc = "", resolve
+	}
 }
 
 // WithBaseURL sets the OpenAI-compatible API base URL, usually ending in /v1.
@@ -73,6 +88,12 @@ func WithIncludeUsage(include bool) Option {
 // WithStructuredOutputs enables JSON-schema response_format requests.
 func WithStructuredOutputs(enabled bool) Option {
 	return func(m *model) { m.supportsStructuredOutputs = enabled }
+}
+
+// WithMultipartToolContent sends content-valued tool results as native Chat
+// content parts. By default, the adapter sends them as JSON strings.
+func WithMultipartToolContent(enabled bool) Option {
+	return func(m *model) { m.supportsMultipartToolContent = enabled }
 }
 
 // WithRequestTransform rewrites the JSON body before it is sent. It is useful
