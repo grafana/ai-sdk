@@ -1,0 +1,710 @@
+[
+  {
+    "name": "positioned-text",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        },
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "text"
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {}
+      }
+    }
+  },
+  {
+    "name": "positioned-schema",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        },
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "json_schema",
+                "name": "answer_v2",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {}
+      }
+    }
+  },
+  {
+    "name": "combined-update",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        },
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "json_schema",
+                "name": "answer_v2",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                "strict": false,
+                "description": ""
+              },
+              "reasoningEffortUpdate": "low"
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {}
+      }
+    }
+  },
+  {
+    "name": "deduplicate-request-effort",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "json_schema",
+                "name": "answer_v2",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "reasoningEffortUpdate": "high"
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "reasoningEffortUpdate": "high"
+        }
+      }
+    }
+  },
+  {
+    "name": "format-keeps-effective-effort",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "text"
+              },
+              "reasoningEffortUpdate": "none"
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        },
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "json_schema",
+                "name": "answer_v2",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "reasoningEffort": "high"
+        }
+      },
+      "temperature": 0.5,
+      "topP": 0.8
+    }
+  },
+  {
+    "name": "stable-request-format",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "textFormat": {
+            "type": "json_schema",
+            "name": "answer_v2",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "strict": false
+          },
+          "textVerbosity": "low"
+        }
+      },
+      "responseFormat": {
+        "type": "json",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "new": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "plain-request-format",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "textFormat": {
+            "type": "text"
+          },
+          "strictJsonSchema": true
+        }
+      },
+      "responseFormat": {
+        "type": "json",
+        "schema": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  {
+    "name": "comparison-diagnostics",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "promptCacheOptions": {
+            "mode": "explicit",
+            "ttl": "30m",
+            "comparisonResponseId": "resp_previous"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "reject-nonempty",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "instructions",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "text"
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {}
+      }
+    }
+  },
+  {
+    "name": "reject-old-model",
+    "model": "gpt-4.1",
+    "options": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "text"
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {}
+      }
+    }
+  },
+  {
+    "name": "reject-pro",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "text"
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "reasoningMode": "pro"
+        }
+      }
+    }
+  },
+  {
+    "name": "reject-auto-truncation",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "text"
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "truncation": "auto"
+        }
+      }
+    }
+  },
+  {
+    "name": "reject-context-management",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "text"
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "contextManagement": []
+        }
+      }
+    }
+  },
+  {
+    "name": "reject-consecutive",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "text"
+              }
+            }
+          }
+        },
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "json_schema",
+                "name": "answer_v2",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {}
+      }
+    }
+  },
+  {
+    "name": "reject-request-adjacency",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "",
+          "providerOptions": {
+            "openai": {
+              "textFormatUpdate": {
+                "type": "text"
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "reasoningEffortUpdate": "high"
+        }
+      }
+    }
+  },
+  {
+    "name": "reject-schema-name",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "textFormat": {
+            "type": "json_schema",
+            "name": "bad name",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "reject-schema-type",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "textFormat": {
+            "type": "json_object"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "reject-schema-not-object",
+    "model": "gpt-6",
+    "options": {
+      "prompt": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "providerOptions": {
+        "openai": {
+          "textFormat": {
+            "type": "json_schema",
+            "name": "answer_v2",
+            "schema": true
+          }
+        }
+      }
+    }
+  }
+]

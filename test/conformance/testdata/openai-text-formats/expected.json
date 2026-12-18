@@ -1,0 +1,371 @@
+[
+  {
+    "name": "positioned-text",
+    "request": {
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "continue"
+            }
+          ]
+        },
+        {
+          "type": "configuration_update",
+          "text": {
+            "format": {
+              "type": "text"
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "continue"
+            }
+          ]
+        }
+      ]
+    },
+    "metadata": {
+      "openai": {
+        "responseId": "resp_current",
+        "promptCacheDiagnostics": {
+          "type": "cache_miss",
+          "reason": null,
+          "cache_missed_tokens": 0,
+          "comparison_reusable_tokens": 12
+        }
+      }
+    }
+  },
+  {
+    "name": "positioned-schema",
+    "request": {
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "continue"
+            }
+          ]
+        },
+        {
+          "type": "configuration_update",
+          "text": {
+            "format": {
+              "type": "json_schema",
+              "name": "answer_v2",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "value"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "continue"
+            }
+          ]
+        }
+      ]
+    },
+    "metadata": {
+      "openai": {
+        "responseId": "resp_current",
+        "promptCacheDiagnostics": {
+          "type": "cache_miss",
+          "reason": null,
+          "cache_missed_tokens": 0,
+          "comparison_reusable_tokens": 12
+        }
+      }
+    }
+  },
+  {
+    "name": "combined-update",
+    "request": {
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "continue"
+            }
+          ]
+        },
+        {
+          "type": "configuration_update",
+          "reasoning": {
+            "effort": "low"
+          },
+          "text": {
+            "format": {
+              "type": "json_schema",
+              "name": "answer_v2",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "value"
+                ],
+                "additionalProperties": false
+              },
+              "description": "",
+              "strict": false
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "continue"
+            }
+          ]
+        }
+      ]
+    },
+    "metadata": {
+      "openai": {
+        "responseId": "resp_current",
+        "promptCacheDiagnostics": {
+          "type": "cache_miss",
+          "reason": null,
+          "cache_missed_tokens": 0,
+          "comparison_reusable_tokens": 12
+        }
+      }
+    }
+  },
+  {
+    "name": "deduplicate-request-effort",
+    "request": {
+      "input": [
+        {
+          "type": "configuration_update",
+          "reasoning": {
+            "effort": "high"
+          },
+          "text": {
+            "format": {
+              "type": "json_schema",
+              "name": "answer_v2",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "value"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "continue"
+            }
+          ]
+        }
+      ]
+    },
+    "metadata": {
+      "openai": {
+        "responseId": "resp_current",
+        "promptCacheDiagnostics": {
+          "type": "cache_miss",
+          "reason": null,
+          "cache_missed_tokens": 0,
+          "comparison_reusable_tokens": 12
+        }
+      }
+    }
+  },
+  {
+    "name": "format-keeps-effective-effort",
+    "rejected": true
+  },
+  {
+    "name": "stable-request-format",
+    "request": {
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "text": {
+        "format": {
+          "type": "json_schema",
+          "name": "answer_v2",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "strict": false
+        },
+        "verbosity": "low"
+      }
+    },
+    "metadata": {
+      "openai": {
+        "responseId": "resp_current",
+        "promptCacheDiagnostics": {
+          "type": "cache_miss",
+          "reason": null,
+          "cache_missed_tokens": 0,
+          "comparison_reusable_tokens": 12
+        }
+      }
+    }
+  },
+  {
+    "name": "plain-request-format",
+    "request": {
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "text": {
+        "format": {
+          "type": "text"
+        }
+      }
+    },
+    "metadata": {
+      "openai": {
+        "responseId": "resp_current",
+        "promptCacheDiagnostics": {
+          "type": "cache_miss",
+          "reason": null,
+          "cache_missed_tokens": 0,
+          "comparison_reusable_tokens": 12
+        }
+      }
+    }
+  },
+  {
+    "name": "comparison-diagnostics",
+    "request": {
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "continue"
+            }
+          ]
+        }
+      ],
+      "prompt_cache_options": {
+        "mode": "explicit",
+        "ttl": "30m",
+        "comparison_response_id": "resp_previous"
+      }
+    },
+    "metadata": {
+      "openai": {
+        "responseId": "resp_current",
+        "promptCacheDiagnostics": {
+          "type": "cache_miss",
+          "reason": null,
+          "cache_missed_tokens": 0,
+          "comparison_reusable_tokens": 12
+        }
+      }
+    }
+  },
+  {
+    "name": "reject-nonempty",
+    "rejected": true
+  },
+  {
+    "name": "reject-old-model",
+    "rejected": true
+  },
+  {
+    "name": "reject-pro",
+    "rejected": true
+  },
+  {
+    "name": "reject-auto-truncation",
+    "rejected": true
+  },
+  {
+    "name": "reject-context-management",
+    "rejected": true
+  },
+  {
+    "name": "reject-consecutive",
+    "rejected": true
+  },
+  {
+    "name": "reject-request-adjacency",
+    "rejected": true
+  },
+  {
+    "name": "reject-schema-name",
+    "rejected": true
+  },
+  {
+    "name": "reject-schema-type",
+    "rejected": true
+  },
+  {
+    "name": "reject-schema-not-object",
+    "rejected": true
+  }
+]

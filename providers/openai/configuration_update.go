@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	configurationUpdateAdjacent                 = "adjacent reasoning effort configuration updates"
+	configurationUpdateAdjacent                 = "adjacent configuration updates"
 	configurationUpdateNonEmptySystemMessage    = "message-level reasoningEffortUpdate requires empty system message content"
 	configurationUpdateModelUnsupported         = "reasoningEffortUpdate is only supported by GPT-6 and later models"
 	configurationUpdateConfigurationUnsupported = "reasoningEffortUpdate requires standard reasoning mode without automatic compaction or automatic truncation"
@@ -46,53 +46,66 @@ func unsupportedReasoningEffortReason(modelID string, caps modelCapabilities, ef
 	return fmt.Sprintf("%s only supports the following reasoning efforts: %s", modelID, strings.Join(caps.supportedReasoningEfforts, ", "))
 }
 
-// systemMessageEffortUpdate returns the positioned update carried by a system
-// message, resolving options from the active namespace with an OpenAI fallback.
-func systemMessageEffortUpdate(msg provider.Message, ctx inputConversionContext) (OpenAIReasoningEffortUpdate, error) {
-	update, ok, err := messageEffortUpdateOption(msg.ProviderOptions, ctx.providerOptionsName)
+func systemMessageConfigurationUpdate(msg provider.Message, ctx inputConversionContext) (*responses.ResponseConfigurationUpdateItemParam, []provider.Warning, error) {
+	options, ok, err := messageConfigurationUpdateOption(msg.ProviderOptions, ctx.providerOptionsName)
 	if err == nil && !ok && ctx.providerOptionsName != providerName {
-		update, _, err = messageEffortUpdateOption(msg.ProviderOptions, providerName)
+		options, _, err = messageConfigurationUpdateOption(msg.ProviderOptions, providerName)
 	}
 	if err != nil {
-		return "", fmt.Errorf("openai: system message options: %w", err)
+		return nil, nil, fmt.Errorf("openai: system message options: %w", err)
 	}
-	if update == "" {
-		return "", nil
+	effort, format := options.ReasoningEffortUpdate, options.TextFormatUpdate
+	if effort == "" && format == nil {
+		return nil, nil, nil
 	}
-	if !update.valid() {
-		return "", fmt.Errorf("openai: invalid message-level reasoningEffortUpdate %q", update)
+	if effort != "" && !effort.valid() {
+		return nil, nil, fmt.Errorf("openai: invalid message-level reasoningEffortUpdate %q", effort)
+	}
+	feature := "reasoningEffortUpdate"
+	if effort == "" {
+		feature = "textFormatUpdate"
 	}
 	reason := ctx.configurationUpdateUnsupportedReason
 	if concatText(msg.Content) != "" {
 		reason = configurationUpdateNonEmptySystemMessage
 	}
 	if reason != "" {
-		return "", fmt.Errorf("openai: message-level reasoningEffortUpdate: %s: %w", reason, provider.ErrUnsupportedFunctionality)
+		reason = strings.ReplaceAll(reason, "reasoningEffortUpdate", feature)
+		return nil, nil, fmt.Errorf("openai: message-level %s: %s: %w", feature, reason, provider.ErrUnsupportedFunctionality)
 	}
-	return update, nil
+	item := configurationUpdateItem(effort).OfConfigurationUpdate
+	var warnings []provider.Warning
+	if format != nil {
+		normalized, ws, err := normalizeTextFormat(*format)
+		if err != nil {
+			return nil, nil, fmt.Errorf("openai: message-level textFormatUpdate: %w", err)
+		}
+		warnings = ws
+		item.Text.Format = responses.ResponseConfigurationUpdateItemParamTextFormatUnion{OfText: normalized.OfText, OfJSONSchema: normalized.OfJSONSchema}
+	}
+	return item, warnings, nil
 }
 
-// messageEffortUpdateOption reads only reasoningEffortUpdate so unrelated part
-// options keep their lenient handling on system messages.
-func messageEffortUpdateOption(opts provider.ProviderOptions, key string) (OpenAIReasoningEffortUpdate, bool, error) {
+func messageConfigurationUpdateOption(opts provider.ProviderOptions, key string) (OpenAIPartOptions, bool, error) {
 	switch v := opts[key].(type) {
 	case nil:
-		return "", false, nil
+		return OpenAIPartOptions{}, false, nil
 	case OpenAIPartOptions:
-		return v.ReasoningEffortUpdate, true, nil
+		return v, true, nil
 	case provider.RawProviderOption:
 		if bytes.Equal(bytes.TrimSpace(v.Raw), []byte("null")) {
-			return "", false, nil
+			return OpenAIPartOptions{}, false, nil
 		}
 		var options struct {
 			ReasoningEffortUpdate OpenAIReasoningEffortUpdate `json:"reasoningEffortUpdate"`
+			TextFormatUpdate      *OpenAIResponsesTextFormat  `json:"textFormatUpdate"`
 		}
 		if err := json.Unmarshal(v.Raw, &options); err != nil {
-			return "", true, fmt.Errorf("unmarshaling %q option: %w", key, err)
+			return OpenAIPartOptions{}, true, fmt.Errorf("unmarshaling %q option: %w", key, err)
 		}
-		return options.ReasoningEffortUpdate, true, nil
+		return OpenAIPartOptions{ReasoningEffortUpdate: options.ReasoningEffortUpdate, TextFormatUpdate: options.TextFormatUpdate}, true, nil
 	default:
-		return "", true, nil
+		return OpenAIPartOptions{}, true, nil
 	}
 }
 
@@ -154,7 +167,7 @@ func startsWithConfigurationUpdate(input responses.ResponseInputParam, effort st
 // in the input, falling back to the request-level effort.
 func effectiveReasoningEffort(input responses.ResponseInputParam, resolvedEffort string) string {
 	for i := len(input) - 1; i >= 0; i-- {
-		if effort, ok := configurationUpdateEffort(input[i]); ok {
+		if effort, ok := configurationUpdateEffort(input[i]); ok && effort != "" {
 			return effort
 		}
 	}

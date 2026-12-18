@@ -22,7 +22,14 @@ func applyResponseFormat(body *responses.ResponseNewParams, opts provider.CallOp
 	var hasText bool
 	text := responses.ResponseTextConfigParam{}
 
-	if rf != nil && rf.Type == provider.ResponseFormatJSON {
+	if popts.TextFormat != nil {
+		format, ws, err := normalizeTextFormat(*popts.TextFormat)
+		if err != nil {
+			return nil, fmt.Errorf("openai: textFormat: %w", err)
+		}
+		text.Format, hasText = format, true
+		warnings = append(warnings, ws...)
+	} else if rf != nil && rf.Type == provider.ResponseFormatJSON {
 		hasText = true
 		if len(rf.Schema) > 0 && !isJSONNull(rf.Schema) {
 			strict := true
@@ -118,7 +125,17 @@ func applyProviderOptions(body *responses.ResponseNewParams, popts OpenAIRespons
 		}
 	}
 	if popts.PromptCacheOptions != nil {
-		body.SetExtraFields(map[string]any{"prompt_cache_options": popts.PromptCacheOptions})
+		cache := map[string]any{}
+		if popts.PromptCacheOptions.Mode != "" {
+			cache["mode"] = popts.PromptCacheOptions.Mode
+		}
+		if popts.PromptCacheOptions.TTL != "" {
+			cache["ttl"] = popts.PromptCacheOptions.TTL
+		}
+		if popts.PromptCacheOptions.ComparisonResponseID != "" {
+			cache["comparison_response_id"] = popts.PromptCacheOptions.ComparisonResponseID
+		}
+		body.SetExtraFields(map[string]any{"prompt_cache_options": cache})
 	}
 	if popts.Truncation != "" {
 		body.Truncation = responses.ResponseNewParamsTruncation(popts.Truncation)

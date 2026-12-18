@@ -11,7 +11,9 @@ Parts derived from the Vercel AI SDK include the Server-Sent Events wire format 
 UI message chunk protocol, the provider interface shape, API and option naming, portions
 of the documentation, and the conformance fixtures under test/conformance/ that record
 upstream behavior. The upstream package versions this product is verified against are
-registered in test/conformance/upstream.yaml.
+registered in test/conformance/upstream.yaml. OpenAI Responses positioned text-format
+updates, initial-format overrides and prompt-cache diagnostic mapping are derived from
+the corresponding Vercel OpenAI provider behavior and schemas.
 
 Grafana AI SDK for Go uses third-party libraries that may be distributed under licenses
 different than the Grafana AI SDK for Go software. Unless otherwise specified, the
