@@ -21,30 +21,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type countingStreamDecoder struct {
-	ssestream.Decoder
-	closes atomic.Int32
-	closed chan struct{}
-	once   sync.Once
-}
-
-func (d *countingStreamDecoder) Close() error {
-	d.closes.Add(1)
-	defer d.once.Do(func() { close(d.closed) })
-	return d.Decoder.Close()
-}
-
 func TestDoStream_CancelWithoutConsumer(t *testing.T) {
 	reader, writer := io.Pipe()
 	writerDone := make(chan struct{})
+	readAhead := make(chan struct{})
+	payload := strings.TrimSuffix(transportEvents[1], "}") + `,"padding":"` + strings.Repeat("a", 8<<10) + `"}`
+	frame := transportSSE([]string{payload})
 	go func() {
 		defer close(writerDone)
 		defer func() { _ = writer.Close() }()
-		for range 512 {
-			if _, err := io.WriteString(writer, transportSSE([]string{transportEvents[1]})); err != nil {
+		for range 8 {
+			if _, err := io.WriteString(writer, frame); err != nil {
 				return
 			}
 		}
+		close(readAhead)
 	}()
 	m := NewResponses("test-key", "gpt-4o", WithRequestOptions(option.WithMaxRetries(0), option.WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		response := transportResponse(r, true)
@@ -56,6 +47,11 @@ func TestDoStream_CancelWithoutConsumer(t *testing.T) {
 	result, err := m.DoStream(ctx, provider.CallOptions{IncludeRawChunks: true})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return len(result.Stream) == cap(result.Stream) }, time.Second, time.Millisecond)
+	select {
+	case <-readAhead:
+		t.Error("decoded eight frames without a consumer")
+	case <-time.After(50 * time.Millisecond):
+	}
 	cancel()
 	select {
 	case <-writerDone:
@@ -109,7 +105,7 @@ func TestConsumeStream_CancelStalledConsumer(t *testing.T) {
 	}
 	body := &startupBody{ReadCloser: io.NopCloser(strings.NewReader(transportSSE(events)))}
 	response := &http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body}
-	items := pumpResponseStream(ctx, response, nil, true)
+	items := pumpResponseStream(ctx, response, nil, true, maxResponsesEventSize)
 	output := make(chan provider.StreamPart, 64)
 	done := make(chan struct{})
 	go func() {
@@ -126,7 +122,7 @@ func TestConsumeStream_CancelStalledConsumer(t *testing.T) {
 	require.Eventually(t, func() bool { return body.closes.Load() == 1 }, time.Second, time.Millisecond)
 }
 
-func TestDoStream_SDKDecoderOwnership(t *testing.T) {
+func TestDoStream_ResponseBodyOwnership(t *testing.T) {
 	for _, cancelStream := range []bool{false, true} {
 		name := "completed"
 		if cancelStream {
@@ -134,18 +130,10 @@ func TestDoStream_SDKDecoderOwnership(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			contentType := "application/x-aisdk-decoder-" + name
-			var mu sync.Mutex
-			var decoders []*countingStreamDecoder
+			var decoderCalls atomic.Int32
 			ssestream.RegisterDecoder(contentType, func(body io.ReadCloser) ssestream.Decoder {
-				var marker [1]byte
-				_, err := io.ReadFull(body, marker[:])
-				assert.NoError(t, err)
-				assert.Equal(t, byte('!'), marker[0])
-				d := &countingStreamDecoder{Decoder: ssestream.NewDecoder(&http.Response{Body: body, Header: http.Header{"Content-Type": []string{"text/event-stream"}}}), closed: make(chan struct{})}
-				mu.Lock()
-				decoders = append(decoders, d)
-				mu.Unlock()
-				return d
+				decoderCalls.Add(1)
+				return ssestream.NewDecoder(&http.Response{Body: body})
 			})
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/responses", r.URL.Path)
@@ -156,7 +144,7 @@ func TestDoStream_SDKDecoderOwnership(t *testing.T) {
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 				assert.Equal(t, true, body["stream"])
 				w.Header().Set("Content-Type", contentType)
-				_, err := io.WriteString(w, "!data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"hello\"}\n\n")
+				_, err := io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"hello\"}\n\n")
 				assert.NoError(t, err)
 				if cancelStream {
 					assert.NoError(t, http.NewResponseController(w).Flush())
@@ -167,7 +155,19 @@ func TestDoStream_SDKDecoderOwnership(t *testing.T) {
 				assert.NoError(t, err)
 			}))
 			defer server.Close()
-			client := openaisdk.NewClient(option.WithAPIKey("sdk-key"), option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithHeader("X-SDK-Client", "client"), option.WithMaxRetries(0))
+			httpClient := server.Client()
+			transport := httpClient.Transport
+			var responseBody *startupBody
+			httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				response, err := transport.RoundTrip(r)
+				if err != nil {
+					return nil, err
+				}
+				responseBody = &startupBody{ReadCloser: response.Body, closed: make(chan struct{})}
+				response.Body = responseBody
+				return response, nil
+			})
+			client := openaisdk.NewClient(option.WithHTTPClient(httpClient), option.WithAPIKey("sdk-key"), option.WithBaseURL(server.URL), option.WithHeader("X-SDK-Client", "client"), option.WithMaxRetries(0))
 			model := NewResponsesWithClient(client, "gpt-4o")
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -183,16 +183,14 @@ func TestDoStream_SDKDecoderOwnership(t *testing.T) {
 				}
 			}
 			assert.Equal(t, "hello", text)
-			mu.Lock()
-			instances := append([]*countingStreamDecoder(nil), decoders...)
-			mu.Unlock()
-			require.Len(t, instances, 1)
+			assert.Zero(t, decoderCalls.Load())
+			require.NotNil(t, responseBody)
 			select {
-			case <-instances[0].closed:
+			case <-responseBody.closed:
 			case <-time.After(5 * time.Second):
-				require.FailNow(t, "decoder was not closed")
+				require.FailNow(t, "response body was not closed")
 			}
-			assert.Equal(t, int32(1), instances[0].closes.Load())
+			assert.Equal(t, int32(1), responseBody.closes.Load())
 		})
 	}
 }
