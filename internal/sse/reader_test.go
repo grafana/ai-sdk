@@ -148,6 +148,66 @@ func TestReader_InitialTransportError(t *testing.T) {
 	require.ErrorIs(t, err, iotest.ErrTimeout)
 }
 
+func TestReader_NamedEventLimitTakesPrecedenceOverTransportError(t *testing.T) {
+	src := io.MultiReader(strings.NewReader("data: x\nd"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	reader := NewBoundedReader(iotest.OneByteReader(src), 1)
+	event, err := reader.NextEvent()
+	require.ErrorIs(t, err, ErrEventTooLarge)
+	require.Zero(t, event)
+}
+
+func TestReader_NamedEvents(t *testing.T) {
+	const wire = "event: first\revent: second\r\ndata: a\rdata: b\r\r" +
+		"event: no-data\n\nevent: empty\ndata:\n\n" +
+		"event: reset\nevent\ndata: c\n\ndata: d\n\nevent: unfinished\n"
+	reader := NewBoundedReader(iotest.OneByteReader(strings.NewReader(wire)), 32)
+	for _, want := range []Event{
+		{Type: "second", Data: []byte("a\nb")},
+		{Type: "no-data"},
+		{Type: "empty", Data: []byte{}},
+		{Data: []byte("c")},
+		{Data: []byte("d")},
+	} {
+		event, err := reader.NextEvent()
+		require.NoError(t, err)
+		require.Equal(t, want, event)
+	}
+	_, err := reader.NextEvent()
+	require.ErrorIs(t, err, io.EOF)
+}
+
+func TestReader_NamedEventLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, wire string
+		limit      int
+		want       Event
+		tooLarge   bool
+	}{
+		{name: "combined size", wire: "event: 🌷\ndata: a\n\n", limit: 3, want: Event{Type: "🌷", Data: []byte("a")}},
+		{name: "name and data overflow", wire: "event: 🌷\ndata: ab\n\n", limit: 3, tooLarge: true},
+		{name: "name overflow after data", wire: "data: a\nevent: 🌷\n\n", limit: 2, tooLarge: true},
+		{name: "unfinished name overflow", wire: "event: abcd", limit: 3, tooLarge: true},
+		{name: "replaced exact-limit name releases its budget", wire: "event: abcd\nevent: b\ndata: abc\n\n", limit: 4, want: Event{Type: "b", Data: []byte("abc")}},
+		{name: "bare reset releases exact-limit name", wire: "event: abcd\nevent\ndata: abcd\n\n", limit: 4, want: Event{Data: []byte("abcd")}},
+		{name: "unknown line still shares the budget", wire: "event: abcd\neventually: ignored\n\n", limit: 4, tooLarge: true},
+		{name: "empty first data does not exceed a full name budget", wire: "event: abcd\ndata:\n\n", limit: 4, want: Event{Type: "abcd", Data: []byte{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := NewBoundedReader(iotest.OneByteReader(strings.NewReader(tc.wire)), tc.limit)
+			got, err := reader.NextEvent()
+			if tc.tooLarge {
+				require.ErrorIs(t, err, ErrEventTooLarge)
+				require.Zero(t, got)
+				_, err := reader.Next()
+				require.ErrorIs(t, err, ErrEventTooLarge)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func collect(t *testing.T, src io.Reader) []string {
 	t.Helper()
 	data := []string{}

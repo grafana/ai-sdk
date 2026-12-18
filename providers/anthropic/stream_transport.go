@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
-	"github.com/anthropics/anthropic-sdk-go/v2/packages/ssestream"
+	"github.com/grafana/ai-sdk/internal/sse"
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
 )
@@ -34,7 +35,7 @@ type messageStreamItem struct {
 }
 
 func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw, includePings bool) <-chan messageStreamItem {
-	items := make(chan messageStreamItem, 64)
+	items := make(chan messageStreamItem)
 	go func() {
 		defer close(items)
 		send := func(item messageStreamItem) bool {
@@ -46,27 +47,31 @@ func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw,
 			}
 		}
 		defer streamrecover.Recover(func() { send(messageStreamItem{err: streamrecover.ErrPanic}) })
-		decoder := ssestream.NewDecoder(response)
-		if decoder == nil {
+		if response == nil || response.Body == nil {
 			send(messageStreamItem{err: errors.New("anthropic: missing stream response")})
 			return
 		}
-		var closeOnce sync.Once
-		closeDecoder := func() { closeOnce.Do(func() { streamrecover.Close(decoder) }) }
-		stopClose := context.AfterFunc(ctx, closeDecoder)
-		defer func() { stopClose(); closeDecoder() }()
-		for decoder.Next() {
-			frame := decoder.Event()
+		body := response.Body
+		closeBody := sync.OnceFunc(func() { streamrecover.Close(body) })
+		stopClose := context.AfterFunc(ctx, closeBody)
+		defer func() { stopClose(); closeBody() }()
+		reader := sse.NewBoundedReader(body, sse.DefaultMaxEventSize)
+		for {
+			frame, err := reader.NextEvent()
+			if err != nil {
+				closeBody()
+				if err != io.EOF {
+					send(messageStreamItem{err: err})
+				}
+				return
+			}
 			data := bytes.TrimSpace(frame.Data)
 			if bytes.Equal(data, []byte("[DONE]")) {
 				return
 			}
-			if len(frame.Data) == 0 && frame.Type == "" {
-				continue
-			}
-			item := messageStreamItem{hasRaw: includeRaw && len(frame.Data) > 0, frameBytes: len(frame.Data)}
-			if includeRaw && json.Valid(frame.Data) {
-				item.rawValue = append(json.RawMessage(nil), frame.Data...)
+			item := messageStreamItem{hasRaw: includeRaw && frame.Data != nil, frameBytes: len(frame.Data)}
+			if item.hasRaw && json.Valid(frame.Data) {
+				item.rawValue = json.RawMessage(frame.Data)
 			}
 			if frame.Type == "error" {
 				if response.Request == nil {
@@ -107,9 +112,6 @@ func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw,
 				return
 			}
 		}
-		if err := decoder.Err(); err != nil {
-			send(messageStreamItem{err: err})
-		}
 	}()
 	return items
 }
@@ -125,13 +127,8 @@ func preflightMessageStream(ctx context.Context, items <-chan messageStreamItem,
 			if !ok {
 				return buffered, nil
 			}
-			if item.frameBytes > 0 {
-				frames++
-				frameBytes += item.frameBytes
-				if frames > maxPreflightFrames || frameBytes > maxPreflightBytes {
-					retryable := false
-					return nil, provider.NewAPICallError(provider.APICallErrorOptions{Message: "anthropic: stream startup buffer limit exceeded", IsRetryable: &retryable})
-				}
+			if errors.Is(item.err, sse.ErrEventTooLarge) {
+				return append(buffered, item), nil
 			}
 			if item.err != nil {
 				return nil, wrapInitialStreamError(item.err, body)
@@ -139,7 +136,9 @@ func preflightMessageStream(ctx context.Context, items <-chan messageStreamItem,
 			if item.hasRaw || item.ping || item.event != nil {
 				buffered = append(buffered, item)
 			}
-			if item.event != nil {
+			frames++
+			frameBytes += item.frameBytes
+			if item.event != nil || frames >= maxPreflightFrames || frameBytes >= maxPreflightBytes {
 				return buffered, nil
 			}
 		}

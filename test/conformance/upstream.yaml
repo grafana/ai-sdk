@@ -474,10 +474,25 @@ knownGaps:
     description: SDK-backed providers return the final outbound JSON after SDK
       transformations rather than upstream's sometimes-logical pre-transform
       request body. Non-JSON outbound bodies omit JSON request metadata.
-      Anthropic preserves SDK event-name filtering even for malformed ignored
-      payloads. Both adapters limit stream startup to 64 data frames and 1 MiB
-      before handoff; overflow fails setup without truncating evidence or
-      enabling retries.
+  - id: native-provider-sse-preflight
+    surface: provider-contract
+    status: intentional-deviation
+    description: Go hands off native OpenAI Responses and Anthropic Messages
+      streams once startup lookahead reaches 64 events or 1 MiB of event data,
+      without rejecting or truncating the valid prefix. Subsequent errors
+      surface on the stream rather than as setup failures. Go preserves the
+      Anthropic SDK's named SSE dispatch and classifies detected initial
+      Anthropic errors as setup failures; pinned upstream Anthropic parses data
+      events by JSON type and handles errors on the stream. Pinned upstream
+      OpenAI also inspects early error events but has no fixed handoff budget.
+  - id: native-provider-sse-limit-accounting
+    surface: provider-contract
+    status: intentional-deviation
+    description: Native provider event limits use the pinned upstream UTF-16
+      capacities, but Go enforces them independently of transport chunking,
+      including when the oversized frame and delimiter arrive together. Go
+      also bounds a retained SSE event name; the pinned eventsource-parser
+      only checks pending text and buffered data after a feed.
   - id: speech-model-surface
     surface: provider-contract
     status: gap

@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -35,59 +37,52 @@ func (b *startupBody) Close() error {
 }
 
 func TestDoStream_StartupBudget(t *testing.T) {
-	ignored := `{"type":"unknown_chunk"}`
-	large := `{"type":"unknown_chunk","padding":"` + strings.Repeat("a", (maxPreflightBytes/32)-1-len(`{"type":"unknown_chunk","padding":""}`)) + `"}`
+	const ignored = `{"type":"unknown_chunk"}`
+	const rateLimit = `{"type":"error","code":"rate_limit_exceeded","message":"busy"}`
+	const nestedRateLimit = `{"type":"error","sequence_number":1,"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"busy"}}`
+	pad := func(data string) string {
+		prefix := strings.TrimSuffix(data, "}") + `,"padding":"`
+		return prefix + strings.Repeat("a", maxPreflightBytes-len(prefix)-2) + `"}`
+	}
 	for _, tc := range []struct {
-		name           string
-		frame          string
-		count          int
-		overflow       bool
-		initialError   bool
-		oversizedError bool
+		name      string
+		prefix    []string
+		failure   string
+		handoff   bool
+		namedOnly bool
 	}{
-		{name: "frame boundary", frame: ignored, count: maxPreflightFrames - 1},
-		{name: "frame overflow", frame: ignored, count: maxPreflightFrames, overflow: true},
-		{name: "byte boundary", frame: large, count: 31},
-		{name: "byte overflow", frame: large, count: 33, overflow: true},
-		{name: "initial error", frame: ignored, count: 2, initialError: true},
-		{name: "error frame overflow", frame: ignored, count: maxPreflightFrames, overflow: true, initialError: true},
-		{name: "error byte overflow", overflow: true, initialError: true, oversizedError: true},
+		{name: "below frame threshold", prefix: slices.Repeat([]string{ignored}, maxPreflightFrames-1), failure: nestedRateLimit},
+		{name: "frame threshold", prefix: slices.Repeat([]string{ignored}, maxPreflightFrames), failure: nestedRateLimit, handoff: true},
+		{name: "below named-only threshold", prefix: make([]string, maxPreflightFrames-1), failure: rateLimit, namedOnly: true},
+		{name: "named-only threshold", prefix: make([]string, maxPreflightFrames), failure: rateLimit, handoff: true, namedOnly: true},
+		{name: "byte threshold", prefix: []string{pad(ignored)}, failure: rateLimit, handoff: true},
+		{name: "large initial provider error", failure: pad(rateLimit)},
 	} {
 		for _, raw := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/raw=%t", tc.name, raw), func(t *testing.T) {
-				events := make([]string, tc.count)
-				for i := range events {
-					events[i] = tc.frame
+				prefix, failure := transportSSE(tc.prefix), transportSSE([]string{tc.failure})
+				wantRaw := len(tc.prefix) + 1
+				if tc.namedOnly {
+					prefix = strings.Repeat("event: ping\n\n", len(tc.prefix))
+					wantRaw = 1
 				}
-				if tc.initialError {
-					events = append(events, `{"type":"error","code":"rate_limit_exceeded","message":"busy"}`)
-				} else {
-					handoff := transportEvents[1]
-					if tc.name == "byte boundary" {
-						prefix := strings.TrimSuffix(handoff, "}") + `,"padding":"`
-						handoff = prefix + strings.Repeat("a", (maxPreflightBytes/32)-1-len(prefix)-2) + `"}`
-					}
-					events = append(events, handoff)
-				}
-				payload := transportSSE(events)
-				if tc.oversizedError {
-					chunks := make([]string, 33)
-					for i := range chunks {
-						chunks[i] = `data: "` + strings.Repeat("a", 32*1024) + `"`
-						if i < len(chunks)-1 {
-							chunks[i] += ","
-						}
-					}
-					payload = "data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"busy\",\"padding\":[\n" + strings.Join(chunks, "\n") + "\ndata: ]}\n\n"
-				}
-				body := &startupBody{ReadCloser: io.NopCloser(strings.NewReader(payload)), closed: make(chan struct{})}
-				if tc.overflow {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				body := &startupBody{ReadCloser: io.NopCloser(strings.NewReader(prefix + failure))}
+				sendFailure := make(chan struct{})
+				if tc.handoff {
 					reader, writer := io.Pipe()
 					body.ReadCloser = reader
 					go func() {
 						defer func() { _ = writer.Close() }()
-						_, _ = io.WriteString(writer, payload)
-						<-body.closed
+						if _, err := io.WriteString(writer, prefix); err != nil {
+							return
+						}
+						select {
+						case <-sendFailure:
+							_, _ = io.WriteString(writer, failure)
+						case <-ctx.Done():
+						}
 					}()
 				}
 				m := NewResponses("test-key", "gpt-4o", WithRequestOptions(option.WithMaxRetries(0), option.WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -95,23 +90,39 @@ func TestDoStream_StartupBudget(t *testing.T) {
 					response.Body = body
 					return response, nil
 				})})))
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				defer cancel()
 				result, err := m.DoStream(ctx, provider.CallOptions{IncludeRawChunks: raw})
-				if tc.overflow || tc.initialError {
-					require.Error(t, err)
+				if !tc.handoff {
 					assert.Nil(t, result)
 					var apiErr *provider.APICallError
 					require.ErrorAs(t, err, &apiErr)
-					if tc.overflow {
-						assert.Contains(t, err.Error(), "startup buffer limit exceeded")
-						assert.False(t, apiErr.IsRetryable)
-					} else {
-						assert.Equal(t, 429, apiErr.StatusCode)
-					}
+					assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+					assert.True(t, apiErr.IsRetryable)
+					assert.Nil(t, apiErr.Stream)
 				} else {
 					require.NoError(t, err)
-					for range result.Stream {
+					close(sendFailure)
+					var rawCount, errorCount int
+					for part := range result.Stream {
+						switch part.Type {
+						case provider.PartRaw:
+							rawCount++
+						case provider.PartError:
+							errorCount++
+							require.NotNil(t, part.APICallError)
+							assert.Equal(t, http.StatusTooManyRequests, part.APICallError.StatusCode)
+							assert.Empty(t, part.Disposition)
+							require.NotNil(t, part.APICallError.Stream)
+							assert.Equal(t, provider.StreamErrorProvider, part.APICallError.Stream.Origin)
+							assert.Equal(t, http.StatusTooManyRequests, part.APICallError.Stream.StatusCode)
+							assert.True(t, part.APICallError.Stream.IsRetryable)
+							if raw {
+								assert.Equal(t, wantRaw, rawCount)
+							}
+						}
+					}
+					assert.Equal(t, 1, errorCount)
+					if !raw {
+						assert.Zero(t, rawCount)
 					}
 				}
 				require.Eventually(t, func() bool { return body.closes.Load() == 1 }, time.Second, time.Millisecond)
@@ -220,38 +231,65 @@ func TestPreflightResponseStream(t *testing.T) {
 		assert.NotEmpty(t, apiErr.RequestBodyValues)
 	})
 
-	t.Run("returns after accepted grace and surfaces later error in stream", func(t *testing.T) {
-		items := make(chan responseStreamItem, 2)
-		accepted := unmarshalEvent(t, `{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","status":"in_progress"}}`)
-		failed := unmarshalEvent(t, `{"type":"error","sequence_number":2,"message":"late failure","code":"rate_limit_error"}`)
-		items <- responseStreamItem{event: &accepted}
-		go func() {
-			time.Sleep(acceptedStreamErrorGrace + 25*time.Millisecond)
-			items <- responseStreamItem{event: &failed}
-			close(items)
-		}()
+	t.Run("named-only frames do not restart accepted grace", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			items := make(chan responseStreamItem, 2)
+			accepted := unmarshalEvent(t, `{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","status":"in_progress"}}`)
+			failed := unmarshalEvent(t, `{"type":"error","sequence_number":2,"message":"late failure","code":"rate_limit_error"}`)
+			items <- responseStreamItem{event: &accepted}
+			go func() {
+				time.Sleep(acceptedStreamErrorGrace / 2)
+				items <- responseStreamItem{}
+				time.Sleep(acceptedStreamErrorGrace * 3 / 4)
+				items <- responseStreamItem{event: &failed}
+				close(items)
+			}()
 
-		buffered, err := preflightResponseStream(context.Background(), items, requestBody, nil)
-		require.NoError(t, err)
-		require.Len(t, buffered, 1)
+			start := time.Now()
+			buffered, err := preflightResponseStream(t.Context(), items, requestBody, nil)
+			require.NoError(t, err)
+			require.Len(t, buffered, 1)
+			assert.Equal(t, acceptedStreamErrorGrace, time.Since(start))
 
-		parts := make(chan provider.StreamPart, 8)
-		go func() {
-			defer close(parts)
-			consumeStream(context.Background(), items, buffered, parts, nil, buildResult{}, requestBody, nil, seqIDGen(), "openai", nil)
-		}()
-		var got []provider.StreamPart
-		for part := range parts {
-			got = append(got, part)
-		}
-		require.Len(t, got, 3)
-		assert.Equal(t, provider.PartStreamStart, got[0].Type)
-		assert.Equal(t, provider.PartError, got[1].Type)
-		require.NotNil(t, got[1].APICallError)
-		assert.Equal(t, 429, got[1].APICallError.StatusCode)
-		assert.Equal(t, provider.PartFinish, got[2].Type)
-		require.NotNil(t, got[2].FinishReason)
-		assert.Equal(t, provider.FinishReasonError, got[2].FinishReason.Unified)
+			parts := make(chan provider.StreamPart, 8)
+			go func() {
+				defer close(parts)
+				consumeStream(t.Context(), items, buffered, parts, nil, buildResult{}, requestBody, nil, seqIDGen(), "openai", nil)
+			}()
+			var got []provider.StreamPart
+			for part := range parts {
+				got = append(got, part)
+			}
+			require.Len(t, got, 3)
+			assert.Equal(t, provider.PartStreamStart, got[0].Type)
+			assert.Equal(t, provider.PartError, got[1].Type)
+			require.NotNil(t, got[1].APICallError)
+			assert.Equal(t, 429, got[1].APICallError.StatusCode)
+			assert.Equal(t, provider.PartFinish, got[2].Type)
+			require.NotNil(t, got[2].FinishReason)
+			assert.Equal(t, provider.FinishReasonError, got[2].FinishReason.Unified)
+		})
+	})
+
+	t.Run("parsed events restart accepted grace", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			items := make(chan responseStreamItem, 2)
+			accepted := unmarshalEvent(t, `{"type":"response.in_progress"}`)
+			ignored := unmarshalEvent(t, `{"type":"unknown_chunk"}`)
+			failed := unmarshalEvent(t, `{"type":"error","message":"busy","code":"rate_limit_error"}`)
+			items <- responseStreamItem{event: &accepted}
+			go func() {
+				time.Sleep(acceptedStreamErrorGrace / 2)
+				items <- responseStreamItem{event: &ignored}
+				time.Sleep(acceptedStreamErrorGrace * 3 / 4)
+				items <- responseStreamItem{event: &failed}
+				close(items)
+			}()
+			_, err := preflightResponseStream(t.Context(), items, requestBody, nil)
+			var apiErr *provider.APICallError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+		})
 	})
 
 	t.Run("response failed returns structured error", func(t *testing.T) {
