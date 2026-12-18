@@ -26,8 +26,8 @@ func (l *comparisonLog) Errorf(format string, args ...any) {
 }
 
 // CompareScenario compares a scenario result with the fixture's direct
-// expectations. The Gateway lane additionally applies the contract differences
-// registered in upstream.yaml.
+// expectations. The gateway lane additionally applies the
+// registered Gateway projection equivalences in upstream.yaml.
 func CompareScenario(tc TestCase, result ScenarioResult, requests []RequestSnapshot, gateway bool) ([]string, error) {
 	dir := tc.Dir
 	cfg, err := LoadConfig(filepath.Join(dir, "config.yaml"))
@@ -194,7 +194,7 @@ func compareProviderParts(log *comparisonLog, path string, actual []providerPart
 			})
 		}
 	}
-	if mismatch := providerPartsMismatch(expected, actual); mismatch != "" {
+	if mismatch := providerPartsMismatchInLane(expected, actual, gateway); mismatch != "" {
 		log.Errorf("provider parts differ from upstream: %s", mismatch)
 	}
 	return nil

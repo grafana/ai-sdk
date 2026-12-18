@@ -58,6 +58,41 @@ func TestStreamText_Ping(t *testing.T) {
 		assert.Equal(t, []ChunkType{ChunkStart, ChunkStartStep, ChunkError}, types)
 	})
 
+	t.Run("does not resolve a pending error", func(t *testing.T) {
+		failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "observed error"})
+		for _, tc := range []struct {
+			name   string
+			finish *provider.StreamPart
+		}{
+			{name: "EOF"},
+			{name: "recovery", finish: &provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				parts := []provider.StreamPart{
+					{Type: provider.PartError, APICallError: failure},
+					{Type: provider.PartPing},
+				}
+				if tc.finish != nil {
+					parts = append(parts, *tc.finish)
+				}
+				result := StreamText(t.Context(), streamErrorModel(parts...), WithModelMessages(provider.UserText("test")))
+				var observed []TextStreamPart
+				for part := range result.FullStream() {
+					switch part.(type) {
+					case StreamError, StreamPing:
+						observed = append(observed, part)
+					}
+				}
+				assert.Equal(t, []TextStreamPart{StreamError{Error: failure}, StreamPing{}}, observed)
+				if tc.finish == nil {
+					assert.ErrorIs(t, result.Err(), failure)
+				} else {
+					assert.NoError(t, result.Err())
+				}
+			})
+		}
+	})
+
 	for _, tc := range []struct {
 		name   string
 		config TimeoutConfig

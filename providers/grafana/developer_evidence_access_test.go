@@ -156,21 +156,25 @@ func TestDeveloperEvidenceAccess_CurrentBaseline(t *testing.T) {
 							},
 						})
 						result := aisdk.StreamText(ctx, model, aisdk.WithModelMessages(provider.UserText("hi")), aisdk.WithMaxRetries(0))
-						for range result.FullStream() {
+						var streamErrors []error
+						for part := range result.FullStream() {
+							if event, ok := part.(aisdk.StreamError); ok {
+								streamErrors = append(streamErrors, event.Error)
+							}
 						}
-						result.Wait()
 						assertDecodedMetadata(t, developerEvidenceMetadata, result.ProviderMetadata())
+						require.NoError(t, result.Err())
+						assert.Equal(t, "beforeafter", result.Text())
+						assert.Equal(t, "native-model", result.Response().ModelID)
 						if withError {
-							require.Error(t, result.Err())
+							require.Len(t, streamErrors, 1)
 							var apiErr *provider.APICallError
-							require.ErrorAs(t, result.Err(), &apiErr)
+							require.ErrorAs(t, streamErrors[0], &apiErr)
 							assert.Equal(t, 424, apiErr.StatusCode)
 							assert.Contains(t, string(apiErr.Data), "nativeError")
-							assert.Equal(t, "beforeafter", result.Text())
+							assert.NotContains(t, apiErr.ResponseBody, "nativeError")
 						} else {
-							require.NoError(t, result.Err())
-							assert.Equal(t, "beforeafter", result.Text())
-							assert.Equal(t, "native-model", result.Response().ModelID)
+							assert.Empty(t, streamErrors)
 						}
 						mu.Lock()
 						if capture {
@@ -186,15 +190,26 @@ func TestDeveloperEvidenceAccess_CurrentBaseline(t *testing.T) {
 				}
 			})
 		}
-		model := developerEvidenceModel(t, 200, "text/event-stream", developerEvidenceStream(false))
-		generated, err := aisdk.GenerateText(context.Background(), model, aisdk.WithModelMessages(provider.UserText("hi")), aisdk.WithMaxRetries(0))
-		require.NoError(t, err)
-		assert.Equal(t, "beforeafter", generated.Text)
-		assertDecodedMetadata(t, developerEvidenceMetadata, generated.ProviderMetadata)
-		failed := developerEvidenceModel(t, 200, "text/event-stream", developerEvidenceStream(true))
-		generated, err = aisdk.GenerateText(context.Background(), failed, aisdk.WithModelMessages(provider.UserText("hi")), aisdk.WithMaxRetries(0))
-		require.Error(t, err)
-		assert.Nil(t, generated)
+		for _, withError := range []bool{false, true} {
+			model := developerEvidenceModel(t, 200, "text/event-stream", developerEvidenceStream(withError))
+			var notifications []error
+			generated, err := aisdk.GenerateText(context.Background(), model, aisdk.WithModelMessages(provider.UserText("hi")), aisdk.WithMaxRetries(0), aisdk.OnError(func(err error) {
+				notifications = append(notifications, err)
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, "beforeafter", generated.Text)
+			assertDecodedMetadata(t, developerEvidenceMetadata, generated.ProviderMetadata)
+			if withError {
+				require.Len(t, notifications, 1)
+				var apiErr *provider.APICallError
+				require.ErrorAs(t, notifications[0], &apiErr)
+				assert.Equal(t, 424, apiErr.StatusCode)
+				assert.Contains(t, string(apiErr.Data), "nativeError")
+				assert.NotContains(t, apiErr.ResponseBody, "nativeError")
+			} else {
+				assert.Empty(t, notifications)
+			}
+		}
 	})
 
 	t.Run("ConsumerSetupFailureAccess", func(t *testing.T) {
