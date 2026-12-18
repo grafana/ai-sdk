@@ -41,7 +41,6 @@ export async function buildGatewayCI(output: string, signal: AbortSignal, timeou
   async function commandSuite(scope: AbortSignal) {
     const directory = join(binaries, "command");
     mkdirSync(directory);
-    await go(scope, root, binaries, "gateway-client", "./cmd/gateway-client", "-tags=conformance");
     await go(scope, gateway, directory, "grafana-ai-gateway", "./pkg");
     await go(scope, gateway, directory, "grafana-ai-gateway-native-proxy", "./pkg", "-tags=gatewaytest");
     await go(scope, gateway, directory, "plugin-host", "./test/platformhost/cmd/plugin-host");
@@ -63,9 +62,13 @@ export async function buildGatewayCI(output: string, signal: AbortSignal, timeou
       return false;
     }
   }
-  const [replayReady, commandReady] = await Promise.all([prepare("replay", inbound), prepare("command tests", commandSuite)]);
+  const [replayReady, commandReady, clientReady] = await Promise.all([
+    prepare("replay", inbound), prepare("command tests", commandSuite), prepare("ProviderWire client", async scope => {
+      await go(scope, root, binaries, "gateway-client", "./cmd/gateway-client", "-tags=conformance");
+    }),
+  ]);
   signal.throwIfAborted();
-  writeFileSync(join(binaries, "build.json"), JSON.stringify({ replayReady, commandReady, timings }, null, 2) + "\n", { flag: "wx" });
+  writeFileSync(join(binaries, "build.json"), JSON.stringify({ replayReady, commandReady, clientReady, timings }, null, 2) + "\n", { flag: "wx" });
 }
 
 if (import.meta.main) {

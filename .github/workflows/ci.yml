@@ -439,6 +439,7 @@ jobs:
       sha256: ${{ steps.bundle.outputs.sha256 }}
       replay-ready: ${{ steps.bundle.outputs.replay-ready }}
       command-ready: ${{ steps.bundle.outputs.command-ready }}
+      client-ready: ${{ steps.bundle.outputs.client-ready }}
       shard-count: ${{ steps.plan.outputs.shard-count }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
@@ -624,7 +625,7 @@ jobs:
               github.ref == 'refs/heads/main' &&
               github.repository == 'grafana/ai-sdk' }}
         env:
-          AI_GATEWAY_CI_BUILD_DIR: ${{ needs.gateway-build.outputs.command-ready == 'true' && format('{0}/gateway-ci', runner.temp) || '' }}
+          AI_GATEWAY_CI_BUILD_DIR: ${{ needs.gateway-build.outputs.command-ready == 'true' && needs.gateway-build.outputs.client-ready == 'true' && format('{0}/gateway-ci', runner.temp) || '' }}
         run: mise run test-ai-gateway-command
 
       - name: Archive candidate plugin package
@@ -840,7 +841,7 @@ jobs:
   gateway-conformance-shard:
     name: Gateway conformance shard ${{ matrix.shard }}
     needs: gateway-build
-    if: ${{ needs.gateway-build.outputs.replay-ready == 'true' && needs.gateway-build.outputs.shard-count != '' }}
+    if: ${{ needs.gateway-build.outputs.replay-ready == 'true' && needs.gateway-build.outputs.client-ready == 'true' && needs.gateway-build.outputs.shard-count != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

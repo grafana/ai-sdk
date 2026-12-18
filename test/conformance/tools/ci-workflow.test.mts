@@ -129,7 +129,7 @@ describe("candidate-source workflow gates", () => {
     assert.equal(normalize(command.if), pushGuard);
     assert.equal(normalize(command.if), normalize(keep.if));
     assert.equal(command.env?.AI_GATEWAY_CI_BUILD_DIR,
-      "${{ needs.gateway-build.outputs.command-ready == 'true' && format('{0}/gateway-ci', runner.temp) || '' }}");
+      "${{ needs.gateway-build.outputs.command-ready == 'true' && needs.gateway-build.outputs.client-ready == 'true' && format('{0}/gateway-ci', runner.temp) || '' }}");
     assert.notEqual(command["continue-on-error"], true);
     assert.ok(plugin.indexOf(command) < plugin.indexOf(keep));
   });
@@ -492,7 +492,7 @@ describe("candidate-source workflow gates", () => {
     const shard = "gateway-conformance-shard";
     const aggregate = "conformance-test";
     assert.deepEqual(needs(shard), [build]);
-    assert.equal(jobs[shard]!.if, "${{ needs.gateway-build.outputs.replay-ready == 'true' && needs.gateway-build.outputs.shard-count != '' }}");
+    assert.equal(jobs[shard]!.if, "${{ needs.gateway-build.outputs.replay-ready == 'true' && needs.gateway-build.outputs.client-ready == 'true' && needs.gateway-build.outputs.shard-count != '' }}");
     assert.equal(jobs[shard]!.strategy?.["fail-fast"], false);
     assert.equal(jobs[shard]!.strategy?.matrix, "${{ fromJSON(needs.gateway-build.outputs.matrix) }}");
     assert.notEqual(jobs[shard]!["continue-on-error"], true);
@@ -541,8 +541,8 @@ describe("candidate-source workflow gates", () => {
         echo "$GITHUB_SHA" > ai-gateway/dist/SOURCE_REVISION
       }
     `;
-    for (const [helperExit, packageExit, replayReady, commandReady] of [
-      [0, 0, true, true], [0, 0, false, true], [9, 0, false, false], [0, 8, true, true],
+    for (const [helperExit, packageExit, replayReady, commandReady, clientReady] of [
+      [0, 0, true, true, true], [0, 0, false, true, true], [0, 0, true, true, false], [9, 0, false, false, false], [0, 8, true, true, true],
     ] as const) {
       const directory = mkdtempSync(join(tmpdir(), "gateway-ci-build-test-"));
       try {
@@ -551,7 +551,7 @@ describe("candidate-source workflow gates", () => {
         const output = join(directory, "outputs");
         const result = spawnSync("bash", ["-c", stubs + script], { cwd: directory, encoding: "utf8", env: {
           ...process.env, RUNNER_TEMP: directory, GITHUB_OUTPUT: output, GITHUB_SHA: revision, GITHUB_RUN_ATTEMPT: "1",
-          HELPER_EXIT: String(helperExit), PACKAGE_EXIT: String(packageExit), RECEIPT: JSON.stringify({ replayReady, commandReady }),
+          HELPER_EXIT: String(helperExit), PACKAGE_EXIT: String(packageExit), RECEIPT: JSON.stringify({ replayReady, commandReady, clientReady }),
         } });
         assert.equal(result.status, packageExit, result.stderr);
         assert.equal(existsSync(archive), packageExit === 0);
@@ -559,7 +559,7 @@ describe("candidate-source workflow gates", () => {
         if (packageExit !== 0) continue;
         const values = readFileSync(output, "utf8");
         const digest = createHash("sha256").update(readFileSync(archive)).digest("hex");
-        assert.equal(values, `artifact-name=gateway-ci-build-${revision}-1\nsha256=${digest}\nreplay-ready=${replayReady}\ncommand-ready=${commandReady}\n`);
+        assert.equal(values, `artifact-name=gateway-ci-build-${revision}-1\nsha256=${digest}\nreplay-ready=${replayReady}\ncommand-ready=${commandReady}\nclient-ready=${clientReady}\n`);
         const entries = spawnSync("tar", ["-tf", archive], { encoding: "utf8" });
         assert.equal(entries.status, 0);
         assert.match(entries.stdout, /\.\/plugin\/SOURCE_REVISION/);
