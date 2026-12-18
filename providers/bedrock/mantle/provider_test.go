@@ -843,3 +843,24 @@ func TestNewResponses_ReasoningSummaryOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestNewResponses_StructuredOutputSelection(t *testing.T) {
+	const body = `{"id":"response","model":"gpt","output":[{"type":"message","id":"draft","phase":"commentary","role":"assistant","content":[{"type":"output_text","text":"draft","annotations":[]}]},{"type":"message","id":"final","phase":"final_answer","role":"assistant","content":[{"type":"output_text","text":"{}","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}`
+	for _, format := range []*provider.ResponseFormat{nil, {Type: provider.ResponseFormatJSON}} {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return jsonHTTPResponse(req, http.StatusOK, body), nil
+		})}
+		model, err := NewResponses(t.Context(), "openai.gpt-5.6-luna", Config{BaseURL: "https://provider.example.test/openai/v1", SkipAuth: true}, option.WithHTTPClient(client))
+		require.NoError(t, err)
+		got, err := model.DoGenerate(t.Context(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}, ResponseFormat: format})
+		require.NoError(t, err)
+		if format == nil {
+			assert.Nil(t, got.StructuredOutputText)
+		} else {
+			assert.Equal(t, new("{}"), got.StructuredOutputText)
+		}
+		require.Len(t, got.Content, 2)
+		assert.Equal(t, "draft", got.Content[0].Text)
+		assert.Equal(t, "{}", got.Content[1].Text)
+	}
+}

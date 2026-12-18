@@ -21,6 +21,7 @@
       }
     }
   ],
+  "structuredOutputText": "Here are some **latest AI updates for today (Wednesday, February 25, 2026)** based on recent postings:\n\n### Top headline\n- **Anthropic announced it is acquiring Vercept** to improve Claude’s computer-use/agent capabilities (posted **Feb 25, 2026**).  \n  Source: Anthropic Newsroom: https://www.anthropic.com/news\n\n### Other very recent AI items (this week)\n- **Anthropic updated its Responsible Scaling Policy to v3.0** (**Feb 24, 2026**).  \n- **Anthropic posted work on detecting/preventing model distillation attacks** (**Feb 23, 2026**).  \n- **Anthropic announced cybersecurity capability access for defenders** (**Feb 20, 2026**).  \n- **Claude Sonnet 4.6 introduced** (**Feb 17, 2026**).  \n  Source for all above: https://www.anthropic.com/news\n\n### Bigger recent context\n- **Anthropic disclosed a major Series G funding round** (**Feb 12, 2026**) with a very large valuation, signaling continued heavy investment in frontier AI.  \n  Source: https://www.anthropic.com/news\n\n---\n\nIf you want, I can also give you a **broader “today in AI” roundup** across OpenAI, Google DeepMind, Microsoft, Meta, xAI, NVIDIA, and major regulators (US/EU/UK) with only same-day / last-48-hours items.",
   "finishReason": {
     "unified": "stop"
   },

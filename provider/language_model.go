@@ -147,13 +147,17 @@ const (
 
 // GenerateResult is the result of a non-streaming DoGenerate call.
 type GenerateResult struct {
-	Content          []GenerateContentPart `json:"content"`
-	FinishReason     FinishReason          `json:"finishReason"`
-	Usage            Usage                 `json:"usage"`
-	ProviderMetadata ProviderMetadata      `json:"providerMetadata,omitempty"`
-	Warnings         []Warning             `json:"warnings,omitempty"`
-	Request          *RequestMetadata      `json:"request,omitempty"`
-	Response         *GenerateResponse     `json:"response,omitempty"`
+	// StructuredOutputText selects text for unary structured-output parsing.
+	// When nil, callers parse all text content; a non-nil empty string is explicit.
+	// It does not affect GenerateText or Agent.Generate, which collect streams.
+	StructuredOutputText *string               `json:"structuredOutputText,omitempty"`
+	Content              []GenerateContentPart `json:"content"`
+	FinishReason         FinishReason          `json:"finishReason"`
+	Usage                Usage                 `json:"usage"`
+	ProviderMetadata     ProviderMetadata      `json:"providerMetadata,omitempty"`
+	Warnings             []Warning             `json:"warnings,omitempty"`
+	Request              *RequestMetadata      `json:"request,omitempty"`
+	Response             *GenerateResponse     `json:"response,omitempty"`
 }
 
 // GenerateContentPart is a piece of content in a GenerateResult.

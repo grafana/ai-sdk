@@ -5,6 +5,7 @@
   "type": "object",
   "required": ["content", "finishReason", "usage", "warnings"],
   "properties": {
+    "structuredOutputText": { "type": "string" },
     "warnings": { "type": "array", "items": { "$ref": "#/$defs/warning" } },
     "response": { "$ref": "#/$defs/responseIdentity" },
     "providerMetadata": { "$ref": "#/$defs/providerMetadata" },
