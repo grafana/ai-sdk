@@ -533,6 +533,15 @@ knownGaps:
       surface or its event payloads. Go provider middleware such as Agent
       Observability, Prometheus and logger is a separate Go extension and is not
       evidence of upstream telemetry parity.
+  - id: tool-approval-refinement-replay
+    surface: core-streamtext
+    status: gap
+    description: Go signs the finalized refined input and validates that input on
+      approval resume. It does not persist the pre-refinement input as
+      inputSchemaInput or re-run refinement to reproduce the finalized input,
+      unlike upstream's approval round trip. This does not affect preparation of
+      new calls; refinements on approval-required tools must leave the finalized
+      input valid for the tool's existing schema and custom validation.
   - id: tool-error-text-format
     surface: core-streamtext
     status: documented-deviation

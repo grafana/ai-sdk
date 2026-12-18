@@ -308,6 +308,9 @@ type PrepareStepResult struct {
 	System      []SystemModelMessage
 	ToolChoice  *provider.ToolChoice
 	ActiveTools []string
+	// ToolOrder overrides the call order for this step. A non-nil empty list
+	// uses alphabetical order.
+	ToolOrder []string
 	// Messages, when non-nil, replaces the whole step prompt, including System.
 	Messages         []provider.Message
 	ProviderOptions  provider.ProviderOptions

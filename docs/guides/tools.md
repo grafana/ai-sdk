@@ -44,6 +44,34 @@ Run [`examples/agent-chat`](../../examples/agent-chat) for a complete agent
 that executes a typed tool across model steps and streams the result to
 `useChat`.
 
+## Order definitions and prepare inputs
+
+Use [WithToolOrder](https://pkg.go.dev/github.com/grafana/ai-sdk#WithToolOrder)
+to put the most relevant definitions first. Only eligible tools are included:
+active-tool selection and routing still apply. Unlisted tools follow in
+alphabetical order, which is also the default. A step can override the order
+via `PrepareStep`, including with an empty list to restore alphabetical order.
+
+Use
+[WithRepairToolCall](https://pkg.go.dev/github.com/grafana/ai-sdk#WithRepairToolCall)
+to correct malformed or invalid arguments or replace an unavailable tool name
+with one exposed to the model for that step. A provider-executed call keeps
+its original name. The replacement is validated once; returning no
+replacement keeps the call invalid. Then use
+[WithRefineToolInput](https://pkg.go.dev/github.com/grafana/ai-sdk#WithRefineToolInput)
+for per-tool normalization, such as trimming a search query. The refined
+input is what the SDK publishes, executes, and adds to response history.
+Earlier input deltas still reflect the raw model output. Provider-level
+middleware also sees the unmodified provider stream. A provider continuation
+that references a stored item, such as an OpenAI Responses custom tool call,
+does not rewrite the provider's stored arguments.
+
+The SDK validates changed arguments against the execution tool's schema and
+custom validators before publishing them. For Agent UI continuations, keep the
+input valid against the agent's registered schema too, even if the bound tool
+accepts more values. Approval binds to the finalized input; a resumed approval
+validates that input without re-running either hook.
+
 ## Decide where execution happens
 
 A tool with `Execute` or `ExecuteStream` runs in the Go process. The SDK returns
