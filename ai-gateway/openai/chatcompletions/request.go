@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/schema"
@@ -188,18 +189,12 @@ func mapRequest(data []byte) (mappedRequest, error) {
 				if json.Unmarshal(m.Content, &text) == nil {
 					p.Content = []provider.ContentPart{provider.TextPart(text)}
 				} else {
-					var parts []struct {
-						Type kind    `json:"type"`
-						Text *string `json:"text"`
-					}
-					if decodeChatJSON(m.Content, &parts) != nil || len(parts) > 1024 {
+					parts, err := decodeTextParts(m.Content)
+					if err != nil {
 						return r, errRequest
 					}
 					for _, part := range parts {
-						if part.Type != kindText || part.Text == nil {
-							return r, errRequest
-						}
-						p.Content = append(p.Content, provider.TextPart(*part.Text))
+						p.Content = append(p.Content, provider.TextPart(part))
 					}
 				}
 			} else if m.Role != roleAssistant || len(m.ToolCalls) == 0 {
@@ -217,12 +212,16 @@ func mapRequest(data []byte) (mappedRequest, error) {
 				p.Content = append(p.Content, provider.ToolCallPart(call.ID, call.Function.Name, json.RawMessage(call.Function.Arguments)))
 			}
 		case roleTool:
-			if m.ToolCallID == nil || pending[*m.ToolCallID] == "" {
+			if m.ToolCallID == nil || pending[*m.ToolCallID] == "" || !present(m.Content) {
 				return r, errRequest
 			}
 			var text string
-			if !present(m.Content) || json.Unmarshal(m.Content, &text) != nil {
-				return r, errRequest
+			if json.Unmarshal(m.Content, &text) != nil {
+				parts, err := decodeTextParts(m.Content)
+				if err != nil {
+					return r, errRequest
+				}
+				text = strings.Join(parts, "")
 			}
 			p.Content = []provider.ContentPart{provider.ToolResultPart(*m.ToolCallID, pending[*m.ToolCallID], &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: text})}
 			delete(pending, *m.ToolCallID)
@@ -331,4 +330,22 @@ func hasContent(prompt []provider.Message) bool {
 		}
 	}
 	return false
+}
+
+func decodeTextParts(raw json.RawMessage) ([]string, error) {
+	var parts []struct {
+		Type kind    `json:"type"`
+		Text *string `json:"text"`
+	}
+	if decodeChatJSON(raw, &parts) != nil || len(parts) > 1024 {
+		return nil, errRequest
+	}
+	texts := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part.Type != kindText || part.Text == nil {
+			return nil, errRequest
+		}
+		texts = append(texts, *part.Text)
+	}
+	return texts, nil
 }
