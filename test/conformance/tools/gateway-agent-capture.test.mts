@@ -165,6 +165,33 @@ test("replay distinguishes removed data, wrong values and non-protocol errors", 
   assert.notEqual(agentHTTPError("application/json", error("model_not_found")), agentHTTPError("application/json", error("invalid_request")));
 });
 
+test("Chat replay compares routing across streamed provider reports", async t => {
+  const project = (...providers: (string | undefined)[]) => {
+    const events = providers.map(provider => `data: ${JSON.stringify({ provider, choices: [] })}\n\n`).join("");
+    return agentResponseProjection("chat", Buffer.from(events + "data: [DONE]\n\n"), "sse", 200);
+  };
+  const expected = project("A", "A", undefined, "A");
+  assert.deepEqual(expected, project(undefined, "A"));
+  for (const { name, observed, difference } of [
+    { name: "removal", observed: project(undefined, undefined), difference: /^removed:response\.providers:/ },
+    { name: "replacement", observed: project("B", "B", "B"), difference: /^changed:response\.providers\.0:/ },
+    { name: "single chunk change", observed: project("A", "A", undefined, "B"), difference: /^added:response\.providers\.1:/ },
+    { name: "A to B to A", observed: project("A", "B", undefined, "A"), difference: /^added:response\.providers\.1:/ },
+  ]) await t.test(name, () => {
+    assert.match(differencePaths(expected, observed, "response").join("\n"), difference);
+  });
+  assert.match(differencePaths(project("A", "B"), project("A", "B", "A"), "response").join("\n"), /^added:response\.providers\.2:/);
+});
+
+test("Chat replay retains the provider on unary responses", () => {
+  const project = (provider?: string) => agentResponseProjection("chat", Buffer.from(JSON.stringify({ choices: [], provider })), "json", 200);
+  const expected = project("A");
+  assert.deepEqual(expected, { choices: [], provider: "A" });
+  assert.deepEqual(project(), { choices: [] });
+  assert.match(differencePaths(expected, project(), "response").join("\n"), /^removed:response\.provider:/);
+  assert.match(differencePaths(expected, project("B"), "response").join("\n"), /^changed:response\.provider:/);
+});
+
 test("timeout escalation closes pipes even when the attached process ignores SIGTERM", async () => {
   const child = spawn(process.execPath, ["-e", 'process.on("SIGTERM",()=>{}); process.stdout.write("ready"); setInterval(()=>{},1000)'], { stdio: ["pipe", "pipe", "pipe"] });
   const closed = once(child, "close");

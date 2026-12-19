@@ -7,6 +7,7 @@
         1338
       ],
       "differences": [
+        "removed:response.providers:c8414e7b5fff8835",
         "removed:response.usage.cost:54fbc7ec160c4885",
         "removed:response.usage.cost_details:609bff18d86ffb7b",
         "removed:response.usage.is_byok:fcbcf165908dd18a"
@@ -22,6 +23,7 @@
         1338
       ],
       "differences": [
+        "removed:response.providers:db4baa6611a2cdad",
         "changed:response.reasoning:56fa7ad7e459f42c->12ae32cb1ec02d01",
         "removed:response.reasoningDetails:e5320a1f81677fe5",
         "removed:response.usage.cost:4b6fd0c9295b7148",

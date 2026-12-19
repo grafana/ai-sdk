@@ -8,6 +8,7 @@
         1338
       ],
       "differences": [
+        "removed:response.providers:ca407239390b0e4a",
         "changed:response.reasoning:09b34acea3b98b2e->12ae32cb1ec02d01",
         "removed:response.reasoningDetails:4e39a50439687de2",
         "removed:response.usage.cost:591384207da270e0",

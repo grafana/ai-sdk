@@ -105,6 +105,7 @@ export function agentResponseProjection(api: string, body: Buffer, framing: Exch
     return { type: final?.type, status: final?.response?.status, output: final?.response?.output, usage: final?.response?.usage };
   }
   if (api === "chat") {
+    const reportedProviders: string[] = [];
     const toolCalls = new Map<number, { id?: string; type?: string; name: string; arguments: string }>();
     let role: string | undefined;
     let text = "", reasoning = "";
@@ -112,6 +113,7 @@ export function agentResponseProjection(api: string, body: Buffer, framing: Exch
     let finish: string | undefined;
     let usage: unknown;
     for (const value of values) {
+      if (typeof value.provider === "string" && value.provider !== reportedProviders.at(-1)) reportedProviders.push(value.provider);
       if (value.usage) usage = value.usage;
       for (const { delta, finish_reason } of value.choices ?? []) {
         finish = finish_reason ?? finish;
@@ -130,6 +132,7 @@ export function agentResponseProjection(api: string, body: Buffer, framing: Exch
       }
     }
     return { role, text, reasoning, ...(reasoningDetails.length ? { reasoningDetails } : {}),
+      ...(reportedProviders.length ? { providers: reportedProviders } : {}),
       tools: [...toolCalls.values()].map(tool => ({ ...tool, arguments: JSON.parse(tool.arguments || "{}") })), finish, usage: comparableUsage(usage) };
   }
   const blocks = new Map<number, Record<string, unknown>>();
