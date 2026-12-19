@@ -168,6 +168,34 @@ func TestStream_EventOrder(t *testing.T) {
 		}, []string{"response.created", "response.in_progress", "response.output_item.added", "response.content_part.added", "response.output_text.delta", "response.output_text.done", "response.content_part.done", "response.output_item.done", "response.incomplete"}, func(t *testing.T, terminal map[string]any) {
 			assert.Equal(t, "incomplete", terminal["status"])
 			assert.Equal(t, map[string]any{"reason": "max_output_tokens"}, terminal["incomplete_details"])
+			assert.Equal(t, "incomplete", terminal["output"].([]any)[0].(map[string]any)["status"])
+		}},
+		{"content filter finish after text", "", []provider.StreamPart{
+			{Type: provider.PartTextStart, ID: "t"},
+			{Type: provider.PartTextDelta, ID: "t", Delta: "cut"},
+			{Type: provider.PartTextEnd, ID: "t"},
+			finishPart(provider.FinishReasonContentFilter),
+		}, []string{"response.created", "response.in_progress", "response.output_item.added", "response.content_part.added", "response.output_text.delta", "response.output_text.done", "response.content_part.done", "response.output_item.done", "response.incomplete"}, func(t *testing.T, terminal map[string]any) {
+			assert.Equal(t, "incomplete", terminal["output"].([]any)[0].(map[string]any)["status"])
+		}},
+		{"stop finish keeps the message completed", "", []provider.StreamPart{
+			{Type: provider.PartTextStart, ID: "t"},
+			{Type: provider.PartTextDelta, ID: "t", Delta: "done"},
+			{Type: provider.PartTextEnd, ID: "t"},
+			finishPart(provider.FinishReasonStop),
+		}, []string{"response.created", "response.in_progress", "response.output_item.added", "response.content_part.added", "response.output_text.delta", "response.output_text.done", "response.content_part.done", "response.output_item.done", "response.completed"}, func(t *testing.T, terminal map[string]any) {
+			assert.Equal(t, "completed", terminal["output"].([]any)[0].(map[string]any)["status"])
+		}},
+		{"text before a complete tool call stays completed under length finish", `,"tools":[` + weatherTool + `]`, []provider.StreamPart{
+			{Type: provider.PartTextStart, ID: "t"},
+			{Type: provider.PartTextDelta, ID: "t", Delta: "ok"},
+			{Type: provider.PartTextEnd, ID: "t"},
+			{Type: provider.PartToolCall, ToolCallID: "call_1", ToolName: "weather", Input: `{"city":"Rio"}`},
+			finishPart(provider.FinishReasonLength),
+		}, []string{"response.created", "response.in_progress", "response.output_item.added", "response.content_part.added", "response.output_text.delta", "response.output_text.done", "response.content_part.done", "response.output_item.done", "response.output_item.added", "response.function_call_arguments.delta", "response.function_call_arguments.done", "response.output_item.done", "response.incomplete"}, func(t *testing.T, terminal map[string]any) {
+			output := terminal["output"].([]any)
+			assert.Equal(t, "completed", output[0].(map[string]any)["status"])
+			assert.Equal(t, "completed", output[1].(map[string]any)["status"])
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -337,6 +365,7 @@ func TestUnary(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 	assert.Equal(t, "incomplete", got["status"])
 	assert.Equal(t, map[string]any{"reason": "max_output_tokens"}, got["incomplete_details"])
+	assert.Equal(t, "incomplete", got["output"].([]any)[len(got["output"].([]any))-1].(map[string]any)["status"])
 
 	for _, tc := range []struct{ name, extra, input string }{
 		{"undeclared tool", `,"tools":[` + weatherTool + `]`, `{"city":"Rio"}`},

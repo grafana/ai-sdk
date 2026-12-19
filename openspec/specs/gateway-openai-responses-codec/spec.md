@@ -75,11 +75,16 @@ A streaming response SHALL be SSE whose events follow the OpenAI API order: `res
 - **AND** the item SHALL carry no `encrypted_content`
 
 ### Requirement: Responses terminal events
-A stream SHALL end in `response.completed` for stop or tool-calls, `response.incomplete` with reason `max_output_tokens` for length or `content_filter` for content filter, and `response.failed` for a failure while the request context is live. A provider error part SHALL terminate the response without consuming a later finish. A response finalized from a provider finish SHALL carry complete output and its reported usage.
+A stream SHALL end in `response.completed` for stop or tool-calls, `response.incomplete` with reason `max_output_tokens` for length or `content_filter` for content filter, and `response.failed` for a failure while the request context is live. A provider error part SHALL terminate the response without consuming a later finish. A response finalized from a provider finish SHALL carry complete output and its reported usage. When the response ends `incomplete`, a `message` item that is the last output item SHALL have `status` `incomplete` in its `response.output_item.done` event and in the final response, and every other item SHALL keep `completed`.
 
 #### Scenario: Length finish
 - **WHEN** the provider finishes with a length reason
 - **THEN** the last event SHALL be `response.incomplete` with `incomplete_details.reason: "max_output_tokens"`
+
+#### Scenario: Cut-off message item
+- **WHEN** the provider ends a text block and then finishes with a length or content filter reason
+- **THEN** the `response.output_item.done` event for that message SHALL carry `status` `incomplete`, and so SHALL the item in the terminal response or the unary response
+- **AND** a message followed by a complete function call, or any message under a stop finish, SHALL stay `completed`
 
 #### Scenario: Stream error precedes a length finish
 - **WHEN** the provider emits a recognized native error part after output, even when its message is empty, and a later finish reports length and usage
