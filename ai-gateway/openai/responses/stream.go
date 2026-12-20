@@ -266,6 +266,9 @@ func (e *encoder) consume(p provider.StreamPart) error {
 		t.item.Content[0].Text = t.text.String()
 		e.closeText(statusCompleted)
 		e.deferred = t
+		if t.index != len(e.resp.Output)-1 {
+			e.closeText(statusCompleted)
+		}
 		return nil
 	case provider.PartToolInputStart:
 		if p.ID == "" || len(p.ID) > 256 || !namePattern.MatchString(p.ToolName) || e.tools[p.ID] != nil || p.ProviderExecuted || boolValue(p.Dynamic) || (p.InputEncoding != "" && p.InputEncoding != provider.ToolInputEncodingJSON) {
@@ -390,13 +393,13 @@ func (e *encoder) finish(p provider.StreamPart) error {
 			return err
 		}
 	}
-	e.closeText(terminal)
 	e.terminal, e.incompleteReason = terminal, reason
 	return nil
 }
 
 // complete adds the terminal event for the finish that finish accepted.
 func (e *encoder) complete() {
+	e.closeText(e.terminal)
 	e.resp.Status = e.terminal
 	typ := eventCompleted
 	if e.incompleteReason != "" {

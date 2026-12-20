@@ -178,6 +178,17 @@ func TestStream_EventOrder(t *testing.T) {
 		}, []string{"response.created", "response.in_progress", "response.output_item.added", "response.content_part.added", "response.output_text.delta", "response.output_text.done", "response.content_part.done", "response.output_item.done", "response.incomplete"}, func(t *testing.T, terminal map[string]any) {
 			assert.Equal(t, "incomplete", terminal["output"].([]any)[0].(map[string]any)["status"])
 		}},
+		{"message that is not last stays completed under length finish", `,"tools":[` + weatherTool + `]`, []provider.StreamPart{
+			{Type: provider.PartTextStart, ID: "t"},
+			{Type: provider.PartTextDelta, ID: "t", Delta: "ok"},
+			{Type: provider.PartToolCall, ToolCallID: "call_1", ToolName: "weather", Input: `{"city":"Rio"}`},
+			{Type: provider.PartTextEnd, ID: "t"},
+			finishPart(provider.FinishReasonLength),
+		}, []string{"response.created", "response.in_progress", "response.output_item.added", "response.content_part.added", "response.output_text.delta", "response.output_item.added", "response.function_call_arguments.delta", "response.function_call_arguments.done", "response.output_item.done", "response.output_text.done", "response.content_part.done", "response.output_item.done", "response.incomplete"}, func(t *testing.T, terminal map[string]any) {
+			output := terminal["output"].([]any)
+			assert.Equal(t, "completed", output[0].(map[string]any)["status"])
+			assert.Equal(t, "completed", output[1].(map[string]any)["status"])
+		}},
 		{"stop finish keeps the message completed", "", []provider.StreamPart{
 			{Type: provider.PartTextStart, ID: "t"},
 			{Type: provider.PartTextDelta, ID: "t", Delta: "done"},
@@ -327,6 +338,16 @@ func TestStream_FailureAfterFinish(t *testing.T) {
 			last := evs[len(evs)-1]
 			require.Equal(t, "response.failed", last.name)
 			assert.Nil(t, last.data["response"].(map[string]any)["incomplete_details"])
+			for _, ev := range evs {
+				if item, ok := ev.data["item"].(map[string]any); ok && ev.name == "response.output_item.done" && item["type"] == "message" {
+					assert.Equal(t, "completed", item["status"], "a failed stream keeps its message completed")
+				}
+			}
+			for _, item := range last.data["response"].(map[string]any)["output"].([]any) {
+				if item.(map[string]any)["type"] == "message" {
+					assert.Equal(t, "completed", item.(map[string]any)["status"])
+				}
+			}
 		})
 	}
 }
