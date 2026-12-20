@@ -200,7 +200,7 @@ func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Respo
 			return nil, errors.New("gateway outbound: unexpected Bedrock stream media type")
 		}
 	}
-	if response.Body != nil && !stream {
+	if response.Body != nil && (!stream || response.StatusCode >= http.StatusBadRequest) {
 		body := &boundedBody{body: response.Body, remaining: transport.limit}
 		if response.StatusCode >= http.StatusBadRequest {
 			body.errorResponseRead = readError
