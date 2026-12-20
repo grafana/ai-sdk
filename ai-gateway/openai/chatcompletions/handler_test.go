@@ -239,3 +239,48 @@ func TestHandler_StackCatalogKeysNeverReachTheResponse(t *testing.T) {
 		assert.NotContains(t, response.Header(), "X-Gateway-Execution")
 	}
 }
+
+func TestHandler_DeveloperRoleAndToolTextParts(t *testing.T) {
+	const call = `{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"run","arguments":"{}"}}]}`
+	for _, tc := range []struct {
+		name, messages string
+		check          func(t *testing.T, prompt []provider.Message)
+		status         int
+	}{
+		{"developer message becomes a system message", `[{"role":"developer","content":"Be brief."},{"role":"user","content":"hi"}]`, func(t *testing.T, p []provider.Message) {
+			require.Len(t, p, 2)
+			assert.Equal(t, provider.Role("system"), p[0].Role)
+			assert.Equal(t, "Be brief.", p[0].Content[0].Text)
+		}, 200},
+		{"developer text parts and a system message keep their order", `[{"role":"system","content":"a"},{"role":"developer","content":[{"type":"text","text":"b"},{"type":"text","text":"c"}]},{"role":"user","content":"hi"}]`, func(t *testing.T, p []provider.Message) {
+			require.Len(t, p, 3)
+			assert.Equal(t, "a", p[0].Content[0].Text)
+			assert.Equal(t, provider.Role("system"), p[1].Role)
+			assert.Equal(t, "b", p[1].Content[0].Text)
+			assert.Equal(t, "c", p[1].Content[1].Text)
+		}, 200},
+		{"developer after a user message is refused", `[{"role":"user","content":"hi"},{"role":"developer","content":"late"}]`, nil, 400},
+		{"tool text parts join in order", `[{"role":"user","content":"hi"},` + call + `,{"role":"tool","tool_call_id":"call_1","content":[{"type":"text","text":"ab"},{"type":"text","text":"cd"}]}]`, func(t *testing.T, p []provider.Message) {
+			require.Len(t, p, 3)
+			require.NotNil(t, p[2].Content[0].Output)
+			assert.Equal(t, "abcd", p[2].Content[0].Output.Text)
+		}, 200},
+		{"tool image part is refused", `[{"role":"user","content":"hi"},` + call + `,{"role":"tool","tool_call_id":"call_1","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]`, nil, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen []provider.Message
+			h := testHandler(t, &fakeModel{generate: func(_ context.Context, o provider.CallOptions) (*provider.GenerateResult, error) {
+				seen = o.Prompt
+				return textResult(), nil
+			}})
+			req := httptest.NewRequest("POST", Path, strings.NewReader(`{"model":"alias","messages":`+tc.messages+`}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			if tc.check != nil {
+				tc.check(t, seen)
+			}
+		})
+	}
+}

@@ -16,6 +16,7 @@ type kind string
 
 const (
 	roleSystem    role = "system"
+	roleDeveloper role = "developer"
 	roleUser      role = "user"
 	roleAssistant role = "assistant"
 	roleTool      role = "tool"
@@ -168,6 +169,9 @@ func mapRequest(data []byte) (mappedRequest, error) {
 	used := map[string]bool{}
 	seenNonSystem := false
 	for _, m := range r.Messages {
+		if m.Role == roleDeveloper {
+			m.Role = roleSystem
+		}
 		if m.Role == roleSystem && seenNonSystem {
 			return r, errRequest
 		}
@@ -221,8 +225,23 @@ func mapRequest(data []byte) (mappedRequest, error) {
 				return r, errRequest
 			}
 			var text string
-			if !present(m.Content) || json.Unmarshal(m.Content, &text) != nil {
+			if !present(m.Content) {
 				return r, errRequest
+			}
+			if json.Unmarshal(m.Content, &text) != nil {
+				var parts []struct {
+					Type kind    `json:"type"`
+					Text *string `json:"text"`
+				}
+				if decodeChatJSON(m.Content, &parts) != nil || len(parts) > 1024 {
+					return r, errRequest
+				}
+				for _, part := range parts {
+					if part.Type != kindText || part.Text == nil {
+						return r, errRequest
+					}
+					text += *part.Text
+				}
 			}
 			p.Content = []provider.ContentPart{provider.ToolResultPart(*m.ToolCallID, pending[*m.ToolCallID], &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: text})}
 			delete(pending, *m.ToolCallID)
