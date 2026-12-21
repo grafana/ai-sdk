@@ -188,6 +188,15 @@ knownGaps:
       upstream. Adjacent user messages left after an omitted unsigned-only
       assistant message remain separate unless the earlier one carries tool
       results, matching upstream.
+  - id: bedrock-computer-toolset
+    surface: provider-bedrock
+    status: gap
+    description: Upstream Bedrock Converse forwards
+      anthropic.computer_toolset_20260801 as an ordinary toolSpec built from the
+      Anthropic tool schema. The Go Bedrock tool catalog omits the toolset and
+      reports it as an unsupported tool, so the provider-tool schema generator
+      lists it as upstream-only. Anthropic Messages support does not establish
+      Converse acceptance, and no Converse evidence is claimed.
   - id: bedrock-converse-validated-exception-cutoff
     surface: provider-bedrock
     status: intentional-deviation
