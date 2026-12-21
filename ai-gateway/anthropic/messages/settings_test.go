@@ -50,7 +50,7 @@ func TestHandler_Settings(t *testing.T) {
 		{"anthropic", execution.Target{Type: execution.TargetAnthropic}, "anthropic", "disableParallelToolUse", false},
 		{"openai", execution.Target{Type: execution.TargetOpenAI}, "openai", "parallelToolCalls", true},
 		{"compatible", execution.Target{Type: execution.TargetOpenAICompatible, ProviderName: " vendor.chat "}, "vendor", "parallel_tool_calls", true},
-		{"compatible default", execution.Target{Type: execution.TargetOpenAICompatible}, "openai-compatible", "parallel_tool_calls", true},
+		{"compatible default", execution.Target{Type: execution.TargetOpenAICompatible}, "openaiCompatible", "parallel_tool_calls", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, streaming := range []bool{false, true} {

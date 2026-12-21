@@ -72,6 +72,10 @@ options, and preserve calls without a translator.
   instructions, with its own native translation and no options carried over
   from the previous candidate.
 
+#### Scenario: Compatible target namespace spelling
+- **WHEN** a Chat call runs against an OpenAI-compatible target whose provider name is empty, `openai-compatible`, `custom-vendor`, `my_vendor` or `vendor.chat`
+- **THEN** translation writes its defaults under `openaiCompatible`, `openaiCompatible`, `customVendor`, `myVendor` or `vendor`, and the compatible provider returns no deprecated provider-options warning.
+
 ### Requirement: Valid unary results and diagnostics
 
 Unary output SHALL contain one choice, a represented finish reason and truthful

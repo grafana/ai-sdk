@@ -3,7 +3,6 @@ package messages
 import (
 	"encoding/json"
 	"maps"
-	"strings"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/provider"
@@ -32,11 +31,7 @@ func messagesTranslator(in request) execution.Translator {
 			namespace, parallelKey = "openai", "parallelToolCalls"
 			invertParallel = true
 		case execution.TargetOpenAICompatible:
-			namespace, _, _ = strings.Cut(target.ProviderName, ".")
-			namespace = strings.TrimSpace(namespace)
-			if namespace == "" {
-				namespace = "openai-compatible"
-			}
+			namespace = target.CompatibleNamespace()
 			parallelKey = "parallel_tool_calls"
 			invertParallel = true
 		default:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
@@ -32,6 +33,32 @@ type Target struct {
 	// It is empty for other types.
 	ProviderName string
 	ModelID      string
+}
+
+// CompatibleNamespace returns the provider options key a translator writes for
+// an OpenAI-compatible target: the provider name before the first ".", trimmed
+// and written in camelCase, or "openaiCompatible" when the name is empty. The
+// compatible provider reads that spelling without a deprecation warning, which
+// it raises for the same name written with "-" or "_".
+func (t Target) CompatibleNamespace() string {
+	name, _, _ := strings.Cut(t.ProviderName, ".")
+	var key strings.Builder
+	upperNext := false
+	for _, r := range strings.TrimSpace(name) {
+		if r == '-' || r == '_' {
+			upperNext = true
+			continue
+		}
+		if upperNext && r >= 'a' && r <= 'z' {
+			r -= 'a' - 'A'
+		}
+		key.WriteRune(r)
+		upperNext = false
+	}
+	if key.Len() == 0 {
+		return "openaiCompatible"
+	}
+	return key.String()
 }
 
 // Translator maps a call's options to one target's native options. It runs

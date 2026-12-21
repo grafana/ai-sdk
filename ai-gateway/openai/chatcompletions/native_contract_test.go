@@ -3,13 +3,16 @@ package chatcompletions
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/provider"
+	openaicompatible "github.com/grafana/ai-sdk/providers/openai-compatible"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,7 +44,8 @@ func TestNativeContract_Defaults(t *testing.T) {
 		want      string
 	}{
 		{execution.TargetOpenAI, "", `{"openai":{"store":false,"strictJsonSchema":false,"parallelToolCalls":false}}`},
-		{execution.TargetOpenAICompatible, "custom-vendor", `{"custom-vendor":{"store":false,"strictJsonSchema":false,"parallel_tool_calls":false}}`},
+		{execution.TargetOpenAICompatible, "custom-vendor", `{"customVendor":{"store":false,"strictJsonSchema":false,"parallel_tool_calls":false}}`},
+		{execution.TargetOpenAICompatible, "", `{"openaiCompatible":{"store":false,"strictJsonSchema":false,"parallel_tool_calls":false}}`},
 		{execution.TargetOpenAICompatible, "openai", `{"openai":{"store":false,"strictJsonSchema":false,"parallel_tool_calls":false}}`},
 		{execution.TargetAnthropic, "", `{"anthropic":{"disableParallelToolUse":true}}`},
 	} {
@@ -61,4 +65,31 @@ func TestNativeContract_Defaults(t *testing.T) {
 		_, err := chatTranslator(r)(execution.Target{Type: "unknown"}, r.options)
 		require.ErrorIs(t, err, execution.ErrTranslation)
 	})
+}
+
+func TestHandler_CompatibleProviderNameRaisesNoWarning(t *testing.T) {
+	for _, name := range []string{"", "vendor", "custom-vendor", "vendor.chat", "my_vendor"} {
+		t.Run(name, func(t *testing.T) {
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+			}))
+			t.Cleanup(backend.Close)
+			model := openaicompatible.New("test", openaicompatible.WithBaseURL(backend.URL), openaicompatible.WithProviderName(name))
+			target := execution.Target{Type: execution.TargetOpenAICompatible, ProviderName: model.Provider()}
+			c, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: "canonical", Aliases: []string{"alias"}}, Model: execution.Translate(model, target)}})
+			require.NoError(t, err)
+			runtime, err := execution.New(execution.Config{Selector: execution.CatalogSelector(c), Limits: execution.DefaultLimits})
+			require.NoError(t, err)
+			h, err := New(runtime)
+			require.NoError(t, err)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, Path, strings.NewReader(basic))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.NotContains(t, w.Body.String(), "deprecated")
+			assert.NotContains(t, w.Body.String(), "warnings")
+		})
+	}
 }
