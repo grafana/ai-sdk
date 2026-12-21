@@ -178,8 +178,9 @@ provider call does not carry them:
 - `metadata`, including `user_id`, and `service_tier`: ignored.
 - `anthropic-beta`, `anthropic-version` and `?beta=true`: accepted, no effect.
 
-Responses never contain thinking blocks. `stop_sequence` is reported as `null`
-even when a stop sequence ended the turn.
+Responses never contain thinking blocks. `stop_sequence` is reported when the
+provider identifies which caller-supplied sequence ended the turn. Otherwise,
+it is `null`.
 
 ## Model list
 

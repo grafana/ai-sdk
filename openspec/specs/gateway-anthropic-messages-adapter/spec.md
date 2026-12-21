@@ -260,7 +260,11 @@ or thinking round trips on the strength of this requirement.
 A non-streaming request SHALL return one Anthropic `message` with `assistant`
 role, text and `tool_use` content blocks in provider order, the canonical
 catalog model ID, a generated message ID when the provider supplies none,
-a stop reason and provider-reported usage. `stop_sequence` SHALL be null. Reasoning content SHALL be omitted.
+a stop reason and provider-reported usage. Reasoning content SHALL be omitted.
+Unary responses and terminal stream deltas SHALL report `stop_sequence` only
+when the mapped reason is `stop_sequence` and the provider reports an exact
+match to a nonempty stop sequence from the current request. Otherwise the field SHALL be
+null; the adapter SHALL NOT infer a match.
 Stop reasons SHALL map: a tool-call finish to `tool_use`, a length finish to
 `max_tokens`, a content-filter finish to `refusal`, a stop finish carrying the provider reason `pause_turn` or
 `stop_sequence` to that reason, and any other stop to `end_turn`. An
@@ -283,6 +287,10 @@ cache creation tokens, and SHALL NOT estimate counts the provider omits.
 #### Scenario: Cached input
 - **WHEN** the provider reports total input tokens with cache read tokens
 - **THEN** `input_tokens` excludes the cache read count and `cache_read_input_tokens` reports it
+
+#### Scenario: Provider reports a matching stop sequence
+- **WHEN** a response finishes on a caller-supplied stop sequence and the provider identifies the sequence that matched
+- **THEN** unary JSON and the terminal stream delta report that string as `stop_sequence`
 
 ### Requirement: Unary Messages tool use represents no arguments as an object
 
