@@ -71,7 +71,16 @@ func StartAuthorities(authorities []string, handler http.Handler, additionalHost
 	certificate := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: cert}
 	tunnel := &tls.Config{Certificates: []tls.Certificate{certificate}, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS12}
 	connections := &listener{accept: make(chan net.Conn), closed: make(chan struct{})}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Let streamed responses start before the forwarded request body is
+			// consumed; otherwise the server closes the unread inbound body while
+			// the inner transport is still confirming its EOF.
+			_ = http.NewResponseController(w).EnableFullDuplex()
+			handler.ServeHTTP(w, r)
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	go func() { _ = server.Serve(connections) }()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect || !allowed[r.Host] {
