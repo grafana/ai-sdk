@@ -3554,7 +3554,7 @@ describe("Cloud BYOK through the platform host (test-signed identities, dummy na
           baseURL: gateway.baseURL, serviceAccountToken: TEST_TOKEN,
         });
         assert.equal(go.error, undefined);
-        const model = gateway.client()(modelID);
+        const model: LanguageModelV4 = gateway.client()(modelID);
         if (mode === "generate") {
           const ts = await model.doGenerate(options);
           assert.deepEqual(go.result.content, ts.content);
