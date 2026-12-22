@@ -317,7 +317,8 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 				}
 
 				text := systemMessageText(msg)
-				if text != "" || !hadToolChanges {
+				emitsText := text != "" || !hadToolChanges
+				if emitsText {
 					textBlock := anthropic.BetaTextBlockParam{
 						Text:         text,
 						CacheControl: v.getCacheControl(msg.ProviderOptions, true),
@@ -325,19 +326,25 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 					systemContent = append(systemContent, textBlock)
 					messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{OfText: &textBlock})
 				}
-				for _, change := range toolChanges {
+				for changeIndex, change := range toolChanges {
+					var cacheControl anthropic.BetaCacheControlEphemeralParam
+					if !emitsText && changeIndex == len(toolChanges)-1 {
+						cacheControl = v.getCacheControl(msg.ProviderOptions, true)
+					}
 					ref := &anthropic.BetaToolChangeToolReferenceParam{Name: mapping.toProviderToolName(change.ToolName)}
 					switch change.Type {
 					case ToolAddition:
 						messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{
 							OfToolAddition: &anthropic.BetaRequestToolAdditionBlockParam{
-								Tool: anthropic.BetaRequestToolAdditionBlockToolUnionParam{OfToolReference: ref},
+								Tool:         anthropic.BetaRequestToolAdditionBlockToolUnionParam{OfToolReference: ref},
+								CacheControl: cacheControl,
 							},
 						})
 					case ToolRemoval:
 						messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{
 							OfToolRemoval: &anthropic.BetaRequestToolRemovalBlockParam{
-								Tool: anthropic.BetaRequestToolRemovalBlockToolUnionParam{OfToolReference: ref},
+								Tool:         anthropic.BetaRequestToolRemovalBlockToolUnionParam{OfToolReference: ref},
+								CacheControl: cacheControl,
 							},
 						})
 					}
@@ -345,7 +352,8 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 				}
 			}
 
-			if blockIndex == 0 || (!systemSet && toolChangeCount == 0) {
+			keepMidConversationSystemMessages := anthropicOpts.MidConversationSystemMessages != nil && *anthropicOpts.MidConversationSystemMessages
+			if blockIndex == 0 || (!keepMidConversationSystemMessages && !systemSet && toolChangeCount == 0) {
 				if toolChangeCount > 0 {
 					warnings = append(warnings, provider.Warning{
 						Type:    provider.WarnOther,
