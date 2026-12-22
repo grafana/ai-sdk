@@ -129,6 +129,49 @@ The merged model stream writes the start and finish chunks here. An endpoint tha
 writes only its own chunks calls `aisdk.StartChunk("")` and `aisdk.FinishChunk`
 itself.
 
+## Distinguish consumer cancellation
+
+Use [`CreateUIMessageStreamWithContext`](https://pkg.go.dev/github.com/grafana/ai-sdk#CreateUIMessageStreamWithContext)
+when a composed stream's consumer can stop reading. For HTTP, pass
+`r.Context()`. For a channel consumer, create a cancellable context and cancel it
+when abandoning the stream. `OnFinish` receives the partial message with
+`IsCancelled` set, unless a producer abort, failure, or assembly error was already
+observed. `IsAborted` retains its producer-abort meaning. Cancellation after the
+callback has run does not call it again. A `finish` or `error` chunk alone does not declare a producer outcome: while
+`Execute` is running, cancellation can still set `IsCancelled`. A producer failure
+means an error returned by `Execute`, including a recovered panic.
+
+Use `writer.Context()` for producer calls. `Merge` returns promptly on consumer
+cancellation, but its source channel has its own owner. In particular, the existing
+`ToUIMessageStream` adapter still needs a reader until it closes. Keep that cleanup
+in the producer that created it:
+
+```go
+stream := aisdk.CreateUIMessageStreamWithContext(r.Context(), aisdk.CreateUIMessageStreamParams{
+    Execute: func(writer *aisdk.UIMessageStreamWriter) error {
+        result := aisdk.StreamText(writer.Context(), model, aisdk.WithMessages(history...))
+        source := result.ToUIMessageStream()
+        err := writer.Merge(source)
+        if err != nil {
+            for range source {
+            }
+        }
+        return err
+    },
+    OnFinish: func(state aisdk.UIMessageStreamOnFinishState) {
+        persistPartialMessage(state.ResponseMessage, state.IsCancelled)
+    },
+})
+err := aisdk.PipeUIMessageStreamToResponse(w, stream)
+```
+
+The finish callback can run before producer cleanup completes. A producer that
+ignores cancellation can keep running; the SDK cannot stop arbitrary goroutines
+or close a channel owned by the caller. An HTTP write failure alone is not a
+consumer cancellation signal: the HTTP helper still drains the stream. Bind the
+new constructor to the request context to observe the disconnect separately from
+a producer abort. Existing `CreateUIMessageStream` calls keep their behavior.
+
 ## Consume streams safely
 
 A `StreamTextResult` has one underlying stream consumer. Do not call
