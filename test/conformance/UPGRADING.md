@@ -78,6 +78,7 @@ changed expectations without modifying provider input provenance.
 | `mise run generate-conformance` | Upstream expectations from existing inputs | Generation succeeding does not mean Go matches |
 | `mise run test-conformance` | Go request/output equivalence for exercised scenarios | Unrepresented behavior requires other tests or source review |
 | `mise run parity-provider-shape` | Blocks missing exact source and unapproved provider discriminator drift in either direction | Not full API/semantic parity; reviewed differences must match a versioned `providerShapeException` in `upstream.yaml` |
+| `mise run parity-model-capabilities` | Matches public Anthropic and OpenAI lookup data for all published IDs and checks misses and generated files | Catalog metadata only; does not verify live acceptance or Go request behavior |
 | `mise run test-integration` | Covered frontend hook and stream interactions | Lower-level schema acceptance alone does not prove hook lifecycle behavior |
 | ProviderWire/Gateway contract and runtime tests | Covered mapping, client consumption, service lifecycle and privacy | Verify the actual dependency versions and runtime exercised |
 | `mise run verify-module-requirements` | First-party requirements follow the version manifest with complete local replacements | Does not test published versions; publication verifies those |
@@ -126,6 +127,21 @@ new upstream tools for parity assessment, and fails if a Go-supported tool
 disappears upstream. Use
 `node scripts/generate-bedrock-provider-tool-schemas.mjs --check` to verify the
 committed file without rewriting it. This is not a live provider recording.
+
+After applying the pins and installing the frozen lockfile, regenerate and verify
+Anthropic and OpenAI catalog tables separately:
+
+```bash
+AI_SDK_UPSTREAM_ROOT=/absolute/path/to/vercel-ai mise run generate-model-capabilities
+AI_SDK_UPSTREAM_ROOT=/absolute/path/to/vercel-ai mise run parity-model-capabilities
+```
+
+The directory must be a Git object store containing the exact registered source
+commit (default: `~/src/ai`). The exporter reads pinned source with `git show` to
+include image aliases, but uses the registered npm public lookups as the reference
+for all values. Review the generated Go changes with the pin and treat a new
+endpoint or field rejected by generation as a projection change to assess. This
+check neither records provider events nor changes request-time capability rules.
 
 Applying a new target clears `upstream.verifiedAt`; selection is not verification.
 The final metadata check deliberately remains incomplete until evidence is reviewed
