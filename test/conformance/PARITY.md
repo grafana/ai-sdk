@@ -47,6 +47,7 @@ Other records have their own homes:
 | Fallback observation | Go extension | mixed | `fallback/` and root tests |
 | Agent Observability integration | Go extension | mixed | `middleware/agentobservability` tests, Gateway export tests |
 | AI Gateway | Go extension | mixed | `openspec/specs/gateway-*` and `grafana-gateway-client` specs, `ai-gateway/` tests |
+| Gateway client API stream mapping | Conformance harness | mixed | [`test-ai-gateway` adapter replay](README.md#gateway-adapter-mapping-replay); no live or packaged acceptance |
 | Gateway provider conformance matrix | Conformance harness | mixed | `mise run test-conformance-gateway`, [gateway matrix guide](README.md#gateway-compatibility-matrix-required-for-merging) |
 | Mounted inbound Chat Completions | Conformance harness | recorded matching-dialect SDK differential, not upstream UI parity | [Official SDK rows on the platform test host](README.md#mounted-inbound-api-conformance) |
 | Mounted inbound Anthropic Messages | Conformance harness | recorded matching-dialect text, unary history, stop reasons, and client-tool continuations; not upstream UI parity | [Official SDK acquisition and mounted replay](README.md#official-anthropic-messages-acquisition) |
