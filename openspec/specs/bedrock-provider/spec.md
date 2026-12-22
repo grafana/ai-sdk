@@ -550,7 +550,7 @@ For JSON schemas, the provider SHALL select native output, a JSON tool or a JSON
 
 #### Scenario: Claude 5 native output
 
-- **WHEN** Opus 5, Opus 5.5, Sonnet 5, Sonnet 5.5 or Haiku 5.5 receives a representable JSON response schema in `auto` mode, with or without thinking or user tools
+- **WHEN** Opus 5, Opus 5.5, Opus 5.6, Sonnet 5, Sonnet 5.5, Sonnet 5.6 or Haiku 5.5 receives a representable JSON response schema in `auto` mode, with or without thinking or user tools
 - **THEN** `output_config.format` contains the sanitized schema, no synthetic `json` tool is sent, and caller tools are unchanged
 
 #### Scenario: Unrepresentable schema falls back
@@ -915,7 +915,7 @@ The provider's `Provider()` method SHALL return `"amazon-bedrock"`. Its `ModelID
 
 ### Requirement: Converse Claude models that reject forced tool use
 
-For Anthropic Bedrock IDs for Claude Sonnet 5.5, Opus 5.5, Fable 5.1 and Fable 5.2, required choice SHALL become auto; named choice SHALL become auto with only the named tool; each SHALL warn unsupported `toolChoice`. JSON schema responses SHALL use native output in `auto` when the model supports native output and the schema is representable. Otherwise, including in `jsonTool` mode, the provider SHALL use the system JSON instruction instead of the forced JSON tool.
+For Anthropic Bedrock IDs for Claude Sonnet 5.5, Opus 5.5, Opus 5.6, Sonnet 5.6, Fable 5.1 and Fable 5.2, required choice SHALL become auto; named choice SHALL become auto with only the named tool; each SHALL warn unsupported `toolChoice`. JSON schema responses SHALL use native output in `auto` when the model supports native output and the schema is representable. Otherwise, including in `jsonTool` mode, the provider SHALL use the system JSON instruction instead of the forced JSON tool.
 
 #### Scenario: Required tool choice on Sonnet 5.5
 
@@ -933,11 +933,11 @@ For Anthropic Bedrock IDs for Claude Sonnet 5.5, Opus 5.5, Fable 5.1 and Fable 5
 - **WHEN** `global.anthropic.claude-sonnet-5-5` receives a JSON schema response with no caller tools and `structuredOutputMode` `jsonTool`
 - **THEN** the JSON schema instruction SHALL be injected into the system prompt and no `json` tool or forced tool choice SHALL be sent
 
-#### Scenario: JSON response on regional Opus 5.5 and Fable 5.1 or 5.2
+#### Scenario: JSON response on regional Opus 5.5, Opus 5.6, Sonnet 5.6 and Fable 5.1 or 5.2
 
-- **WHEN** regional Claude Opus 5.5, Fable 5.1 or Fable 5.2 receives a representable JSON response schema in auto mode
-- **THEN** Opus 5.5 SHALL use native output, and Fable 5.1 and Fable 5.2 SHALL use the system JSON instruction without a synthetic tool
-- **AND** in jsonTool mode all three SHALL use the system JSON instruction
+- **WHEN** regional Claude Opus 5.5, Opus 5.6, Sonnet 5.6, Fable 5.1 or Fable 5.2 receives a representable JSON response schema in auto mode
+- **THEN** Opus 5.5, Opus 5.6 and Sonnet 5.6 SHALL use native output, and Fable 5.1 and Fable 5.2 SHALL use the system JSON instruction without a synthetic tool
+- **AND** in jsonTool mode all of them SHALL use the system JSON instruction
 
 #### Scenario: between_tools effort limit
 
@@ -995,9 +995,9 @@ When deriving adaptive effort without an explicit effort override, the provider 
 - **WHEN** portable reasoning is `xhigh` without explicit effort on Claude Opus 4.7 or Claude Sonnet 4.6
 - **THEN** Opus 4.7 SHALL receive `xhigh` without a warning, and Sonnet 4.6 SHALL receive `high` with a compatibility warning
 
-#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 effort mapping
+#### Scenario: Fable 5.1, Fable 5.2, Opus 5.5, Opus 5.6 and Sonnet 5.6 effort mapping
 
-- **WHEN** portable reasoning is `xhigh` on Claude Fable 5.1, Fable 5.2 or Opus 5.5 without explicit effort
+- **WHEN** portable reasoning is `xhigh` on Claude Fable 5.1, Fable 5.2, Opus 5.5, Opus 5.6 or Sonnet 5.6 without explicit effort
 - **THEN** Converse SHALL send `xhigh` without a mapping warning
 
 ### Requirement: Converse explicit reasoning configuration merge
@@ -1052,7 +1052,7 @@ Portable `none` and explicit disabled config SHALL send `thinking: {type: "disab
 
 #### Scenario: Adaptive fallback from disabled thinking
 
-- **WHEN** Claude Fable 5, Fable 5.1, Fable 5.2 or Opus 5.5, including regional or versioned Bedrock IDs, is called with portable `none` or explicit `reasoningConfig.type = disabled`
+- **WHEN** Claude Fable 5, Fable 5.1, Fable 5.2, Opus 5.5, Opus 5.6 or Sonnet 5.6, including regional or versioned Bedrock IDs, is called with portable `none` or explicit `reasoningConfig.type = disabled`
 - **THEN** the request SHALL use adaptive thinking
 - **AND** for portable `none`, it SHALL preserve explicit provider effort or pass-through `output_config.effort` if present, preferring provider effort; otherwise it SHALL default to `low`
 - **AND** for explicit disabled thinking, it SHALL NOT invent a default effort

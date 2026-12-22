@@ -162,10 +162,10 @@ choice all fail at the API. The provider rewrites them instead: root reasoning
 tool choice is sent as `auto` with an `unsupported` warning. Tell the model in
 the prompt to call the tool, and check the result for the tool call.
 
-Claude Opus 5.5, Fable 5.1, and Fable 5.2 also reject disabled and budget-based
-thinking and forced tool choice. They do not support sampling parameters. Use
-effort instead of a thinking budget; portable reasoning `none` uses low effort
-rather than disabling thinking.
+Claude Opus 5.5, Opus 5.6, Sonnet 5.6, Fable 5.1, and Fable 5.2 also reject
+disabled and budget-based thinking and forced tool choice. They do not support
+sampling parameters. Use effort instead of a thinking budget; portable
+reasoning `none` uses low effort rather than disabling thinking.
 
 ### Computer toolset
 

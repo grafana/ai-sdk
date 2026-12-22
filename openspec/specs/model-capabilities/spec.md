@@ -67,13 +67,13 @@ The system SHALL provide unexported `getModelCapabilities(modelID string)` retur
 
 #### Scenario: Opus 5.5 capability classification
 
-- **WHEN** an ID names `claude-opus-5-5`, `claude-fable-5-1`, or `claude-fable-5-2`, including dated and provider-prefixed IDs
+- **WHEN** an ID names `claude-opus-5-5`, `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-1`, or `claude-fable-5-2`, including dated and provider-prefixed IDs
 - **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled and budget thinking rejected, forced tool use rejected, and known
 - **AND** it SHALL NOT report support for between-tools thinking
 
 #### Scenario: Opus 5 capability classification
 
-- **WHEN** an ID contains `claude-opus-5` and does not contain `claude-opus-5-5`
+- **WHEN** an ID contains `claude-opus-5` and does not contain `claude-opus-5-5` or `claude-opus-5-6`
 - **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling and budget-based thinking rejected, xhigh effort supported, disabled thinking rejected above high effort, known; boolean capabilities not enabled here SHALL be false
 
 #### Scenario: Haiku 5.5 capability classification
@@ -91,7 +91,7 @@ The system SHALL provide unexported `getModelCapabilities(modelID string)` retur
 
 #### Scenario: General Claude 4.7, 4.8 and Sonnet 5 capability classification
 
-- **WHEN** an ID contains `claude-opus-4-8`, `claude-opus-4-7`, or `claude-sonnet-5` but does not match Sonnet 5.5
+- **WHEN** an ID contains `claude-opus-4-8`, `claude-opus-4-7`, or `claude-sonnet-5` but does not match Sonnet 5.5 or Sonnet 5.6
 - **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling and budget-based thinking rejected, xhigh effort supported, known; boolean capabilities not enabled here SHALL be false
 
 #### Scenario: Claude 4.6 capability classification

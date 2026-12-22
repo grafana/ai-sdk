@@ -17,7 +17,7 @@ func TestBuildParams_AdaptiveOnlyClaudeRequests(t *testing.T) {
 	}
 	temp, topP, topK := 0.5, 0.9, 10
 	schema := json.RawMessage(`{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`)
-	for _, modelID := range []string{"claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2"} {
+	for _, modelID := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-1", "claude-fable-5-2"} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", modelID, stream), func(t *testing.T) {
 				build := func(opts provider.CallOptions) (map[string]json.RawMessage, []provider.Warning) {
