@@ -1,1 +1,9 @@
 model: claude-3-haiku-20240307
+providerOptions:
+  anthropic:
+    anthropicBeta:
+      - custom-beta-a
+      - custom-beta-b
+      - custom-beta-a
+    betas:
+      - ignored-legacy-beta

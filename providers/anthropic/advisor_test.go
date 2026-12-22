@@ -278,7 +278,7 @@ func TestBuildParams_ToolResultReferencedAnthropicFiles(t *testing.T) {
 			prompt := tc.prompt()
 			params, _, warnings, _, err := buildParams("claude-sonnet-4-6", provider.CallOptions{
 				Prompt:          prompt,
-				ProviderOptions: makeProviderOpts(`{"betas":["files-api-2025-04-14"]}`),
+				ProviderOptions: makeProviderOpts(`{"anthropicBeta":["files-api-2025-04-14"]}`),
 			}, false)
 			require.NoError(t, err)
 			assert.Empty(t, warnings)
