@@ -64,6 +64,7 @@ Use another ID for any listed model you want to distinguish from that bucket.
 | `aisdk_model_inter_chunk_delay_seconds` | Time between streamed parts |
 | `grafana_ai_gateway_access_decisions_total` | Requests, by access decision |
 | `grafana_ai_gateway_inference_terminations_total` | Inference execution context endings observed before or during teardown, by the reason above |
+| `grafana_ai_gateway_outbound_connection_wait_seconds` | Histogram of the time a provider request waited to obtain a connection. A tail in seconds means requests are queueing behind the 32 connections allowed per provider host, counted separately for streaming and unary calls; dialing a new connection also counts |
 | `grafana_ai_gateway_agento11y_export_failures_total` | Failed Agent Observability exports, by cause |
 
 Calls to models from a `ModelCatalog` resource count under the fixed model

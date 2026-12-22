@@ -528,6 +528,7 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 | 16 MiB per native Bedrock ConverseStream event frame | Bedrock adapter |
 | 512 Mi UTF-16 code units per native Responses SSE event, including Mantle | OpenAI Responses adapter |
 | 64 Mi UTF-16 code units per native Anthropic Messages or OpenAI-compatible SSE event | Respective provider adapter |
+| 32 connections per provider host for streaming calls and 32 more for unary calls. Each HTTP/1.1 connection carries one request, so further requests wait for a free one; see `grafana_ai_gateway_outbound_connection_wait_seconds` | Gateway |
 | 10 seconds for a streaming provider call to receive response headers; unary calls use the inference request budget | Gateway |
 | Provider redirects are not followed | Gateway |
 | 30 seconds without activity in a stream | Gateway |
