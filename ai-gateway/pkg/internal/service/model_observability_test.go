@@ -1278,6 +1278,7 @@ func TestModelObservationChain_SequentialSegments(t *testing.T) {
 		logEvent        string
 		logOutcome      string
 		metricLabels    string
+		metricStatus    string
 		usageIn         int
 		usageOut        int
 		generationStop  provider.UnifiedFinishReason
@@ -1287,7 +1288,7 @@ func TestModelObservationChain_SequentialSegments(t *testing.T) {
 		{name: "interrupted close with open text", parts: interrupted, idle: 5 * time.Second, logEvent: "aisdk.model.stream.finish", logOutcome: "success", metricLabels: `error_type="none",finish_reason="interrupted"`, usageIn: inputSecond, usageOut: outputSecond, generationStop: provider.FinishReasonInterrupted},
 		{name: "deadline stall after finish", parts: firstSegment, stall: true, idle: 5 * time.Second, deadline: 100 * time.Millisecond, wireErrors: 1, logEvent: "aisdk.model.stream.error", logOutcome: "timeout", metricLabels: `error_type="context_deadline_exceeded"`, usageIn: inputFirst, usageOut: outputFirst, generationStop: provider.FinishReasonToolCalls},
 		{name: "idle stall after finish", parts: firstSegment, stall: true, idle: 50 * time.Millisecond, wireErrors: 1, logEvent: "aisdk.model.stream.cancelled", logOutcome: "cancelled", metricLabels: `error_type="context_canceled"`, usageIn: inputFirst, usageOut: outputFirst, generationStop: provider.FinishReasonToolCalls},
-		{name: "provider error before finish, then deadline stall", parts: append([]provider.StreamPart{providerError}, firstSegment...), stall: true, idle: 5 * time.Second, deadline: 100 * time.Millisecond, wireErrors: 2, logEvent: "aisdk.model.stream.error", logOutcome: "error", metricLabels: `error_type="context_deadline_exceeded"`, usageIn: inputFirst, usageOut: outputFirst, generationStop: provider.FinishReasonToolCalls, generationError: "server_error"},
+		{name: "provider error before finish, then deadline stall", parts: append([]provider.StreamPart{providerError}, firstSegment...), stall: true, idle: 5 * time.Second, deadline: 100 * time.Millisecond, wireErrors: 2, logEvent: "aisdk.model.stream.error", logOutcome: "error", metricLabels: `error_type="api_call_error",finish_reason="tool-calls"`, metricStatus: `status="error"`, usageIn: inputFirst, usageOut: outputFirst, generationStop: provider.FinishReasonToolCalls, generationError: "server_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := testkit.NewEnv(t, func(configuration *agento11y.Config) {
@@ -1370,6 +1371,9 @@ func TestModelObservationChain_SequentialSegments(t *testing.T) {
 			status := `status="success"`
 			if tc.stall {
 				status = `status="canceled"`
+			}
+			if tc.metricStatus != "" {
+				status = tc.metricStatus
 			}
 			assert.Contains(t, metrics, status)
 
