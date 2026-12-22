@@ -294,12 +294,14 @@ blocks merging until the underlying compatibility work lands or a reviewed
 contract decision defines an equivalence. Intentional metadata or privacy
 differences are not normalized away by the harness.
 
-CI runs direct and gateway conformance independently. The existing required
-`conformance-test` status aggregates both: it fails unless both jobs succeed,
-even if one was skipped or failed. The gateway job builds the plugin package
-from the checkout and uses the same pinned Grafana image as the plugin
-end-to-end tests; it is not a prerequisite of plugin package validation.
-Existing direct parity commands remain unchanged.
+CI starts direct conformance and the offline Gateway harness independently of
+the build jobs. Independent jobs publish digest-verified package and test-helper
+archives. The replay shards consume both, Vertex consumes only the test helpers,
+and the plugin end-to-end tests consume only the package. Packaged replay uses
+the same pinned Grafana image as the plugin end-to-end tests. The existing
+required `conformance-test` check requires all source checks and reconciled
+shard reports; it is not a prerequisite of plugin package validation or
+retention. Existing direct parity commands remain unchanged.
 
 For a single report covering ProviderWire and recorded inbound Chat and
 Messages, run `GRAFANA_VERSION=nightly@sha256:... mise run gateway-conformance`
@@ -336,6 +338,9 @@ The merge rediscovers the inventory. It requires each shard's report and any
 assigned Responses proof, rejects missing or duplicate rows, and fails if a row
 did not pass with an actual client invocation. CI reports must be from the same
 run attempt. Rerun all jobs if a partial rerun cannot supply current reports.
+The compatibility preview still takes one full recorded inbound lane report or
+one standalone ProviderWire matrix report; generate it locally rather than
+supplying a CI shard report.
 
 Weights are per-row median milliseconds, initially seeded from ordinary Linux
 main runs `50313287460`, `50313448416`, `50315516712`, `50317555486`, and
@@ -690,9 +695,9 @@ deployment, a Codex run, or live Responses access. The [terminal checks](#mounte
 use a separate inventory; codec-level checks are also separate evidence.
 
 CI matches the exact registered IDs, per-row turn counts, and recorded event
-order and fragments, and uploads
-`gateway-recorded-responses-<candidate-sha>-<attempt>`. Its `evidence.json`
-identifies the tested checkout, event, run and attempt, recorded-input digests,
+order and fragments. Each relevant
+`gateway-conformance-shard-<candidate-sha>-<attempt>-<index>` artifact contains
+a `responses.json` report that identifies the tested checkout, event, run and attempt, recorded-input digests,
 and the per-leg SDK invocation, sent-request, native, and refusal checks.
 Only this allowlisted summary is
 uploaded, not SDK payloads, native request bodies, or process logs. An incomplete
@@ -700,8 +705,8 @@ or failed run cannot satisfy the gate; failed runs may publish bounded diagnosti
 
 ### Mounted Responses terminal boundaries
 
-The required Responses invocation uses the same race/TLS build for a fresh
-terminal test host. Its `terminals` evidence is separate from the recorded
+The required Responses shards use the same race/TLS build and start an
+isolated terminal test host for each terminal slice. Its `terminals` evidence is separate from the recorded
 success IDs. All mounted terminal requests are authenticated **namespace
 POST** calls through the pinned official Go and Node clients. Catalog routes,
 unary requests and method/policy refusals are not established by this group.

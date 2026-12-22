@@ -2,11 +2,14 @@ name: Restore Go caches
 description: Restore shared Go modules and compatible compiled build results
 inputs:
   build-flavor:
-    description: Compatible Go build workload (native, race, or plugin)
+    description: Compatible Go build workload
     default: native
   build-shard:
     description: Optional independent writer within the build workload
     default: ""
+  seed-flavor:
+    description: Compatible earlier workload used only when the primary seed is absent
+    default: ''
 outputs:
   module-key:
     description: Exact Go module cache key
@@ -21,7 +24,7 @@ outputs:
     description: Current Go build seed key
     value: ${{ steps.paths.outputs.build-key }}
   build-prefix:
-    description: Compatible Go build key prefix without its rolling bucket
+    description: Go build cache namespace for this compiler workload
     value: ${{ steps.paths.outputs.build-prefix }}
   build-path:
     description: Go build cache directory
@@ -40,20 +43,31 @@ runs:
         MODULE_INPUTS: ${{ hashFiles('**/go.mod', '**/go.sum') }}
         BUILD_FLAVOR: ${{ inputs.build-flavor }}
         BUILD_SHARD: ${{ inputs.build-shard }}
+        SEED_FLAVOR: ${{ inputs.seed-flavor }}
       run: |
         : "${MODULE_INPUTS:?missing Go manifest hash}"
         scope="$RUNNER_SCOPE-$(go env GOVERSION)"
         build_base="$scope-${ImageOS:-local}-build-v3-"
         build_fallback="$build_base$BUILD_FLAVOR-"
         build_prefix="$build_base${BUILD_SHARD:+$BUILD_SHARD-}$BUILD_FLAVOR-"
+        content_prefix="$build_prefix$MODULE_INPUTS-"
+        week=$(date -u +%G-W%V)
         echo "module-path=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
         echo "module-key=$scope-modules-v3-$MODULE_INPUTS" >> "$GITHUB_OUTPUT"
         echo "build-path=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
         echo "build-prefix=$build_prefix" >> "$GITHUB_OUTPUT"
+        echo "build-content-prefix=$content_prefix" >> "$GITHUB_OUTPUT"
+        echo "build-key=$content_prefix$week" >> "$GITHUB_OUTPUT"
+        echo "weekly-key=$build_prefix$week" >> "$GITHUB_OUTPUT"
         if [[ -n "$BUILD_SHARD" ]]; then
+          echo "build-fallback-content-prefix=$build_fallback$MODULE_INPUTS-" >> "$GITHUB_OUTPUT"
           echo "build-fallback=$build_fallback" >> "$GITHUB_OUTPUT"
         fi
-        echo "build-key=$build_prefix$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+        if [[ -n "$SEED_FLAVOR" ]]; then
+          seed_prefix="$scope-${ImageOS:-local}-build-v3-$SEED_FLAVOR-"
+          echo "seed-content-prefix=$seed_prefix$MODULE_INPUTS-" >> "$GITHUB_OUTPUT"
+          echo "seed-prefix=$seed_prefix" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Restore Go modules
       id: modules
@@ -69,5 +83,10 @@ runs:
         path: ${{ steps.paths.outputs.build-path }}
         key: ${{ steps.paths.outputs.build-key }}
         restore-keys: |
+          ${{ steps.paths.outputs.build-content-prefix }}
+          ${{ steps.paths.outputs.build-fallback-content-prefix }}
+          ${{ steps.paths.outputs.seed-content-prefix }}
+          ${{ steps.paths.outputs.weekly-key }}
           ${{ steps.paths.outputs.build-prefix }}
           ${{ steps.paths.outputs.build-fallback }}
+          ${{ steps.paths.outputs.seed-prefix }}

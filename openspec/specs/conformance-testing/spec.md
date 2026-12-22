@@ -1208,7 +1208,12 @@ A Gateway conformance runner SHALL accept selected rows without selecting them a
 
 ### Requirement: Required gateway conformance for merging
 
-The repository SHALL provide `mise run test-conformance-gateway` and an independent gateway CI job that runs the full two-client provider matrix. The existing required `conformance-test` status SHALL succeed only when both direct conformance and gateway conformance succeed. The direct conformance job SHALL run independently and retain its own failing status. Gateway conformance SHALL NOT be a prerequisite of plugin package validation or retention. The gateway job SHALL use the same pinned Grafana image as the plugin end-to-end tests. CI SHALL publish available summaries and diagnostics after failures.
+The repository SHALL provide `mise run test-conformance-gateway` for manual replay. The required Gateway CI shards SHALL collectively run the full two-client provider matrix. The `conformance-test` status SHALL require both direct conformance and the required Gateway checks, including replay reconciliation. Gateway conformance SHALL NOT be a prerequisite of plugin package validation or retention.
+
+#### Scenario: Run packaged replay shards
+- **WHEN** CI runs the packaged matrix across shards
+- **THEN** the shards SHALL use the same pinned Grafana image as the plugin end-to-end tests
+- **AND** the direct job SHALL run independently and retain its own failing status
 
 #### Scenario: Direct conformance passes and gateway conformance fails
 - **WHEN** the required direct suite passes and gateway rows fail
@@ -1217,7 +1222,7 @@ The repository SHALL provide `mise run test-conformance-gateway` and an independ
 
 #### Scenario: Gateway failure is not disguised
 - **WHEN** the gateway suite exits nonzero
-- **THEN** final CI status preserves that failure after diagnostic collection
+- **THEN** CI SHALL publish available summaries and diagnostics, and the final status SHALL preserve the failure
 - **AND** expected-failure annotations, ignored exit codes, and continue-on-error do not convert the check to success
 
 #### Scenario: Direct regression remains blocking
@@ -1378,14 +1383,14 @@ independently, without modifying fixture inputs or expectations.
 
 ### Requirement: Required recorded Chat replay
 
-The Gateway CI worker SHALL verify the independent direct SDK expectations for the recorded Chat and Messages profiles and run one complete offline mounted inbound replay on the candidate checkout. Its result SHALL contribute to required conformance without replacing the direct, ProviderWire, or standalone Chat checks.
+CI SHALL verify the independent direct SDK expectations for the recorded Chat and Messages profiles and run the complete offline mounted inbound inventory across the replay shards on the candidate checkout. Its result SHALL contribute to required conformance without replacing the direct, ProviderWire, or standalone Chat checks.
 
 #### Scenario: Required source candidates
 
 - **WHEN** CI validates a source pull request, a merge group, or a push to the default branch
-- **THEN** it checks every discovered recorded Chat and Messages expectation and runs the full mounted inbound lane once without external provider credentials
+- **THEN** it checks every discovered recorded Chat and Messages expectation and runs every mounted inbound row exactly once across the shard matrix without external provider credentials
 - **AND** missing or stale expectations, failed replay, or an absent report prevent required conformance from passing
-- **AND** a filtered run does not satisfy the required check
+- **AND** an incomplete selection does not satisfy the required check
 
 #### Scenario: Narrative-only exemption
 
@@ -1518,7 +1523,7 @@ The conformance runner SHALL support explicitly selected current official Go and
 #### Scenario: Require the registered Responses inventory on candidate source
 
 - **WHEN** CI tests a pull request, a main push, or a merge-group candidate, except a pull request positively classified as documentation-only
-- **THEN** required conformance CI SHALL separately run the registered recorded Responses inventory through a race-built platform test host and plugin with scoped loopback TLS trust
+- **THEN** required conformance CI SHALL include the registered recorded Responses inventory in the replay shards, using a race-built platform test host and plugin with scoped loopback TLS trust isolated from the other replay groups
 - **AND** it SHALL require the exact nonempty set of unique registered row IDs, successful direct and mounted SDK invocations, valid corresponding native requests, and zero native calls for the refusals
 - **AND** it SHALL publish sanitized evidence attributable to the tested candidate, run and attempt, including row IDs, fixture digests, and per-leg evidence
 - **AND** it SHALL NOT change the separately required packaged ProviderWire or recorded inbound Chat and Messages checks or give their plugin builds the Responses test trust
