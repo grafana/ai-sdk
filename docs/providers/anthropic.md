@@ -51,6 +51,13 @@ Direct and Vertex streams use standard SSE framing. If you previously registered
 an Anthropic SDK `ssestream` decoder, change the endpoint to return standard SSE
 or adapt the body in your configured HTTP transport instead.
 
+## Restrict web tool callers
+
+Pass `allowedCallers: ["direct"]` in a web search or web fetch provider tool's
+arguments to request direct-only execution and disable dynamic filtering.
+The adapter preserves explicit empty arrays; omitting the argument leaves the
+provider default in effect. Invalid caller names fail before sending a request.
+
 ## Use Vertex AI
 
 `NewVertex` resolves Google Application Default Credentials and can fail during
