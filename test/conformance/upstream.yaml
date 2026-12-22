@@ -297,6 +297,14 @@ knownGaps:
       call and may reuse a valid exchanged token. Direct access-token and
       service-account constructors take fixed strings; unlike Vercel Gateway
       apiKey, those Grafana flows do not accept a credential callback.
+  - id: gateway-operator-responses
+    surface: conformance-gateway
+    status: documented-deviation
+    description: Operator-configured OpenAI and Bedrock Mantle Responses requests
+      send store false. The Gateway ProviderWire comparison uses the pinned
+      stateless OpenAI reference to project inline input and the encrypted-reasoning
+      include onto the expected request, preserving the other fields and the
+      direct SDK goldens. See gateway-provider-configuration.
   - id: gateway-execution-overview-metadata
     surface: conformance-gateway
     status: documented-deviation

@@ -291,6 +291,13 @@ state. The [Codex preview recipe](../guides/connect-coding-agents.md#configure-a
 targets this inbound adapter and requires a Codex-compatible Gateway build.
 See the [Responses deployment limits](../guides/openai-responses.md#access).
 
+With operator-configured OpenAI or Bedrock Mantle credentials, the Gateway
+sends `store: false` to the Responses backend regardless of the inbound
+adapter. ProviderWire rejects `providerOptions.openai.store: true` for those
+calls. Send the conversation history instead of relying on provider-stored
+response state. This policy does not change ProviderWire behavior for BYOK or
+saved stack catalog credentials.
+
 ## Follow one request
 
 Imagine `assistant` has an Anthropic primary and an OpenAI backup. The catalog

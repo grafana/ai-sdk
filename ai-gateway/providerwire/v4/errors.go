@@ -1,6 +1,10 @@
 package v4
 
-import "github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+import (
+	"errors"
+
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+)
 
 type safeErrorCategory uint8
 
@@ -68,6 +72,8 @@ func safeErrorFor(category execution.Category, reason execution.Reason) safeErro
 		value.reason = routingFallbackModel
 	case execution.ReasonBedrockSessionToken:
 		value.reason = byokBedrockSessionToken
+	case execution.ReasonResponseStorage:
+		value.reason = responseStorage
 	}
 	return value
 }
@@ -84,7 +90,11 @@ func safeErrorFromResolution(err error) safeError {
 }
 
 func safeErrorFromProvider(err error) safeError {
-	return safeErrorFor(execution.ClassifyProvider(err), execution.ReasonNone)
+	category := execution.ClassifyProvider(err)
+	if category == execution.CategoryInvalidRequest && errors.Is(err, execution.ErrResponseStorage) {
+		return safeErrorFor(category, execution.ReasonResponseStorage)
+	}
+	return safeErrorFor(category, execution.ReasonNone)
 }
 
 func safeErrorFromStreamProvider(err error) safeError {

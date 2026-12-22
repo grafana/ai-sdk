@@ -67,8 +67,7 @@ export function normalizeOpenAIApprovalToolCallIds(providerName: string, chunks:
   });
 }
 
-export async function executeScenario(tc: TestCase, model: LanguageModelV4, signal?: AbortSignal): Promise<ScenarioResult> {
-  const cfg = loadConfig(tc.dir);
+export async function executeScenario(tc: TestCase, model: LanguageModelV4, signal?: AbortSignal, cfg = loadConfig(tc.dir)): Promise<ScenarioResult> {
   const capture: ScenarioResult = { chunks: [], usage: [], object: null };
   if (cfg.operation === "generate") {
     const unsupported = unsupportedGenerateFields(cfg);

@@ -504,7 +504,7 @@ func TestOfficialSDKRealCommand(t *testing.T) {
 				name: "authenticated Chat POST reaches validation", method: http.MethodPost, path: "/v1/chat/completions", bearer: token,
 				payload: `{"model":"chat","messages":[{"role":"user","content":"hello"}],"store":true}`,
 				status:  http.StatusBadRequest,
-				body:    `{"error":{"message":"invalid or unsupported request","type":"invalid_request_error","param":null,"code":"invalid_request"}}`,
+				body:    `{"error":{"message":"invalid or unsupported request","type":"invalid_request_error","param":"store","code":"invalid_request"}}`,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

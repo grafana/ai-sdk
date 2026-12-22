@@ -233,7 +233,7 @@ func TestCustomEndpoints_AcceptedEndpointIsTheDestination(t *testing.T) {
 		for _, providerType := range []string{"anthropic", "openai", "openai-compatible"} {
 			t.Run(candidate+"/"+providerType, func(t *testing.T) {
 				sent := &recordingClient{}
-				model, _, err := newCandidate(config.ResolvedProvider{Type: providerType, APIKey: "key", BaseURL: checked}, config.Primary{Provider: "custom", Model: "model"}, nativeoptions.AnthropicPolicy{}, sent.client(), nativemodel.NewAnthropic)
+				model, _, err := newCandidate(config.ResolvedProvider{Type: providerType, APIKey: "key", BaseURL: checked}, config.Primary{Provider: "custom", Model: "model"}, nativeoptions.AnthropicPolicy{}, sent.client(), nativemodel.NewAnthropic, false)
 				require.NoError(t, err)
 				_, _ = model.DoGenerate(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16)})
 				requests := sent.requests()

@@ -11,8 +11,24 @@ import { loadConfig } from "./common.mts";
 import { createModel } from "./direct-model.mts";
 import { replayRequestErrors, startReplay } from "./replay.mts";
 import { executeScenario } from "./scenario.mts";
+import { operatorResponsesBodies, usesOperatorResponsesExpectation } from "./gateway-operator-responses.mts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+test("operator Responses reference uses pinned stateless history conversion", async () => {
+  const name = "openai/upstream/shell-container-multiturn";
+  const dir = join(root, name);
+  const golden = readFileSync(join(dir, "expected-requests.jsonl"), "utf8");
+  assert.match(golden, /item_reference/);
+  const [request] = await operatorResponsesBodies({ name, dir, provider: "openai" }, AbortSignal.timeout(15_000));
+  const body = JSON.parse(request);
+  assert.equal(body.store, false);
+  assert.deepEqual(body.include, ["reasoning.encrypted_content"]);
+  assert.ok(body.input.some((item: { type?: string }) => item.type === "shell_call"));
+  assert.ok(!body.input.some((item: { type?: string }) => item.type === "item_reference"));
+  assert.equal(readFileSync(join(dir, "expected-requests.jsonl"), "utf8"), golden);
+  assert.deepEqual(["openai", "bedrock-mantle", "openai-compatible", "bedrock"].map(usesOperatorResponsesExpectation), [true, true, false, false]);
+});
 
 test("extracted TypeScript execution reproduces all direct goldens without writing fixtures", async t => {
   const directory = mkdtempSync(join(tmpdir(), "conformance-scenario-test-"));

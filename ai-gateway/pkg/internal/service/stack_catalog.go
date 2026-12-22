@@ -92,7 +92,7 @@ func SelectStackCatalog(ctx context.Context, stack StackCatalog, modelID string,
 			}
 			return model, nil
 		}
-		candidate, _, err := newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), options.Client, nativemodel.NewAnthropic)
+		candidate, _, err := newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), options.Client, nativemodel.NewAnthropic, false)
 		return candidate, err
 	})
 }

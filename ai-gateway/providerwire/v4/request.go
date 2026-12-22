@@ -24,6 +24,7 @@ const (
 	routingAttemptBound           requestFailureReason = "routing-attempt-bound"
 	routingFallbackModel          requestFailureReason = "routing-fallback-model"
 	byokBedrockSessionToken       requestFailureReason = "byok-bedrock-session-token"
+	responseStorage               requestFailureReason = "response-storage"
 )
 
 type wireRequest struct {

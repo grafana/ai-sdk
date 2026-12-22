@@ -47,7 +47,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	r, err := mapRequest(body)
 	if err != nil {
-		WriteError(w, 400)
+		if err == errStoreEnabled {
+			param := "store"
+			writeError(w, 400, &param)
+		} else {
+			WriteError(w, 400)
+		}
 		return
 	}
 	call, err := h.runtime.Call(req.Context(), r.Model, r.options, execution.WithTranslator(chatTranslator(r)))

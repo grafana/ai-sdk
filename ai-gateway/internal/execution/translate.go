@@ -51,9 +51,9 @@ type Translator func(Target, provider.CallOptions) (provider.CallOptions, error)
 var ErrTranslation = errors.New("execution: option translation failed")
 
 // FallbackDecider is the decider for Gateway fallback chains. It stops on
-// [ErrTranslation] and otherwise applies [fallback.DefaultDecider].
+// [ErrTranslation] or [ErrResponseStorage] and otherwise applies [fallback.DefaultDecider].
 func FallbackDecider(err error) bool {
-	return !errors.Is(err, ErrTranslation) && fallback.DefaultDecider(err)
+	return !errors.Is(err, ErrTranslation) && !errors.Is(err, ErrResponseStorage) && fallback.DefaultDecider(err)
 }
 
 // CallOption configures one [Runtime.Call].
