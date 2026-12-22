@@ -28,6 +28,7 @@ Other records have their own homes:
 | Surface | Layer | Status | Evidence |
 | --- | --- | --- | --- |
 | Core orchestration and tools | Core | mixed | Root tests, `ui/` fixtures, `test/integration` |
+| Post-orchestration stream transforms | Core | mixed | Root transform and smoothing tests, paired schema/assembly tests in `test/integration/stream-transforms.test.ts` |
 | Structured output | Core | mixed | `expected-object.json` snapshots, `output/` tests |
 | UI messages and SSE | Core | mixed | `ui/` chunk snapshots, framing tests, schema-parsed `test/integration` tests |
 | Agent, middleware and registry | Core | mixed | Root tests, `test/integration` |

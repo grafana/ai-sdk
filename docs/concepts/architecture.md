@@ -23,7 +23,8 @@ complete result, Go event stream, or UI message stream
 
 Use `GenerateText` when the caller can wait for one complete response. Use
 `StreamText` when a terminal, server, or browser should receive output while the
-model is producing it. Both use the same orchestration engine and options.
+model is producing it. Both share an orchestration engine and common options;
+streaming also supports per-chunk options such as transforms.
 
 ## Steps and tools
 
@@ -48,11 +49,12 @@ converts those events into the UI message stream protocol expected by
 `@ai-sdk/react`:
 
 ```text
-provider output → orchestration events → UI message chunks → SSE → useChat
+provider output → orchestration events → optional transforms → UI message chunks → SSE → useChat
 ```
 
 Application code normally uses the HTTP helper to translate events and format
-SSE. See [Streaming over HTTP](../guides/streaming-http.md).
+SSE. Optional [stream transforms](../guides/streaming-http.md#transform-generated-content-before-sending-it)
+run before UI conversion and also affect what the SDK records.
 
 ## Add capabilities as the application grows
 

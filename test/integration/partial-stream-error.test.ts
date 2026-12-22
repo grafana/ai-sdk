@@ -37,8 +37,11 @@ describe("provider error after partial output", () => {
     }
   });
 
-  it("preserves error and recovered output without changing the Chat error policy", async () => {
-    const response = await fetchScenario("ui-stream-error-recovered");
+  it.each([
+    ["ui-stream-error-recovered", "An error occurred."],
+    ["ui-stream-error-recovered-transformed", "redacted provider error"],
+  ])("preserves error and recovered output for %s without changing the Chat error policy", async (scenario, errorText) => {
+    const response = await fetchScenario(scenario);
     expect(response.status).toBe(200);
     const chunks: UIMessageChunk[] = [];
     for await (const parsed of parseJsonEventStream({ stream: response.body!, schema: uiMessageChunkSchema })) {
@@ -48,7 +51,7 @@ describe("provider error after partial output", () => {
     expect(chunks.map(chunk => chunk.type)).toEqual([
       "start", "start-step", "text-start", "text-delta", "error", "text-delta", "text-end", "finish-step", "finish",
     ]);
-    expect(chunks[4]).toEqual({ type: "error", errorText: "An error occurred." });
+    expect(chunks[4]).toEqual({ type: "error", errorText });
     expect(chunks.at(-1)).toEqual({ type: "finish", finishReason: "stop" });
     expect(JSON.stringify(chunks)).not.toContain("private-canary");
 
@@ -59,6 +62,7 @@ describe("provider error after partial output", () => {
       onError: error => errors.push(error),
     })) message = next;
     expect(errors).toHaveLength(1);
+    expect(errors[0]).toHaveProperty("message", errorText);
     expect(message?.parts.map(part => part.type)).toEqual(["step-start", "text"]);
     expect(message?.parts.find(part => part.type === "text")).toMatchObject({ text: "partial recovered", state: "done" });
 
@@ -70,7 +74,7 @@ describe("provider error after partial output", () => {
     });
     await chat.sendMessage({ text: "recover" });
     expect(chat.status).toBe("error");
-    expect(chat.error?.message).toBe("An error occurred.");
+    expect(chat.error?.message).toBe(errorText);
     expect(chat.messages.at(-1)?.parts.find(part => part.type === "text")).toMatchObject({ text: "partial", state: "streaming" });
   });
 

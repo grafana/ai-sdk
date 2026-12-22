@@ -261,6 +261,7 @@ type StreamToolResult struct {
 func (StreamToolResult) textStreamPart() {}
 
 // StreamToolError carries a tool execution failure.
+// A preliminary error is streamed but not added to step results or model history.
 type StreamToolError struct {
 	ToolCallID       string
 	ToolName         string
@@ -268,6 +269,7 @@ type StreamToolError struct {
 	Error            error
 	ProviderExecuted bool
 	Dynamic          *bool
+	Preliminary      bool
 	Title            string
 	ProviderMetadata provider.ProviderMetadata
 }

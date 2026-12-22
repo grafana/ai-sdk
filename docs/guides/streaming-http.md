@@ -75,6 +75,33 @@ boundary is sent to the client, so slow persistence delays the stream. Check
 `AssemblyError` before saving the snapshot. A panic in the step-end callback
 reaches the configured error handler without sending an error chunk to the client.
 
+## Transform generated content before sending it
+
+Use [`WithStreamTransforms`](https://pkg.go.dev/github.com/grafana/ai-sdk#WithStreamTransforms)
+when a rewrite should affect both the client and what the SDK records. For
+example, a transform can redact a local tool's result before it reaches the
+client, `OnStepEnd`, or the next model prompt. The tool itself still receives
+its original call, and execution callbacks still see its original output. If
+only HTTP clients should see a different representation, filter UI chunks
+instead so model history stays unchanged.
+
+For pacing without changing the assembled message, opt into smoothing:
+
+```go
+result := aisdk.StreamText(r.Context(), model,
+	aisdk.WithMessages(messages...),
+	aisdk.WithStreamTransforms(aisdk.SmoothStream()),
+)
+```
+
+Custom transforms run in order. Keep text and step boundaries intact, and emit
+buffered step content before its finish-step part. To end a stream early, request
+stop from the hook: pending source work is canceled and buffered output can still
+flush. To finish an open step, the hook must emit its remaining boundaries;
+stop alone ends intake, not the step. Caller cancellation and transform errors do
+not flush. Hooks run inline; respect their context and keep the emitter local to
+the hook.
+
 ## Write plain text
 
 `WriteTextStream` forwards text deltas without UI-message SSE framing. Use it
