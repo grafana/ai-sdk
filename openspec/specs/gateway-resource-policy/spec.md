@@ -7,7 +7,7 @@ Assign every Gateway resource limit to one owner (the plugin host for request si
 
 ### Requirement: Outbound model transport bounds
 
-All configured and BYOK model candidates SHALL use one shared HTTP client. It SHALL reject redirects and limit each decoded body to 16 MiB. The limit SHALL exempt only `text/event-stream` for non-Bedrock providers, 2xx Bedrock ConverseStream responses with parsed AWS event-stream media type, or 2xx Bedrock Mantle streaming Responses with parsed `text/event-stream` media type. No bound SHALL be an operator setting.
+All configured and BYOK model candidates SHALL use one shared HTTP client. It SHALL reject redirects and limit each decoded body to 16 MiB. The limit SHALL exempt only `text/event-stream` responses with status below 400 for non-Bedrock providers, 2xx Bedrock ConverseStream responses with parsed AWS event-stream media type, or 2xx Bedrock Mantle streaming Responses with parsed `text/event-stream` media type. No bound SHALL be an operator setting.
 
 #### Scenario: Decompressed bytes are counted
 - **WHEN** a provider returns a gzip-encoded body under 16 MiB compressed whose decompressed size exceeds 16 MiB
@@ -22,8 +22,12 @@ All configured and BYOK model candidates SHALL use one shared HTTP client. It SH
 - **THEN** the call SHALL fail through the existing fallback and safe-error classification without returning a partial result
 
 #### Scenario: Stream above the response bound
-- **WHEN** a non-Bedrock `text/event-stream` response, plain or compressed and with any media-type parameters or case, totals more than 16 MiB, or carries one event above 16 MiB
+- **WHEN** a non-Bedrock `text/event-stream` response with status below 400, plain or compressed and with any media-type parameters or case, totals more than 16 MiB, or carries one event above 16 MiB
 - **THEN** the transport SHALL read it to its end without a response-too-large error, subject to the execution time bounds
+
+#### Scenario: HTTP error labeled as an event stream
+- **WHEN** a response with status 400 or above claims `text/event-stream`
+- **THEN** the 16 MiB total bound SHALL apply and a failed body read SHALL drive fallback classification as it does for any other media type
 
 #### Scenario: Unparsable media type on a response accepted for reading
 - **WHEN** a response is accepted for reading but its media type cannot be parsed
