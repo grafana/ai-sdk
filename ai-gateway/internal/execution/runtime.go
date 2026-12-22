@@ -395,39 +395,44 @@ func (s *Stream) Next() (provider.StreamPart, Wait) {
 		s.idle.Reset(s.limits.StreamIdleDuration)
 	}
 	s.waited = true
-	select {
-	case part, ok := <-s.parts:
-		if err := s.contextErr(); err != nil {
-			return s.endForContext(err)
-		}
-		if ok {
-			if s.validator.Check(part) != nil {
-				s.Close()
-				s.terminal = WaitInvalidOutput
-				return provider.StreamPart{}, WaitInvalidOutput
+	for {
+		select {
+		case part, ok := <-s.parts:
+			if err := s.contextErr(); err != nil {
+				return s.endForContext(err)
 			}
-			if part.Type == provider.PartCustom {
-				s.attempts.servePart(part.Kind, part.ProviderMetadata)
+			if ok {
+				if part.Type == provider.PartPing {
+					continue
+				}
+				if s.validator.Check(part) != nil {
+					s.Close()
+					s.terminal = WaitInvalidOutput
+					return provider.StreamPart{}, WaitInvalidOutput
+				}
+				if part.Type == provider.PartCustom {
+					s.attempts.servePart(part.Kind, part.ProviderMetadata)
+				}
+				return part, WaitPart
 			}
-			return part, WaitPart
+			s.cancel()
+			if s.validator.SegmentFinished() {
+				s.terminal = WaitFinished
+				return provider.StreamPart{}, WaitFinished
+			}
+			if s.validator.TrailingError() {
+				return provider.StreamPart{}, WaitClosedAfterError
+			}
+			return provider.StreamPart{}, WaitClosed
+		case <-s.model.Done():
+			return s.endForContext(s.contextErr())
+		case <-s.idle.C:
+			if err := s.contextErr(); err != nil {
+				return s.endForContext(err)
+			}
+			s.cancel()
+			return provider.StreamPart{}, WaitIdleTimeout
 		}
-		s.cancel()
-		if s.validator.SegmentFinished() {
-			s.terminal = WaitFinished
-			return provider.StreamPart{}, WaitFinished
-		}
-		if s.validator.TrailingError() {
-			return provider.StreamPart{}, WaitClosedAfterError
-		}
-		return provider.StreamPart{}, WaitClosed
-	case <-s.model.Done():
-		return s.endForContext(s.contextErr())
-	case <-s.idle.C:
-		if err := s.contextErr(); err != nil {
-			return s.endForContext(err)
-		}
-		s.cancel()
-		return provider.StreamPart{}, WaitIdleTimeout
 	}
 }
 

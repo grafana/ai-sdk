@@ -64,6 +64,11 @@ type StreamError struct {
 
 func (StreamError) textStreamPart() {}
 
+// StreamPing is a provider keep-alive, not generated output.
+type StreamPing struct{}
+
+func (StreamPing) textStreamPart() {}
+
 // StreamRaw carries unprocessed provider data (when IncludeRawChunks is set).
 type StreamRaw struct {
 	RawValue json.RawMessage

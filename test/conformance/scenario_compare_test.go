@@ -81,14 +81,56 @@ func TestCompareScenario_RequiresRegisteredProviderPartsGolden(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestCompareScenario_GatewayTypedPings(t *testing.T) {
+	dir := t.TempDir()
+	for file, contents := range map[string]string{
+		"config.yaml":             "model: test\n",
+		"expected.jsonl":          "",
+		"expected-requests.jsonl": "",
+		providerPartsFile:         `{"parts":[{"type":"raw","rawValue":{"type":"ping"}},{"type":"ping"},{"type":"text-delta","delta":"hello"}]}`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(contents), 0o600))
+	}
+
+	rawPing := map[string]any{"type": string(provider.PartRaw), "rawValue": map[string]any{"type": string(provider.PartPing)}}
+	ping := map[string]any{"type": string(provider.PartPing)}
+	text := map[string]any{"type": string(provider.PartTextDelta), "delta": "hello"}
+	for _, tc := range []struct {
+		name     string
+		parts    providerPartsCall
+		gateway  bool
+		mismatch bool
+	}{
+		{name: "gateway omits typed ping", parts: providerPartsCall{rawPing, text}, gateway: true},
+		{name: "gateway leaks typed ping", parts: providerPartsCall{rawPing, ping, text}, gateway: true, mismatch: true},
+		{name: "gateway loses raw ping", parts: providerPartsCall{text}, gateway: true, mismatch: true},
+		{name: "direct retains both pings", parts: providerPartsCall{rawPing, ping, text}},
+		{name: "direct loses typed ping", parts: providerPartsCall{rawPing, text}, mismatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := ScenarioResult{ProviderParts: []providerPartsCall{tc.parts}}
+			errors, err := CompareScenario(TestCase{Dir: dir, Provider: "anthropic"}, result, nil, tc.gateway)
+			require.NoError(t, err)
+			if tc.mismatch {
+				assert.Contains(t, strings.Join(errors, "\n"), "provider parts differ")
+			} else {
+				assert.Empty(t, errors)
+			}
+		})
+	}
+}
+
 func TestCompareScenario_GatewayFixedProviderError(t *testing.T) {
 	for _, tc := range []struct {
 		name, direct string
+		typedPing    bool
 		gateway      bool
 		change       func(part, fields map[string]any)
 		matches      bool
 	}{
 		{name: "exact public error matches local oracle", gateway: true, matches: true},
+		{name: "exact public error after omitted ping", gateway: true, typedPing: true, matches: true},
+		{name: "extra status after omitted ping", gateway: true, typedPing: true, change: func(_, fields map[string]any) { fields["statusCode"] = 500 }},
 		{name: "direct lane retains error details"},
 		{name: "native oracle retains error details", gateway: true, direct: `{"message":"native failure","code":"native_code"}`},
 		{name: "wrong code", gateway: true, change: func(_, fields map[string]any) { fields["code"] = "other" }},
@@ -104,6 +146,9 @@ func TestCompareScenario_GatewayFixedProviderError(t *testing.T) {
 			want := `{"type":"error"}`
 			if tc.direct != "" {
 				want = `{"type":"error","error":` + tc.direct + `}`
+			}
+			if tc.typedPing {
+				want = `{"type":"ping"},` + want
 			}
 			for file, contents := range map[string]string{
 				"config.yaml": "model: test\n", "expected.jsonl": "", "expected-requests.jsonl": "",

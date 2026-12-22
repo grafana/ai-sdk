@@ -22,13 +22,13 @@ func TestDoStream_EventSize(t *testing.T) {
 		wantError bool
 	}{
 		{name: "large first message_start"},
-		{name: "oversized multiline event", wantError: true},
+		{name: "oversized multiline ping", wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reads []io.Reader
 			var wantStartSize int
 			if tc.wantError {
-				reads = append(reads, strings.NewReader(transportSSE(transportEvents[:1])+"event: ignored\n"))
+				reads = append(reads, strings.NewReader(transportSSE(transportEvents[:1])+"event: ping\ndata: {\"type\":\"ping\"}\n"))
 				line := "data: " + strings.Repeat(" ", miB) + "\n"
 				for range 65 {
 					reads = append(reads, strings.NewReader(line))
@@ -54,7 +54,11 @@ func TestDoStream_EventSize(t *testing.T) {
 			model := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithHTTPClient(client), option.WithMaxRetries(0)))
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			result, err := model.DoStream(ctx, provider.CallOptions{IncludeRawChunks: true, Prompt: []provider.Message{provider.UserText("hello")}})
+			result, err := model.DoStream(ctx, provider.CallOptions{
+				IncludeRawChunks: true,
+				Prompt:           []provider.Message{provider.UserText("hello")},
+				ProviderOptions:  provider.BuildProviderOptions(AnthropicOptions{IncludePings: new(true)}),
+			})
 			require.NoError(t, err)
 			var rawSizes []int
 			var failures []provider.StreamPart
@@ -66,6 +70,8 @@ func TestDoStream_EventSize(t *testing.T) {
 					failures = append(failures, part)
 				case provider.PartRaw:
 					rawSizes = append(rawSizes, len(part.RawValue))
+				case provider.PartPing:
+					t.Error("unexpected typed ping")
 				case provider.PartTextDelta:
 					text += part.Delta
 				case provider.PartFinish:
