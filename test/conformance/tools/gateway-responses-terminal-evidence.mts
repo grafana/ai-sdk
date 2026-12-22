@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { type loadQuota, nativeFaults, terminalRows } from "./gateway-responses-terminal-cases.mts";
+import { type loadQuota, nativeFaults, terminalRows, type TerminalRow } from "./gateway-responses-terminal-cases.mts";
 import type { ResponsesDriver } from "./gateway-responses-termination.mts";
 
 type ExpectedRow = typeof terminalRows[number];
@@ -36,13 +36,17 @@ function expectedExchange({ scenario, driver }: ExpectedRow, side: Side) {
 export function inspectRequiredTerminalEvidence(raw: unknown, expected: {
   pins: Record<ResponsesDriver, string>;
   input?: ReturnType<typeof loadQuota>["provenance"];
+  rows?: readonly TerminalRow[];
 }) {
+  const selected = expected.rows ?? terminalRows;
   const report = object(raw);
   const actualRows = list(report.rows).map(object);
   const groupErrorCount = Array.isArray(report.errors) ? report.errors.length : null;
-  let valid = report.started === true && groupErrorCount === 0 && actualRows.length === terminalRows.length && !!expected.input && isDeepStrictEqual(report.input, expected.input)
+  const selectedIDs = new Set(selected.map(row => row.id));
+  let valid = report.started === true && groupErrorCount === 0 && selected.length > 0 && selectedIDs.size === selected.length
+    && actualRows.length === selected.length && !!expected.input && isDeepStrictEqual(report.input, expected.input)
     && typeof report.publicPath === "string" && /^\/apis\/aigateway\.ext\.grafana\.app\/v1alpha1\/namespaces\/[a-z0-9-]+\/v1\/responses$/.test(report.publicPath);
-  const rows = terminalRows.map(row => {
+  const rows = selected.map(row => {
     const { id, scenario, source, driver, sides } = row;
     const matches = actualRows.filter(actual => actual.id === id);
     const actual = matches[0] ?? {};

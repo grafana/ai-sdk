@@ -308,6 +308,49 @@ and `GRAFANA_PLATFORM` (or `--grafana-platform`). The inbound lane still builds
 its separate race-enabled test host and requires the host C toolchain; it does
 not use Docker or require the Grafana image when selected alone.
 
+## Shard the required Gateway replays
+
+The shard inventory includes the full packaged ProviderWire matrix, recorded
+Chat and Messages inbound cases, and required Responses success and terminal
+cases. It does not replace the direct Go replay, TypeScript harness and
+typecheck, Vertex replay, or recorded-expectation freshness checks.
+
+From the repository root, plan a matrix and run each one-based shard on the same
+clean revision. Use a separate output directory per shard and a fresh local run
+ID shared by the shards and merge. The shard count does not change which cases run.
+
+```bash
+mise deps install --only test
+pnpm --filter @ai-sdk/conformance-tools exec tsx gateway-conformance-shards.mts plan
+# Run 1/5 through 5/5 if the plan chooses five shards:
+evidence=$(mktemp -d)
+run_id=$(basename "$evidence")
+mkdir "$evidence/shards"
+GRAFANA_VERSION=nightly@sha256:... mise run gateway-conformance -- \
+  --shard 1/5 --run-id "$run_id" --output "$evidence/shards/shard-1"
+pnpm --filter @ai-sdk/conformance-tools exec tsx gateway-conformance-shards.mts merge \
+  --shards 5 --run-id "$run_id" --reports "$evidence/shards" --output "$evidence/merged.json"
+```
+
+The merge rediscovers the inventory. It requires each shard's report and any
+assigned Responses proof, rejects missing or duplicate rows, and fails if a row
+did not pass with an actual client invocation. CI reports must be from the same
+run attempt. Rerun all jobs if a partial rerun cannot supply current reports.
+
+Weights are per-row median milliseconds, initially seeded from ordinary Linux
+main runs `50313287460`, `50313448416`, `50315516712`, `50317555486`, and
+`50320583720`. To refresh them, download successful ordinary run artifacts
+and pass the extracted directories to the timing helper. It accepts the old
+packaged and inbound phase reports as well as shard reports:
+
+```bash
+node test/conformance/tools/gateway-shard-timings.mts /path/to/artifacts \
+  > test/conformance/tools/gateway-shard-weights.json
+```
+
+Missing measurements use comparable medians or a default weight. Timings
+only affect scheduling; they are never accepted as evidence of a pass.
+
 ## Preview one Gateway evidence report
 
 From the repository root, with test dependencies installed:
