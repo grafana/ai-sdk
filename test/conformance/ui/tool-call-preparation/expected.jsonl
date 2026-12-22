@@ -1,0 +1,8 @@
+{"type":"start","messageId":"message-1"}
+{"type":"start-step"}
+{"type":"tool-input-start","toolCallId":"call-1","toolName":"lookup"}
+{"type":"tool-input-delta","toolCallId":"call-1","inputTextDelta":"{\"value\":42}"}
+{"type":"tool-input-available","toolCallId":"call-1","toolName":"lookup","input":{"value":"fixed"}}
+{"type":"tool-output-available","toolCallId":"call-1","output":"fixed"}
+{"type":"finish-step"}
+{"type":"finish","finishReason":"tool-calls"}

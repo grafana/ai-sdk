@@ -490,17 +490,14 @@ func createToolModelOutput(tp toolPartFields, tools ToolSet) (*provider.ToolResu
 	return &provider.ToolResultOutput{Type: provider.ToolOutputJSON, JSON: tp.Output}, nil
 }
 
-// toolSetToProviderTools converts a ToolSet map to a sorted slice of provider.Tool.
-// Tools are sorted by name for deterministic provider calls.
-func toolSetToProviderTools(tools ToolSet) ([]provider.Tool, []provider.Warning) {
+func toolSetToProviderTools(tools ToolSet, order ...string) ([]provider.Tool, []provider.Warning) {
 	if len(tools) == 0 {
 		return nil, nil
 	}
-	names := slices.Sorted(maps.Keys(tools))
 
 	result := make([]provider.Tool, 0, len(tools))
 	var warnings []provider.Warning
-	for _, name := range names {
+	for _, name := range orderedToolNames(tools, order) {
 		t := tools[name]
 		switch t.Type {
 		case UserToolProvider:
@@ -537,6 +534,31 @@ func toolSetToProviderTools(tools ToolSet) ([]provider.Tool, []provider.Warning)
 		}
 	}
 	return result, warnings
+}
+
+func orderedToolNames(tools ToolSet, order []string) []string {
+	if len(order) == 0 {
+		return slices.Sorted(maps.Keys(tools))
+	}
+	names := make([]string, 0, len(tools))
+	listed := make(map[string]struct{}, len(tools))
+	for _, name := range order {
+		if _, ok := tools[name]; !ok {
+			continue
+		}
+		if _, duplicate := listed[name]; !duplicate {
+			listed[name] = struct{}{}
+			names = append(names, name)
+		}
+	}
+	suffix := len(names)
+	for name := range tools {
+		if _, ok := listed[name]; !ok {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names[suffix:])
+	return names
 }
 
 func providerMetadataToOptions(meta provider.ProviderMetadata) provider.ProviderOptions {
