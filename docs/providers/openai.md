@@ -140,6 +140,19 @@ and stored continuations.
 Provider-executed tools are different from Go tools with an `Execute` function:
 they run in OpenAI's environment and follow OpenAI's data and security model.
 
+## Reuse a function from conversation history
+
+When a tool result already introduces a registered function through
+`additionalTools`, set `OpenAIToolOptions.OmitFromRequestTools` to `true` on
+that function to avoid repeating its definition in the top-level `tools` array.
+The Responses adapter still includes the definition in the `additional_tools`
+history item. If you omit every function and have no other tools, the request
+sends `"tools": []`.
+
+The SDK still validates arguments and can run the function's local `Execute`
+handler. To prevent execution, remove the function from the active tool set
+or enforce permissions in the handler.
+
 ## Recognize refusals
 
 When the model refuses, the refusal arrives as ordinary text and the response
