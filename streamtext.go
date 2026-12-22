@@ -1135,6 +1135,8 @@ loop:
 			if part.ProviderMetadata != nil {
 				active.providerMetadata = part.ProviderMetadata
 			}
+			// Keep the step output current: the stream may end without a reasoning end.
+			reasoningBlocks[active.outputIndex] = ReasoningTextOutput{Text: active.text.String(), ProviderMetadata: active.providerMetadata}
 			if idx, ok := responseReasoningIndex[part.ID]; ok {
 				step.responseContent[idx].Text += part.Delta
 				if active.providerMetadata != nil {
