@@ -132,9 +132,17 @@ func (m *model) setHeaders(req *http.Request, callHeaders map[string]string, str
 		req.Header.Set("Authorization", "Bearer "+m.apiKey)
 	}
 	for k, v := range m.headers {
+		if strings.EqualFold(k, "Host") {
+			req.Host = v
+			continue
+		}
 		req.Header.Set(k, v)
 	}
 	for k, v := range callHeaders {
+		if strings.EqualFold(k, "Host") {
+			req.Host = v
+			continue
+		}
 		req.Header.Set(k, v)
 	}
 	if m.apiKeyFunc == nil {
