@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/grafana/agento11y/go/otelgenai"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/fallback"
@@ -26,6 +27,7 @@ import (
 	collectormetric "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	collectortrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
+	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -176,7 +178,7 @@ func TestOTLPDelivery_ReceivesIsolatedSignals(t *testing.T) {
 				require.NoError(t, proto.Unmarshal(got.body, &body))
 				require.Len(t, body.ResourceMetrics, 1)
 				resource := body.ResourceMetrics[0]
-				assert.Empty(t, resource.GetResource().GetAttributes())
+				metricWriterID(t, resource.GetResource())
 				require.Len(t, resource.ScopeMetrics, 1)
 				require.Len(t, resource.ScopeMetrics[0].Metrics, 1)
 				m := resource.ScopeMetrics[0].Metrics[0]
@@ -228,4 +230,80 @@ func TestOTLPDelivery_ReceivesIsolatedSignals(t *testing.T) {
 	require.NoError(t, metricLease.Value().ForceFlush(ctx))
 	assert.Empty(t, posts)
 
+}
+
+func metricWriterID(t *testing.T, res *resourcepb.Resource) string {
+	t.Helper()
+	require.Len(t, res.GetAttributes(), 2)
+	attrs := map[string]string{}
+	for _, attr := range res.GetAttributes() {
+		attrs[attr.GetKey()] = attr.GetValue().GetStringValue()
+	}
+	id := attrs["service.instance.id"]
+	parsed, err := uuid.Parse(id)
+	require.NoError(t, err)
+	assert.Equal(t, uuid.Version(4), parsed.Version())
+	assert.Equal(t, uuid.RFC4122, parsed.Variant())
+	assert.Equal(t, map[string]string{"service.name": "grafana-ai-gateway", "service.instance.id": parsed.String()}, attrs)
+	return id
+}
+
+func TestOTLPFactory_OverlappingMetricWriters(t *testing.T) {
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "service.instance.id=ambient-writer,private.attribute=canary")
+	t.Setenv("OTEL_SERVICE_NAME", "ambient-service")
+	posts := make(chan []byte, 4)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if assert.NoError(t, err) {
+			posts <- body
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+	}))
+	t.Cleanup(server.Close)
+	f := testOTLPFactories(t, server, slog.New(slog.DiscardHandler))
+	target := testExportTarget(t, f, server.URL, SignalMetrics)
+	build := func() (MetricPipeline, func()) {
+		gate := newExportGate(target.Destination.Endpoint, time.Now().Add(time.Minute), otlpExportTimeout)
+		t.Cleanup(gate.revoke)
+		res, err := f.metrics(t.Context(), target, gate)
+		require.NoError(t, err)
+		closeProvider := sync.OnceFunc(func() { assert.NoError(t, res.Shutdown(context.Background())) })
+		t.Cleanup(closeProvider)
+		return res.Value, closeProvider
+	}
+	writerAt := func(want int64) string {
+		t.Helper()
+		require.Len(t, posts, 1)
+		data := <-posts
+		var payload collectormetric.ExportMetricsServiceRequest
+		require.NoError(t, proto.Unmarshal(data, &payload))
+		require.Len(t, payload.ResourceMetrics, 1)
+		rm := payload.ResourceMetrics[0]
+		require.Len(t, rm.ScopeMetrics, 1)
+		require.Len(t, rm.ScopeMetrics[0].Metrics, 1)
+		m := rm.ScopeMetrics[0].Metrics[0]
+		assert.Equal(t, catalogCalls, m.Name)
+		assert.Equal(t, metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE, m.GetSum().GetAggregationTemporality())
+		require.Len(t, m.GetSum().GetDataPoints(), 1)
+		assert.Equal(t, want, m.GetSum().GetDataPoints()[0].GetAsInt())
+		return metricWriterID(t, rm.GetResource())
+	}
+	ctx := t.Context()
+	old, closeOld := build()
+	old.catalog.calls.Add(ctx, 7)
+	require.NoError(t, old.ForceFlush(ctx))
+	oldID := writerAt(7)
+
+	next, closeNext := build()
+	next.catalog.calls.Add(ctx, 3)
+	require.NoError(t, next.ForceFlush(ctx))
+	nextID := writerAt(3)
+	assert.NotEqual(t, oldID, nextID)
+
+	old.catalog.calls.Add(ctx, 4)
+	closeOld()
+	assert.Equal(t, oldID, writerAt(11))
+	next.catalog.calls.Add(ctx, 2)
+	closeNext()
+	assert.Equal(t, nextID, writerAt(5))
 }
