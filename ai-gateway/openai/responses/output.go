@@ -268,6 +268,11 @@ func mapGenerate(result *provider.GenerateResult, r mappedRequest, out *response
 		return err
 	}
 	out.Status = terminal
+	if n := len(out.Output); terminal == statusIncomplete && n > 0 {
+		if m, ok := out.Output[n-1].(*messageOutput); ok {
+			m.Status = statusIncomplete
+		}
+	}
 	if reason != "" {
 		out.IncompleteDetails = &incompleteDetails{reason}
 	}

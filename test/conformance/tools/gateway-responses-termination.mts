@@ -160,7 +160,7 @@ export function assertClosedTextItems(events: ResponseStreamEvent[], response: R
   for (const [index, item] of response.output.entries()) {
     assert.equal(item.type, "message");
     assert.equal(item.role, "assistant");
-    assert.equal(item.status, "completed");
+    assert.equal(item.status, response.status === "incomplete" && index === response.output.length - 1 ? "incomplete" : "completed");
     assert.equal(item.content.length, 1);
     const output = item.content[0];
     assert.equal(output.type, "output_text");

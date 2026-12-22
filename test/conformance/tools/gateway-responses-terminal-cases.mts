@@ -125,7 +125,7 @@ const doneItem = { ...openItem, status: "completed", content: [filledText] };
 const nativeResponse = { id: "resp_synthetic", object: "response", created_at: 1750000000,
   model: nativeModel, status: "in_progress", output: [], error: null, incomplete_details: null, usage: null };
 
-function syntheticWire() {
+function syntheticWire(item: Body = doneItem) {
   let sequence = 0;
   const frame = (type: string, body: Body) => `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence++, ...body })}\n\n`;
   const pos = { item_id: openItem.id, output_index: 0 };
@@ -136,7 +136,7 @@ function syntheticWire() {
     frame("response.output_text.delta", { ...part, delta: partialText });
   const done = () => frame("response.output_text.done", { ...part, text: partialText, logprobs: [] }) +
     frame("response.content_part.done", { ...part, part: filledText }) +
-    frame("response.output_item.done", { output_index: 0, item: doneItem });
+    frame("response.output_item.done", { output_index: 0, item });
   return { prefix, frame, done };
 }
 
@@ -145,7 +145,9 @@ export function replyNative(res: ServerResponse, scenario: Case, tape: Buffer) {
     res.writeHead(200, { "content-type": typeSSE }).end(tape);
     return;
   }
-  const { prefix, frame, done } = syntheticWire();
+  const incomplete = scenario === "incomplete-length" || scenario === "incomplete-content-filter";
+  const finalItem = incomplete ? { ...doneItem, status: "incomplete" } : doneItem;
+  const { prefix, frame, done } = syntheticWire(finalItem);
   if (scenario === "transport-truncated") {
     const truncated = prefix + 'event: response.failed\ndata: {"type":"response.failed"';
     res.writeHead(200, { "content-type": typeSSE, "content-length": Buffer.byteLength(truncated) + 1, connection: "close" }).end(truncated);
@@ -162,7 +164,7 @@ export function replyNative(res: ServerResponse, scenario: Case, tape: Buffer) {
   } else {
     const reason = scenario === "incomplete-length" ? "max_output_tokens" : "content_filter";
     res.end(prefix + done() + frame("response.incomplete", {
-      response: { ...nativeResponse, status: "incomplete", output: [doneItem], incomplete_details: { reason }, usage: nativeUsage },
+      response: { ...nativeResponse, status: "incomplete", output: [finalItem], incomplete_details: { reason }, usage: nativeUsage },
     }));
   }
 }

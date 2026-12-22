@@ -86,6 +86,10 @@ type encoder struct {
 
 	terminal         status
 	incompleteReason string
+
+	// deferred is the text item whose provider block has ended but whose close
+	// events wait until the next item or the finish shows whether it was cut off.
+	deferred *textState
 }
 
 func newEncoder(r mappedRequest, resp *response) *encoder {
@@ -117,6 +121,7 @@ func snapshot(r *response) *response {
 }
 
 func (e *encoder) openItem(prefix string, build func(id string) any) int {
+	e.closeText(statusCompleted)
 	index := len(e.resp.Output)
 	item := build(itemID(prefix, e.resp.ID, index))
 	e.resp.Output = append(e.resp.Output, item)
@@ -258,12 +263,12 @@ func (e *encoder) consume(p provider.StreamPart) error {
 			return errOutput
 		}
 		t.open = false
-		t.item.Status = statusCompleted
 		t.item.Content[0].Text = t.text.String()
-		part := t.item.Content[0]
-		e.add(event{Type: eventTextDone, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Text: ptr(part.Text), Logprobs: &[]any{}})
-		e.add(event{Type: eventContentPartDone, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Part: part})
-		e.add(event{Type: eventItemDone, OutputIndex: ptr(t.index), Item: clone(t.item)})
+		e.closeText(statusCompleted)
+		e.deferred = t
+		if t.index != len(e.resp.Output)-1 {
+			e.closeText(statusCompleted)
+		}
 		return nil
 	case provider.PartToolInputStart:
 		if p.ID == "" || len(p.ID) > 256 || !namePattern.MatchString(p.ToolName) || e.tools[p.ID] != nil || p.ProviderExecuted || boolValue(p.Dynamic) || (p.InputEncoding != "" && p.InputEncoding != provider.ToolInputEncodingJSON) {
@@ -337,6 +342,21 @@ func (e *encoder) openTool(id, name string) *toolState {
 	return t
 }
 
+// closeText emits the close events of the deferred text item with the given
+// item status.
+func (e *encoder) closeText(st status) {
+	t := e.deferred
+	if t == nil {
+		return
+	}
+	e.deferred = nil
+	t.item.Status = st
+	part := t.item.Content[0]
+	e.add(event{Type: eventTextDone, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Text: ptr(part.Text), Logprobs: &[]any{}})
+	e.add(event{Type: eventContentPartDone, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Part: part})
+	e.add(event{Type: eventItemDone, OutputIndex: ptr(t.index), Item: clone(t.item)})
+}
+
 // finish validates the complete output and closes any open reasoning item.
 // The terminal event waits for complete, so a failure after the finish still
 // ends the stream with only response.failed.
@@ -379,6 +399,7 @@ func (e *encoder) finish(p provider.StreamPart) error {
 
 // complete adds the terminal event for the finish that finish accepted.
 func (e *encoder) complete() {
+	e.closeText(e.terminal)
 	e.resp.Status = e.terminal
 	typ := eventCompleted
 	if e.incompleteReason != "" {
@@ -410,6 +431,7 @@ func (e *encoder) materialize() {
 
 // fail adds a response.failed event with the fixed error for status.
 func (e *encoder) fail(status int) {
+	e.closeText(statusCompleted)
 	e.materialize()
 	apiErr := errorFor(status)
 	e.resp.Status = statusFailed
