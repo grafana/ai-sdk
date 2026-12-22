@@ -477,3 +477,11 @@ expectation from authentic matching-dialect provider input.
 - **WHEN** either SDK requests the recorded namespaced Chat text stream through the platform test host
 - **THEN** the SDK observes the expected identity, assembled text, terminal reason and usage
 - **AND** exactly one translated native request reaches replay with the expected method, route, backend credential and request body
+
+### Requirement: Chat withholds undeclared streamed tool calls
+
+Before emitting the first tool delta, the adapter SHALL check that the normalized tool name matches a function declared in the current request. Existing provider-ownership, input-encoding and argument checks SHALL apply.
+
+#### Scenario: Undeclared streamed tool input
+- **WHEN** the provider starts streamed tool input for an undeclared name
+- **THEN** the adapter emits the fixed upstream error without exposing a tool delta for that call or a successful terminal sentinel
