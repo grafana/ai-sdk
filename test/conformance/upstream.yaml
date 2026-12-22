@@ -581,7 +581,9 @@ knownGaps:
     description: ToUIMessageStream supplies a default ID generator when given
       original messages and skips an unused generation on continuation. Timeout
       warnings are returned on successful results rather than logged globally
-      before invocation.
+      before invocation. UI tool-error history mismatch warnings use the optional
+      OnUIMessageStreamWarning callback rather than a global logger; without the
+      callback no warning is logged.
   - id: video-model-surface
     surface: provider-contract
     status: gap
