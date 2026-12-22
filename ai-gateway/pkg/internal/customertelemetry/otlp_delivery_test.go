@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/grafana/agento11y/go/otelgenai"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/fallback"
@@ -26,6 +27,7 @@ import (
 	collectormetric "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	collectortrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
+	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -142,13 +144,12 @@ func TestOTLPDelivery_ReceivesIsolatedSignals(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	seen := map[string]bool{}
-	for range 4 {
+	seen := map[string]int{}
+	for range 6 {
 		select {
 		case got := <-posts:
 			key := got.user + got.path
-			assert.False(t, seen[key])
-			seen[key] = true
+			seen[key]++
 			for _, canary := range []string{testWriteToken, "canary", base64.StdEncoding.EncodeToString([]byte(got.user + ":" + testWriteToken))} {
 				assert.NotContains(t, string(got.body), canary)
 			}
@@ -176,7 +177,7 @@ func TestOTLPDelivery_ReceivesIsolatedSignals(t *testing.T) {
 				require.NoError(t, proto.Unmarshal(got.body, &body))
 				require.Len(t, body.ResourceMetrics, 1)
 				resource := body.ResourceMetrics[0]
-				assert.Empty(t, resource.GetResource().GetAttributes())
+				metricWriterID(t, resource.GetResource())
 				require.Len(t, resource.ScopeMetrics, 1)
 				require.Len(t, resource.ScopeMetrics[0].Metrics, 1)
 				m := resource.ScopeMetrics[0].Metrics[0]
@@ -191,15 +192,24 @@ func TestOTLPDelivery_ReceivesIsolatedSignals(t *testing.T) {
 				if got.user == "202" {
 					expected = 2
 				}
-				assert.Equal(t, expected, d.GetSum())
+				if seen[key] == 1 {
+					assert.Zero(t, d.GetCount())
+					assert.Zero(t, d.GetSum())
+				} else {
+					assert.Equal(t, expected, d.GetSum())
+				}
 			default:
 				t.Errorf("unexpected path %q", got.path)
 			}
 		case <-ctx.Done():
-			t.Fatalf("received %d of 4 expected OTLP requests", len(seen))
+			t.Fatalf("timed out waiting for OTLP requests, received %v", seen)
 		}
 	}
 
+	for _, user := range []string{"101", "202"} {
+		assert.Equal(t, 1, seen[user+otlpPath(SignalTraces)])
+		assert.Equal(t, 2, seen[user+otlpPath(SignalMetrics)])
+	}
 	stack := testStack(t, "stacks-101")
 	traceLease, _, err := delivery.Traces.Acquire(ctx, stack)
 	require.NoError(t, err)
@@ -228,4 +238,59 @@ func TestOTLPDelivery_ReceivesIsolatedSignals(t *testing.T) {
 	require.NoError(t, metricLease.Value().ForceFlush(ctx))
 	assert.Empty(t, posts)
 
+}
+
+func metricWriterID(t *testing.T, res *resourcepb.Resource) string {
+	t.Helper()
+	require.Len(t, res.GetAttributes(), 2)
+	attrs := map[string]string{}
+	for _, attr := range res.GetAttributes() {
+		attrs[attr.GetKey()] = attr.GetValue().GetStringValue()
+	}
+	id := attrs["service.instance.id"]
+	parsed, err := uuid.Parse(id)
+	require.NoError(t, err)
+	assert.Equal(t, uuid.Version(4), parsed.Version())
+	assert.Equal(t, uuid.RFC4122, parsed.Variant())
+	assert.Equal(t, map[string]string{"service.name": "grafana-ai-gateway", "service.instance.id": parsed.String()}, attrs)
+	return id
+}
+
+func TestOTLPFactory_OverlappingMetricWriters(t *testing.T) {
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "service.instance.id=ambient-writer,private.attribute=canary")
+	t.Setenv("OTEL_SERVICE_NAME", "ambient-service")
+	r := newMetricReceiver(t)
+	writerAt := func(want int64) string {
+		t.Helper()
+		id, ms := r.read(t)
+		require.Len(t, ms, 1)
+		m := ms[catalogCalls]
+		require.NotNil(t, m)
+		assert.Equal(t, catalogCalls, m.Name)
+		assert.Equal(t, metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE, m.GetSum().GetAggregationTemporality())
+		require.Len(t, m.GetSum().GetDataPoints(), 1)
+		assert.Equal(t, want, m.GetSum().GetDataPoints()[0].GetAsInt())
+		return id
+	}
+	ctx := t.Context()
+	old, closeOld := r.open(t)
+	old.catalog.calls.Add(ctx, 7)
+	require.NoError(t, old.ForceFlush(ctx))
+	oldID := writerAt(0)
+	assert.Equal(t, oldID, writerAt(7))
+
+	next, closeNext := r.open(t)
+	next.catalog.calls.Add(ctx, 3)
+	require.NoError(t, next.ForceFlush(ctx))
+	nextID := writerAt(0)
+	assert.Equal(t, nextID, writerAt(3))
+	assert.NotEqual(t, oldID, nextID)
+
+	old.catalog.calls.Add(ctx, 4)
+	closeOld()
+	assert.Equal(t, oldID, writerAt(11))
+	next.catalog.calls.Add(ctx, 2)
+	closeNext()
+	assert.Equal(t, nextID, writerAt(5))
+	assert.Empty(t, r.factory.writers.idle, "active final collections cannot release their IDs")
 }

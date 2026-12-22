@@ -99,7 +99,7 @@ func TestGateway_CatalogObservabilityOptOut(t *testing.T) {
 		const calls = "grafana.gateway.catalog.call.count"
 		const attempts = "grafana.gateway.catalog.attempt.count"
 		const fallbacks = "grafana.gateway.catalog.fallback.count"
-		assert.ElementsMatch(t, []string{calls, attempts, fallbacks}, receiver.metrics["1"])
+		assert.ElementsMatch(t, []string{calls, attempts, fallbacks, calls, attempts, fallbacks}, receiver.metrics["1"])
 		assert.Equal(t, map[catalogPoint]int64{
 			{calls, testCatalogName, 1, "selected"}:     optedOut - 1,
 			{calls, testCatalogName, 2, "selected"}:     1,

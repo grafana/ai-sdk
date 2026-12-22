@@ -63,7 +63,10 @@ func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
 		resolver.closeIdleConnections()
 		return nil, err
 	}
-	poolMetrics, err := NewPool(factories.metrics, optionsPool)
+	factories.writers = &metricWriters{limit: optionsPool.MaxResources}
+	metricOptions := optionsPool
+	metricOptions.IdleRetention -= 5 * time.Second
+	poolMetrics, err := NewPool(factories.metrics, metricOptions)
 	if err != nil {
 		closeOTLPComposition(resolver, poolTraces.Close)
 		return nil, err

@@ -14,12 +14,12 @@ import (
 	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/exemplar"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -72,6 +72,7 @@ func (p MetricPipeline) ForceFlush(ctx context.Context) error {
 }
 
 type otlpFactories struct {
+	writers    *metricWriters
 	credential *WriteCredential
 	roots      *x509.CertPool
 	allowed    map[Signal]map[string]bool
@@ -177,18 +178,6 @@ func (e safeTraceExporter) ExportSpans(ctx context.Context, spans []sdktrace.Rea
 	return exportError(e.SpanExporter.ExportSpans(ctx, spans))
 }
 
-type safeMetricExporter struct{ sdkmetric.Exporter }
-
-func (e safeMetricExporter) Export(ctx context.Context, data *metricdata.ResourceMetrics) error {
-	if len(data.ScopeMetrics) == 0 {
-		return nil
-	}
-	// The metric SDK merges process environment attributes into its resource.
-	projected := *data
-	projected.Resource = resource.Empty()
-	return exportError(e.Exporter.Export(ctx, &projected))
-}
-
 func (f otlpFactories) traces(ctx context.Context, target ExportTarget, gate *ExportGate) (Resource[TracePipeline], error) {
 	if target.Signal != SignalTraces && target.Signal != SignalGenerations {
 		return Resource[TracePipeline]{}, ErrExportTarget
@@ -245,6 +234,15 @@ func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *E
 	if err != nil {
 		return Resource[MetricPipeline]{}, err
 	}
+	writerID, err := f.writers.take(target, f.now())
+	if err != nil {
+		transport.CloseIdleConnections()
+		return Resource[MetricPipeline]{}, ErrBuild
+	}
+	writerResource := resource.NewSchemaless(
+		attribute.String("service.name", "grafana-ai-gateway"),
+		attribute.String("service.instance.id", writerID.String()),
+	)
 	exporter, err := otlpmetrichttp.New(ctx,
 		otlpmetrichttp.WithEndpointURL(target.Destination.Endpoint),
 		otlpmetrichttp.WithHTTPClient(client), otlpmetrichttp.WithCompression(otlpmetrichttp.NoCompression),
@@ -257,10 +255,11 @@ func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *E
 		transport.CloseIdleConnections()
 		return Resource[MetricPipeline]{}, ErrBuild
 	}
-	reader := sdkmetric.NewPeriodicReader(safeMetricExporter{exporter},
+	streams := &metricExporter{Exporter: exporter, writerResource: writerResource, streams: make(map[metricSeries]*metricStream)}
+	reader := sdkmetric.NewPeriodicReader(streams,
 		sdkmetric.WithInterval(metricInterval), sdkmetric.WithTimeout(otlpExportTimeout))
 	provider := sdkmetric.NewMeterProvider(
-		sdkmetric.WithResource(resource.Empty()), sdkmetric.WithReader(reader),
+		sdkmetric.WithResource(writerResource), sdkmetric.WithReader(reader),
 		sdkmetric.WithView(customerMetricView), sdkmetric.WithCardinalityLimit(customerMetricCardinality),
 		sdkmetric.WithExemplarFilter(exemplar.AlwaysOffFilter))
 	counters, err := newCatalogCounters(provider.Meter(CustomerTraceScope))
@@ -274,6 +273,10 @@ func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *E
 		Shutdown: func(ctx context.Context) error {
 			defer transport.CloseIdleConnections()
 			err := provider.Shutdown(ctx)
+			now := f.now()
+			if err == nil && ctx.Err() == nil && gate.valid() && streams.reusable(now) {
+				f.writers.release(target, writerID, now)
+			}
 			if errors.Is(err, errOTLPExport) || errors.Is(err, context.DeadlineExceeded) ||
 				errors.Is(err, context.Canceled) || errors.Is(err, sdkmetric.ErrReaderShutdown) {
 				return nil

@@ -62,10 +62,18 @@ func TestRecordingClient_IndependentSignals(t *testing.T) {
 										}
 										assert.Len(t, attrs, 3)
 										assert.Equal(t, "inclusive", attrs[tokenSemantics])
-										assert.EqualValues(t, 1, point.Count)
+										if posts.Load() == 1 {
+											assert.EqualValues(t, 1, point.Count)
+										} else {
+											assert.Zero(t, point.Count)
+										}
 										totals[attrs[tokenType]] = point.GetSum()
 									}
-									assert.Equal(t, map[string]float64{"input": 8, "output": 4}, totals)
+									if posts.Load() == 1 {
+										assert.Equal(t, map[string]float64{"input": 8, "output": 4}, totals)
+									} else {
+										assert.Equal(t, map[string]float64{"input": 0, "output": 0}, totals)
+									}
 								}
 							}
 						}
@@ -112,7 +120,11 @@ func TestRecordingClient_IndependentSignals(t *testing.T) {
 				defer tl.Release()
 				require.NoError(t, tl.Value().ForceFlush(ctx))
 			}
-			assert.EqualValues(t, 1, posts.Load())
+			if signal == SignalMetrics {
+				assert.EqualValues(t, 2, posts.Load())
+			} else {
+				assert.EqualValues(t, 1, posts.Load())
+			}
 		})
 	}
 }
@@ -259,7 +271,7 @@ func TestRecordingClient_Omissions(t *testing.T) {
 			require.NoError(t, err)
 			defer meter.Release()
 			require.NoError(t, meter.Value().ForceFlush(t.Context()))
-			assert.EqualValues(t, 1, metricsReceived.Load())
+			assert.EqualValues(t, 2, metricsReceived.Load())
 			if reason == "" {
 				t.Run("expired policy without refresh budget", func(t *testing.T) {
 					cache := d.controller.cache
