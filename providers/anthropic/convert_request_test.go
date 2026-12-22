@@ -2990,8 +2990,10 @@ func TestBuildParams_BreakpointLimit(t *testing.T) {
 
 	hasBreakpointWarning := false
 	for _, w := range warnings {
-		if w.Feature == "cacheControl" {
+		if w.Feature == "cacheControl breakpoint limit" {
 			hasBreakpointWarning = true
+			assert.Equal(t, provider.WarnUnsupported, w.Type)
+			assert.Equal(t, "Maximum 4 cache breakpoints exceeded (found 5). This breakpoint will be ignored.", w.Details)
 			break
 		}
 	}
@@ -3166,7 +3168,8 @@ func TestBuildParams_ReasoningBlockNonCacheable(t *testing.T) {
 
 	hasWarning := false
 	for _, w := range warnings {
-		if w.Feature == "cacheControl" {
+		if w.Feature == "cache_control on non-cacheable context" {
+			assert.Equal(t, "cache_control cannot be set on thinking block. It will be ignored.", w.Details)
 			hasWarning = true
 			break
 		}
