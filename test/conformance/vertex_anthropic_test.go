@@ -43,6 +43,7 @@ type vertexAnthropicRequest struct {
 	Auth          string          `json:"auth"`
 	APIKey        bool            `json:"apiKey"`
 	VersionHeader bool            `json:"versionHeader"`
+	Beta          string          `json:"beta"`
 	ContentType   string          `json:"contentType"`
 	Body          json.RawMessage `json:"body"`
 }
@@ -86,12 +87,15 @@ func TestVertexAnthropicDifferential(t *testing.T) {
 	}}
 
 	for _, tc := range []struct {
-		name    string
-		fixture string
-		stream  bool
+		name     string
+		fixture  string
+		stream   bool
+		controls bool
 	}{
-		{"unary", "anthropic/upstream/unary-json-tool/input.response.json", false},
-		{"stream", "anthropic/upstream/json-tool-1/input.chunks.txt", true},
+		{name: "unary", fixture: "anthropic/upstream/unary-json-tool/input.response.json"},
+		{name: "stream", fixture: "anthropic/upstream/json-tool-1/input.chunks.txt", stream: true},
+		{name: "unary controls", fixture: "anthropic/upstream/unary-json-tool/input.response.json", controls: true},
+		{name: "stream controls", fixture: "anthropic/upstream/json-tool-1/input.chunks.txt", stream: true, controls: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, err := os.ReadFile(tc.fixture)
@@ -106,9 +110,33 @@ func TestVertexAnthropicDifferential(t *testing.T) {
 				},
 				Stream: tc.stream, Response: vertexAnthropicResponse(t, fixture, tc.stream),
 			}
+			want := expectedVertexAnthropicRequest(tc.stream)
+			if tc.controls {
+				input.Options.ProviderOptions = provider.BuildProviderOptions(provider.RawProviderOption{
+					Key: "anthropic",
+					Raw: json.RawMessage(`{
+						"cacheControl":{"type":"ephemeral"},
+						"metadata":{"userId":"opaque"},
+						"speed":"fast",
+						"serviceTier":"priority",
+						"inferenceGeo":"us",
+						"thinking":{"type":"adaptive","display":"updates","blockBinding":{"prefixMismatchBehavior":"drop_block"}}
+					}`),
+				})
+				var expected map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(want.Body, &expected))
+				expected["cache_control"] = json.RawMessage(`{"type":"ephemeral"}`)
+				expected["metadata"] = json.RawMessage(`{"user_id":"opaque"}`)
+				expected["speed"] = json.RawMessage(`"fast"`)
+				expected["service_tier"] = json.RawMessage(`"priority"`)
+				expected["inference_geo"] = json.RawMessage(`"us"`)
+				expected["thinking"] = json.RawMessage(`{"type":"adaptive","display":"updates","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`)
+				want.Body, err = json.Marshal(expected)
+				require.NoError(t, err)
+				want.Beta = "fast-mode-2026-02-01,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18"
+			}
 			ts := runTSVertexAnthropic(t, input)
 			goReplay := runGoVertexAnthropic(t, input, nil)
-			want := expectedVertexAnthropicRequest(tc.stream)
 			require.NoError(t, compareVertexRequest(want, ts.Request), "TypeScript")
 			require.NoError(t, compareVertexRequest(want, goReplay.Request), "Go")
 			if !tc.stream {
@@ -124,7 +152,9 @@ func TestVertexAnthropicDifferential(t *testing.T) {
 			require.Equal(t, string(provider.PartToolInputDelta), parts[5]["type"])
 			assertVertexUsage(t, parts[8], 849, 47)
 			require.NoError(t, compareVertexStream(t, ts.Output, goReplay.Output))
-			checkVertexAnthropicNegativeControls(t, input, fixture, want, ts.Output)
+			if !tc.controls {
+				checkVertexAnthropicNegativeControls(t, input, fixture, want, ts.Output)
+			}
 		})
 	}
 }
@@ -192,7 +222,7 @@ func runGoVertexAnthropic(t *testing.T, input vertexAnthropicInput, alterTarget 
 		requests = append(requests, vertexAnthropicRequest{
 			Method: r.Method, Origin: r.URL.Scheme + "://" + r.URL.Host, Path: r.URL.EscapedPath(), Query: query,
 			Auth: auth, APIKey: len(r.Header.Values("x-api-key"))+len(r.Header.Values("x-goog-api-key")) > 0, VersionHeader: len(r.Header.Values("anthropic-version")) > 0,
-			ContentType: r.Header.Get("content-type"), Body: body,
+			Beta: strings.Join(r.Header.Values("anthropic-beta"), ","), ContentType: r.Header.Get("content-type"), Body: body,
 		})
 		contentType := "application/json"
 		if input.Stream {
@@ -258,6 +288,7 @@ func compareVertexRequest(want, got vertexAnthropicRequest) error {
 		{"method", want.Method, got.Method}, {"origin", want.Origin, got.Origin},
 		{"path", want.Path, got.Path}, {"query", want.Query, got.Query}, {"auth", want.Auth, got.Auth},
 		{"content-type", want.ContentType, got.ContentType},
+		{"anthropic-beta", want.Beta, normalizeBetaHeader(got.Beta)},
 	} {
 		if field.want != field.got {
 			return fmt.Errorf("vertex request %s: want %q, got %q", field.name, field.want, field.got)

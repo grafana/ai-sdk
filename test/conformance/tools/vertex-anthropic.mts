@@ -33,6 +33,7 @@ function captureRequest(request: Request, body: unknown) {
     auth: auth === `Bearer ${token}` ? "bearer" : auth === null ? "absent" : "unexpected",
     apiKey: request.headers.has("x-api-key") || request.headers.has("x-goog-api-key"),
     versionHeader: request.headers.has("anthropic-version"),
+    beta: request.headers.get("anthropic-beta") ?? "",
     contentType: request.headers.get("content-type"),
     body,
   };

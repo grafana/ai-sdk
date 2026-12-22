@@ -48,7 +48,14 @@ type AnthropicOptions struct {
 	StructuredOutputMode   StructuredOutputMode `json:"structuredOutputMode,omitempty"`
 	DisableParallelToolUse *bool                `json:"disableParallelToolUse,omitempty"`
 	Effort                 string               `json:"effort,omitempty"` // "low", "medium", "high", "xhigh", "max"
-	Betas                  []string             `json:"betas,omitempty"`
+	// SendReasoning controls replay of assistant reasoning. Nil defaults to true.
+	SendReasoning *bool             `json:"sendReasoning,omitempty"`
+	CacheControl  *CacheControlType `json:"cacheControl,omitempty"`
+	Metadata      *RequestMetadata  `json:"metadata,omitempty"`
+	Speed         *InferenceSpeed   `json:"speed,omitempty"`
+	ServiceTier   *ServiceTier      `json:"serviceTier,omitempty"`
+	InferenceGeo  *InferenceGeo     `json:"inferenceGeo,omitempty"`
+	Betas         []string          `json:"betas,omitempty"`
 	// Safeguards requests opt-in dangerous-tool-use classification. A nonempty
 	// list sends the dangerous-tool-use-2026-09-03 beta. Confirm Anthropic has
 	// authorized it for the credential, model, and endpoint before enabling it.
@@ -67,6 +74,46 @@ type AnthropicOptions struct {
 }
 
 func (AnthropicOptions) ProviderKey() string { return "anthropic" }
+
+// RequestMetadata identifies an opaque caller to the Anthropic API.
+type RequestMetadata struct {
+	// UserID must not contain personal information. Nil omits metadata.
+	UserID *string `json:"userId,omitempty"`
+}
+
+// InferenceSpeed sets the inference speed of the primary attempt.
+type InferenceSpeed string
+
+const (
+	// InferenceSpeedStandard requests standard inference.
+	InferenceSpeedStandard InferenceSpeed = "standard"
+	// InferenceSpeedFast requests fast-mode inference and its beta.
+	InferenceSpeedFast InferenceSpeed = "fast"
+)
+
+// ServiceTier controls admission to a provider's inference service.
+type ServiceTier string
+
+const (
+	// ServiceTierAuto uses Anthropic's default admission policy.
+	ServiceTierAuto ServiceTier = "auto"
+	// ServiceTierStandardOnly limits Anthropic admission to standard capacity.
+	ServiceTierStandardOnly ServiceTier = "standard_only"
+	// ServiceTierStandard is the standard tier for compatible endpoints.
+	ServiceTierStandard ServiceTier = "standard"
+	// ServiceTierPriority is the priority tier for compatible endpoints.
+	ServiceTierPriority ServiceTier = "priority"
+)
+
+// InferenceGeo limits where inference can run.
+type InferenceGeo string
+
+const (
+	// InferenceGeoGlobal allows inference in any available geography.
+	InferenceGeoGlobal InferenceGeo = "global"
+	// InferenceGeoUS limits inference to US infrastructure.
+	InferenceGeoUS InferenceGeo = "us"
+)
 
 // CompactionType identifies an on-demand compaction operation.
 type CompactionType string
@@ -329,15 +376,69 @@ const (
 	// ThinkingDisplayOmitted redacts the thinking text but keeps a signature
 	// for multi-turn continuity.
 	ThinkingDisplayOmitted ThinkingDisplay = "omitted"
+	// ThinkingDisplayUpdates returns thinking updates between tool calls.
+	ThinkingDisplayUpdates ThinkingDisplay = "updates"
 )
+
+// ThinkingPrefixMismatchBehavior specifies how the server handles a thinking block
+// that does not match the replayed conversation prefix.
+type ThinkingPrefixMismatchBehavior string
+
+const (
+	// ThinkingPrefixMismatchError rejects the request.
+	ThinkingPrefixMismatchError ThinkingPrefixMismatchBehavior = "error"
+	// ThinkingPrefixMismatchDropBlock drops the mismatched block.
+	ThinkingPrefixMismatchDropBlock ThinkingPrefixMismatchBehavior = "drop_block"
+)
+
+// ThinkingBlockBinding sets the server policy for replayed thinking blocks.
+type ThinkingBlockBinding struct {
+	PrefixMismatchBehavior ThinkingPrefixMismatchBehavior `json:"prefixMismatchBehavior"`
+}
 
 // ThinkingConfig controls the thinking/reasoning mode.
 type ThinkingConfig struct {
-	Type         ThinkingType `json:"type"`
+	Type         ThinkingType `json:"type,omitempty"`
 	BudgetTokens int          `json:"budgetTokens,omitempty"` // required when Type == ThinkingEnabled
 	// Display controls visibility of thinking content. Only honored when
 	// Type == ThinkingAdaptive (mirrors upstream anthropic-language-model.ts).
 	Display ThinkingDisplay `json:"display,omitempty"`
+	// BlockBinding applies with adaptive thinking or when Type is unset.
+	BlockBinding *ThinkingBlockBinding `json:"blockBinding,omitempty"`
+}
+
+// UnmarshalJSON decodes fields according to the thinking mode.
+func (t *ThinkingConfig) UnmarshalJSON(data []byte) error {
+	type fields ThinkingConfig
+	result := fields(*t)
+	wire := struct {
+		*fields
+		BudgetTokens json.RawMessage `json:"budgetTokens"`
+		Display      json.RawMessage `json:"display"`
+		BlockBinding json.RawMessage `json:"blockBinding"`
+	}{fields: &result}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if result.Type != "" {
+		if len(wire.BudgetTokens) > 0 {
+			if err := json.Unmarshal(wire.BudgetTokens, &result.BudgetTokens); err != nil {
+				return fmt.Errorf("decoding thinking.budgetTokens: %w", err)
+			}
+		}
+		if len(wire.Display) > 0 {
+			if err := json.Unmarshal(wire.Display, &result.Display); err != nil {
+				return fmt.Errorf("decoding thinking.display: %w", err)
+			}
+		}
+	}
+	if len(wire.BlockBinding) > 0 && (result.Type == "" || result.Type == ThinkingAdaptive) {
+		if err := json.Unmarshal(wire.BlockBinding, &result.BlockBinding); err != nil {
+			return fmt.Errorf("decoding thinking.blockBinding: %w", err)
+		}
+	}
+	*t = ThinkingConfig(result)
+	return nil
 }
 
 // TaskBudgetType identifies the task-budget unit.
