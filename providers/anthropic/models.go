@@ -166,6 +166,8 @@ func getModelCapabilities(modelID string) modelCapabilities {
 	case baseFable5ModelPattern.MatchString(modelID):
 		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, rejectsSamplingParams: true, supportsXHighEffort: true, rejectsThinkingDisabled: true, rejectsBudgetThinking: true, isKnownModel: true}
 	case strings.Contains(modelID, "claude-opus-5-5"),
+		strings.Contains(modelID, "claude-opus-5-6"),
+		strings.Contains(modelID, "claude-sonnet-5-6"),
 		strings.Contains(modelID, "claude-fable-5-1"),
 		strings.Contains(modelID, "claude-fable-5-2"):
 		return modelCapabilities{maxOutputTokens: 128000, supportsAdaptiveThinking: true, supportsStructuredOutput: true, rejectsSamplingParams: true, supportsXHighEffort: true, rejectsThinkingDisabledAboveHighEffort: true, rejectsThinkingDisabled: true, rejectsBudgetThinking: true, rejectsForcedToolUse: true, isKnownModel: true}

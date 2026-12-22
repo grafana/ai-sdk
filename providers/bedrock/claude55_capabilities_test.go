@@ -15,6 +15,8 @@ func TestBuildRequest_AdaptiveOnlyClaudeTools(t *testing.T) {
 		wantNative bool
 	}{
 		{"us.anthropic.claude-opus-5-5-v1:0", true},
+		{"global.anthropic.claude-opus-5-6", true},
+		{"us.anthropic.claude-sonnet-5-6", true},
 		{"global.anthropic.claude-fable-5-1", false},
 		{"us.anthropic.claude-fable-5-2", false},
 	} {
@@ -72,6 +74,16 @@ func TestBuildRequest_AdaptiveOnlyClaudeTools(t *testing.T) {
 			assert.True(t, meta.usesJSONInstruction)
 			assert.False(t, meta.usesJSONResponseTool)
 			assert.Nil(t, req.ToolConfig)
+
+			req, warnings, _ = mustBuildRequest(t, tc.modelID, provider.CallOptions{
+				Prompt:    []provider.Message{provider.UserText("Hello")},
+				Reasoning: provider.ReasoningNone,
+			})
+			raw, err := json.Marshal(req.AdditionalModelRequestFields)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"thinking":{"type":"adaptive"},"output_config":{"effort":"low"}}`, string(raw))
+			require.Len(t, warnings, 1)
+			assert.Equal(t, "reasoning", warnings[0].Feature)
 		})
 	}
 }

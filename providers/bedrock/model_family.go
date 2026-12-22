@@ -139,7 +139,7 @@ var strictToolClaudeModelPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`claude-opus-4-(?:1|5|6)(?:[-.:]|$)`),
 	regexp.MustCompile(`claude-sonnet-4-(?:5|6)(?:[-.:]|$)`),
 	regexp.MustCompile(`claude-haiku-4-5(?:[-.:]|$)`),
-	regexp.MustCompile(`claude-(?:opus|sonnet)-5(?:-5)?(?:-\d{8})?(?:-v\d+)?(?:[:.]|$)`),
+	regexp.MustCompile(`claude-(?:opus|sonnet)-5(?:-[56])?(?:-\d{8})?(?:-v\d+)?(?:[:.]|$)`),
 	regexp.MustCompile(`claude-haiku-5-5(?:-\d{8})?(?:-v\d+)?(?:[:.]|$)`),
 }
 
@@ -170,7 +170,7 @@ func rejectsForcedToolUse(modelID string) bool {
 	return strings.Contains(modelID, "claude-sonnet-5-5") || adaptiveOnlyClaudeModelPattern.MatchString(modelID)
 }
 
-var adaptiveOnlyClaudeModelPattern = regexp.MustCompile(`(?:^|[./])claude-(?:fable-5-[12]|opus-5-5)(?:-\d{8})?(?:-v\d+)?(?::\d+)?$`)
+var adaptiveOnlyClaudeModelPattern = regexp.MustCompile(`(?:^|[./])claude-(?:fable-5-[12]|opus-5-[56]|sonnet-5-6)(?:-\d{8})?(?:-v\d+)?(?::\d+)?$`)
 var claude5ReasoningModelPattern = regexp.MustCompile(`(?:^|[./])(claude-(?:fable-5|opus-5))(?:-\d{8})?(?:-v\d+)?(?::\d+)?$`)
 
 type anthropicReasoningCapabilities struct {
