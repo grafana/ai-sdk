@@ -116,9 +116,10 @@ including local references and unions produced by SDK helpers such as
 `zodResponseFormat`. Schema compilation never loads external files or URLs.
 Omitting function parameters declares a function with an empty parameter list.
 
-Response IDs and model names describe the selected native response. Streaming
-identity is frozen once public content starts. Late native metadata and warnings
-can appear in the `grafana` extension on individual chunks. SDK accumulators may
+Response IDs and model names describe the selected native response. When native
+identity arrives, the adapter can flush the opening assistant-role chunk before
+text or tool output. The public identity is fixed from that opening chunk. Late
+metadata and warnings can appear in the `grafana` extension. SDK accumulators may
 omit those extensions, so inspect individual chunks when they matter. Chat does
 not include the per-call execution overview returned by ProviderWire.
 

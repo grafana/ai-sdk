@@ -310,6 +310,87 @@ func TestStreamingRejectsTextEncodedFunctionInput(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestStreaming_NativeIdentityOpensBeforeContent(t *testing.T) {
+	release := make(chan struct{})
+	model := &fakeModel{stream: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
+		parts := make(chan provider.StreamPart, len(textParts())+1)
+		parts <- provider.StreamPart{Type: provider.PartStreamStart}
+		parts <- provider.StreamPart{Type: provider.PartResponseMeta, ResponseID: "native-id", ModelID: "native-model", Timestamp: time.Unix(123, 0)}
+		go func() {
+			defer close(parts)
+			select {
+			case <-ctx.Done():
+			case <-release:
+				for _, part := range textParts()[1:] {
+					parts <- part
+				}
+			}
+		}()
+		return &provider.StreamResult{Stream: parts}, nil
+	}}
+	server := httptest.NewTLSServer(testHandler(t, model))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	client := openaisdk.NewClient(option.WithBaseURL(server.URL+"/v1"), option.WithHTTPClient(server.Client()), option.WithAPIKey("dummy"), option.WithMaxRetries(0))
+	stream := client.Chat.Completions.NewStreaming(ctx, openaisdk.ChatCompletionNewParams{Model: "alias", Messages: []openaisdk.ChatCompletionMessageParamUnion{openaisdk.UserMessage("hello")}})
+	defer func() { _ = stream.Close() }()
+	require.True(t, stream.Next(), "opening role chunk was not delivered while upstream was held: %v", stream.Err())
+	opening := stream.Current()
+	assert.Equal(t, "native-id", opening.ID)
+	assert.Equal(t, "native-model", opening.Model)
+	assert.Equal(t, int64(123), opening.Created)
+	require.Len(t, opening.Choices, 1)
+	assert.Equal(t, "assistant", opening.Choices[0].Delta.Role)
+	assert.Empty(t, opening.Choices[0].Delta.Content)
+	close(release)
+	var text, finish string
+	for stream.Next() {
+		chunk := stream.Current()
+		assert.Equal(t, opening.ID, chunk.ID)
+		assert.Equal(t, opening.Model, chunk.Model)
+		assert.Equal(t, opening.Created, chunk.Created)
+		for _, choice := range chunk.Choices {
+			text += choice.Delta.Content
+			assert.Empty(t, choice.Delta.Role)
+			if choice.FinishReason != "" {
+				finish = choice.FinishReason
+			}
+		}
+	}
+	require.NoError(t, stream.Err())
+	assert.Equal(t, "hello", text)
+	assert.Equal(t, "stop", finish)
+}
+
+type rejectFirstBodyWrite struct {
+	*httptest.ResponseRecorder
+	rejected bool
+}
+
+func (w *rejectFirstBodyWrite) Write(p []byte) (int, error) {
+	if !w.rejected {
+		w.rejected = true
+		return 0, io.ErrShortWrite
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestStreaming_NativeIdentityOpeningWriteFails(t *testing.T) {
+	model := &fakeModel{stream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+		return partsStream(provider.StreamPart{Type: provider.PartResponseMeta, ResponseID: "native-id"}), nil
+	}}
+	writer := &rejectFirstBodyWrite{ResponseRecorder: httptest.NewRecorder()}
+	req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(strings.TrimSuffix(basic, "}")+`,"stream":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	testHandler(t, model).ServeHTTP(writer, req)
+	assert.Equal(t, http.StatusOK, writer.Code)
+	assert.Equal(t, "text/event-stream", writer.Header().Get("Content-Type"))
+	assert.True(t, writer.rejected)
+	assert.Contains(t, writer.Body.String(), `"error"`)
+	assert.NotContains(t, writer.Body.String(), "[DONE]")
+}
+
 func TestNativeContract_StreamingSDK(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		t.Run(fmt.Sprint(late), func(t *testing.T) {
