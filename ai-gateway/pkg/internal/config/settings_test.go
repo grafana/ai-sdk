@@ -415,3 +415,27 @@ func mapLookup(values map[string]string) LookupEnv {
 		return value, ok
 	}
 }
+
+func TestParseSettings_ReasoningSealKey(t *testing.T) {
+	base := map[string]string{"GF_PLUGIN_ACCESS_MODE": "cloud"}
+	with := func(key string) map[string]string {
+		env := map[string]string{"GF_PLUGIN_REASONING_SEAL_KEY": key}
+		for k, v := range base {
+			env[k] = v
+		}
+		return env
+	}
+	settings, err := ParseSettings(mapLookup(base))
+	require.NoError(t, err)
+	assert.Empty(t, settings.ReasoningSealKey, "unset selects a per-process key")
+
+	key := strings.Repeat("k", MinReasoningSealKeyBytes)
+	settings, err = ParseSettings(mapLookup(with(key)))
+	require.NoError(t, err)
+	assert.Equal(t, key, settings.ReasoningSealKey)
+
+	_, err = ParseSettings(mapLookup(with(key[1:])))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "GF_PLUGIN_REASONING_SEAL_KEY")
+	assert.NotContains(t, err.Error(), key[1:], "the error never echoes the secret")
+}

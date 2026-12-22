@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -69,6 +70,13 @@ type reasoningState struct {
 	// reasoningBlockNoSummary until its first non-empty delta.
 	blocks    map[string]int
 	summaries []*strings.Builder
+	parts     map[string]*envelopePart
+	texts     map[string]*strings.Builder
+	order     []string
+	// textBytes counts the reasoning text kept for the envelope. Past
+	// maxEnvelopeSize no value can be issued, so the text is not kept.
+	textBytes int
+	overflow  bool
 }
 
 // encoder turns provider stream parts into Responses events. Every event it
@@ -151,6 +159,21 @@ func (e *encoder) closeReasoning() error {
 			return errOutput
 		}
 	}
+	if s.overflow {
+		if slices.ContainsFunc(s.order, func(id string) bool { return len(s.parts[id].Meta) > 0 }) {
+			e.r.served.reject()
+		}
+	} else {
+		parts := make([]envelopePart, 0, len(s.order))
+		for _, id := range s.order {
+			part := *s.parts[id]
+			if b := s.texts[id]; b != nil {
+				part.Text = b.String()
+			}
+			parts = append(parts, part)
+		}
+		s.item.EncryptedContent = e.r.served.seal(parts)
+	}
 	e.add(event{Type: eventItemDone, OutputIndex: ptr(s.index), Item: clone(s.item)})
 	e.reasoning = nil
 	return nil
@@ -184,6 +207,13 @@ func (e *encoder) consume(p provider.StreamPart) error {
 			return errOutput
 		}
 		e.reasoning.blocks[p.ID] = reasoningBlockNoSummary
+		part := &envelopePart{}
+		part.mergeMeta(p.ProviderMetadata)
+		if e.reasoning.parts == nil {
+			e.reasoning.parts = map[string]*envelopePart{}
+		}
+		e.reasoning.parts[p.ID] = part
+		e.reasoning.order = append(e.reasoning.order, p.ID)
 		return nil
 	case provider.PartReasoningDelta:
 		s := e.reasoning
@@ -193,6 +223,20 @@ func (e *encoder) consume(p provider.StreamPart) error {
 		summary, ok := s.blocks[p.ID]
 		if !ok || summary == reasoningBlockClosed {
 			return errOutput
+		}
+		s.parts[p.ID].mergeMeta(p.ProviderMetadata)
+		if !s.overflow {
+			if s.textBytes += len(p.Delta); s.textBytes > maxEnvelopeSize {
+				s.overflow, s.texts = true, nil
+			} else {
+				if s.texts == nil {
+					s.texts = map[string]*strings.Builder{}
+				}
+				if s.texts[p.ID] == nil {
+					s.texts[p.ID] = &strings.Builder{}
+				}
+				s.texts[p.ID].WriteString(p.Delta)
+			}
 		}
 		if p.Delta == "" {
 			return nil
@@ -217,6 +261,7 @@ func (e *encoder) consume(p provider.StreamPart) error {
 			return errOutput
 		}
 		s.blocks[p.ID] = reasoningBlockClosed
+		s.parts[p.ID].mergeMeta(p.ProviderMetadata)
 		if summary >= 0 {
 			s.item.Summary[summary].Text = s.summaries[summary].String()
 			part := s.item.Summary[summary]
@@ -305,7 +350,7 @@ func (e *encoder) consume(p provider.StreamPart) error {
 			t.arguments.WriteString(p.Input)
 			e.add(event{Type: eventArgumentsDelta, OutputIndex: ptr(t.index), ItemID: t.item.ID, Delta: ptr(p.Input)})
 		}
-		if t.final || !t.ended || t.item.Name != p.ToolName {
+		if t.final || !t.ended || t.item.flat != p.ToolName {
 			return errOutput
 		}
 		if t.arguments.Len() == 0 && p.Input == "{}" {
@@ -330,7 +375,8 @@ func (e *encoder) consume(p provider.StreamPart) error {
 func (e *encoder) openTool(id, name string) *toolState {
 	t := &toolState{}
 	t.index = e.openItem("fc", func(itemID string) any {
-		t.item = &functionCallOutput{ID: itemID, Type: itemFunctionCall, Status: statusInProgress, CallID: id, Name: name}
+		clientName, namespace := e.r.clientTool(name)
+		t.item = &functionCallOutput{ID: itemID, Type: itemFunctionCall, Status: statusInProgress, CallID: id, Name: clientName, Namespace: namespace, flat: name}
 		return t.item
 	})
 	e.tools[id] = t

@@ -32,7 +32,7 @@ function usage(response: Response) {
 function supportedItem(item: ResponseOutputItem, leg: ResponsesLeg): asserts item is SupportedItem {
   assert.ok(item.type === "message" || item.type === "function_call" || item.type === "reasoning", `unsupported recorded item: ${item.type}`);
   if (item.type === "reasoning" && leg === "mounted") {
-    assert.ok(!Object.hasOwn(item, "encrypted_content"), "mounted output leaked encrypted reasoning");
+    assert.ok(item.encrypted_content == null || /^(gwr1\.[A-Za-z0-9_-]+|<redacted>)$/.test(item.encrypted_content), "mounted output leaked encrypted reasoning");
   }
 }
 

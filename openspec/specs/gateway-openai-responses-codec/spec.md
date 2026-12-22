@@ -24,7 +24,7 @@ The codec SHALL accept a `POST /v1/responses` JSON body with only these fields: 
 - **AND** an out-of-range integer or a non-integer value other than `null` SHALL receive the fixed `400` error document with a null `param`, without a provider call
 
 ### Requirement: Responses input items
-The codec SHALL accept `input` as a string or as a list of `message`, `function_call`, `function_call_output` and `reasoning` items. Message content SHALL be `input_text`, `output_text` or `input_image` parts; an `input_image` `detail` of `auto`, `low`, `high` or `original` SHALL be accepted and not applied, a message `phase` and a function call `namespace` SHALL be accepted and ignored, and reasoning `content` SHALL be accepted and dropped. A `function_call_output` `output` SHALL be a string or a list of `input_text` parts, which the codec joins. `system` and `developer` messages SHALL become provider system messages in their input position. Every `function_call_output` SHALL answer an earlier `function_call` of the same `call_id`. Other items and parts SHALL be refused.
+The codec SHALL accept `input` as a string or as a list of `message`, `function_call`, `function_call_output`, `reasoning` and `web_search_call` items. Message content SHALL be `input_text`, `output_text` or `input_image` parts; an `input_image` `detail` of `auto`, `low`, `high` or `original` SHALL be accepted and not applied, a message `phase` SHALL be accepted and ignored, and reasoning `content` SHALL be accepted and dropped. A `function_call` `namespace` SHALL select the tool declared under that namespace with that `name`, and an absent or empty `namespace` SHALL select the top-level function. A `web_search_call` item SHALL be accepted and dropped. A `function_call_output` `output` SHALL be a string or a list of `input_text` parts, which the codec joins. `system` and `developer` messages SHALL become provider system messages in their input position. Every `function_call_output` SHALL answer an earlier `function_call` of the same `call_id`. Other items and parts SHALL be refused.
 
 #### Scenario: Developer message is the system prompt
 - **WHEN** the first input item is a `developer` message followed by a `user` message
@@ -34,9 +34,21 @@ The codec SHALL accept `input` as a string or as a list of `message`, `function_
 - **WHEN** input holds a `function_call` and a `function_call_output` with the same `call_id`
 - **THEN** the provider prompt SHALL hold an assistant tool call and a tool result for that call
 
+#### Scenario: Namespaced function call continuation
+- **WHEN** input holds a `function_call` with `namespace` `multi_agent_v1` and `name` `spawn_agent`, declared in a `namespace` tool, and a `function_call_output` with the same `call_id`
+- **THEN** the provider prompt SHALL hold an assistant tool call under the flat name the codec assigned to that pair, and a tool result for it
+
+#### Scenario: Unknown namespace pair
+- **WHEN** input holds a `function_call` whose `namespace` and `name` match no declared tool
+- **THEN** the codec SHALL respond `400` with the fixed `invalid_request` document
+
 #### Scenario: Image parts
 - **WHEN** a user message holds an `input_image` part
 - **THEN** the codec SHALL accept an `https`, `http` or base64 image data URL with `detail` absent or one of `auto`, `low`, `high` and `original`, and refuse any other URL or detail
+
+#### Scenario: Web search history
+- **WHEN** input holds a `web_search_call` item
+- **THEN** the codec SHALL accept it and SHALL NOT pass it to the provider
 
 #### Scenario: Refused input items
 - **WHEN** input holds a `custom_tool_call`, a `custom_tool_call_output`, an `input_file` part or a `function_call_output` with no matching call
@@ -44,14 +56,15 @@ The codec SHALL accept `input` as a string or as a list of `message`, `function_
 
 #### Scenario: Reasoning replay
 - **WHEN** input holds a `reasoning` item with summaries and `encrypted_content`
-- **THEN** the codec SHALL validate the item and SHALL NOT pass it to the provider, because summaries carry no signature a provider accepts and `encrypted_content` is not applied
+- **THEN** the codec SHALL validate the item and restore it to the provider prompt only as the Reasoning envelope requirement allows, and otherwise drop it without refusing the request
 
 ### Requirement: Responses tools and settings
-The codec SHALL accept only `function` tools with a valid unique name, `tool_choice` of `auto`, `none`, `required` or a named declared function, `reasoning.effort` and `reasoning.summary`, and `text.format` of `text`, `json_object` or `json_schema` with `text.verbosity`. A tool without `strict` SHALL reach the provider with `strict` unset. It SHALL refuse `custom` tools, hosted tools such as `web_search`, and every other tool type.
+The codec SHALL accept `function` tools with a valid unique name, `namespace` tools whose nested tools are all `function` tools, the hosted `web_search` tool, `tool_choice` of `auto`, `none`, `required` or a named declared top-level function, `reasoning.effort` and `reasoning.summary`, and `text.format` of `text`, `json_object` or `json_schema` with `text.verbosity`. A tool without `strict` SHALL reach the provider with `strict` unset. It SHALL refuse `custom` tools, a `namespace` tool that nests any other type, and every other tool type.
 
 #### Scenario: Hosted and custom tools
-- **WHEN** a request declares a `web_search` tool or a `custom` tool such as `apply_patch`
-- **THEN** the codec SHALL respond `400` with the fixed `invalid_request` document
+- **WHEN** a request declares a `web_search` tool with `external_web_access` and `search_content_types`
+- **THEN** the codec SHALL accept the request and the provider call SHALL hold no web search tool
+- **AND** a request that declares a `custom` tool such as `apply_patch`, or a `namespace` tool that nests one, SHALL get `400` with the fixed `invalid_request` document
 
 #### Scenario: Backend-specific settings
 - **WHEN** a request with `parallel_tool_calls: false` and `reasoning.summary: "auto"` reaches an OpenAI target
@@ -161,3 +174,63 @@ Each in-scope recorded OpenAI input SHALL be replayed to `openai-go` and to the 
 - **WHEN** the authenticated namespace route is exercised by the recorded successful stream comparison defined by `conformance-testing`
 - **THEN** the selection SHALL cover distinct supported stream and format families, including the property-name schema projection
 - **AND** a completed recording with the same native schema and no output limit SHALL NOT be required as a separate mounted terminal or format case
+
+### Requirement: Hosted web search
+The codec SHALL NOT pass a `web_search` tool to the provider. A request that declares one SHALL be served, SHALL record a warning that the feature is unsupported, and SHALL count it. A named `tool_choice` that selects `web_search` or a namespaced function SHALL be refused with the fixed `invalid_request` document.
+
+#### Scenario: Warning for the dropped tool
+- **WHEN** a request declares a `web_search` tool
+- **THEN** the codec SHALL record an unsupported feature warning for `web_search`
+- **AND** the response SHALL be the same as for the request without the tool
+
+#### Scenario: Named choice of an unsupported tool
+- **WHEN** `tool_choice` names `web_search`
+- **THEN** the codec SHALL respond `400` with the fixed `invalid_request` document
+
+### Requirement: Namespace tools
+The codec SHALL give each function nested in a `namespace` tool a provider tool name that is unique within the request, matches the character set and length every supported provider accepts, and is the same for the same `(namespace, name)` pair across requests, so replayed history still matches. It SHALL NOT change the name of a top-level function tool. When a provider tool call names a flattened tool, the codec SHALL return it as a `function_call` item whose `name` is the original name and whose `namespace` is the original namespace, in `output_item.added`, `output_item.done` and the terminal response. A provider tool call that names no declared tool SHALL fail the stream as an invalid provider output.
+
+#### Scenario: Flat names stay valid and unique
+- **WHEN** two namespaces declare a function with the same name, or a namespaced function name would exceed the provider limit
+- **THEN** each provider tool name SHALL still be unique and valid
+- **AND** each returned `function_call` SHALL carry its own namespace and original name
+
+#### Scenario: Sub-agent call round trip
+- **WHEN** the provider calls the flat tool for `multi_agent_v1` `spawn_agent` and the client replays the call with its output
+- **THEN** the response SHALL hold a `function_call` with `namespace` `multi_agent_v1` and `name` `spawn_agent`
+- **AND** the next request SHALL reach the provider with the same flat name
+
+### Requirement: Reasoning envelope
+The codec SHALL return the reasoning of a provider response in `encrypted_content` of the `reasoning` output item as a versioned envelope, holding the provider reasoning content and metadata needed to send it back, the provider type and the served model, encrypted and authenticated with a gateway key so that a caller cannot read, build or change one. A replayed `reasoning` item SHALL be restored to the provider prompt only when its envelope opens under the gateway key, is within the size limit, names the same provider type and model as the selected target, and precedes a tool call. The codec SHALL restore only the target's own provider option namespaces and their reasoning fields (`signature` and `redactedData` for Anthropic and Bedrock, `itemId` and `reasoningEncryptedContent` for OpenAI), so an envelope SHALL NOT widen what a caller can already put in an assistant message. The codec SHALL NOT refuse a request because of an envelope it does not restore, and SHALL count each such drop once per request. That includes a value that does not open, a different provider type or model, reasoning that no tool call follows, and a value too large to issue. A `reasoning` item without `encrypted_content` SHALL be dropped without a count. The envelope SHALL NOT carry the gateway key.
+
+#### Scenario: Same provider and model
+- **WHEN** a reasoning item emitted for an Anthropic model is replayed to the same model
+- **THEN** the provider prompt SHALL hold the provider reasoning content with its signature at the place it had, before the tool call that followed it
+- **AND** two envelopes in one assistant turn SHALL keep their order around assistant text between them
+
+#### Scenario: Fallback or model change
+- **WHEN** a replayed reasoning item names a different provider type or model than the selected target, for example after a fallback
+- **THEN** the codec SHALL drop the item and serve the request
+
+#### Scenario: Forged, changed or oversized envelope
+- **WHEN** `encrypted_content` does not open under the gateway key, for example a value built by a caller, changed, issued under another key, or over the size limit
+- **THEN** the codec SHALL drop the item, SHALL count the drop and SHALL NOT pass its content to the provider
+
+#### Scenario: Extra provider options in an envelope
+- **WHEN** an envelope that opens holds a provider option namespace or field that is not a reasoning field of the target
+- **THEN** the provider call SHALL NOT carry that namespace or field
+
+#### Scenario: Reasoning without a following tool call
+- **WHEN** a replayed reasoning item is followed by a user message, or by no tool call at all
+- **THEN** the codec SHALL drop the item and count it once for the request
+
+#### Scenario: Value too large to issue
+- **WHEN** the reasoning of a response does not fit the envelope size limit
+- **THEN** the response SHALL carry no `encrypted_content` for it and the codec SHALL count the drop once
+
+### Requirement: Unsupported client mode refusal
+The codec SHALL answer a request that carries an `additional_tools` input item, which the Responses Lite request shape uses, with `400` and a distinct fixed error document whose `code` is `unsupported_client_mode`, before it checks any other part of the body, so the refusal shows even when the body also has an unknown field, a `custom` tool or no `store: false`. The document SHALL be fixed text that does not echo request content, and `param` SHALL be null.
+
+#### Scenario: Responses Lite request
+- **WHEN** a request holds an `additional_tools` input item
+- **THEN** the codec SHALL respond `400` with `code` `unsupported_client_mode` and SHALL NOT call a provider

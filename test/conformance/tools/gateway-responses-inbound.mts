@@ -157,7 +157,7 @@ export function checkResponsesRequestBody(actual: unknown, expected: unknown, me
   if (!isDeepStrictEqual(actual, expected)) assert.fail(message);
 }
 
-function directNativeRequest(body: Body, precedingTape?: Buffer): Body {
+function directNativeRequest(body: Body, precedingTape?: Buffer, source: "final" | "done" = "final"): Body {
   const input = history(body);
   if (!input.some(item => item.type === "reasoning")) return body;
   assert.ok(precedingTape, "reasoning history has no preceding tape");
@@ -172,17 +172,16 @@ function directNativeRequest(body: Body, precedingTape?: Buffer): Body {
     assert.ok(final?.type === "reasoning" && final.encrypted_content && done.item.encrypted_content);
     assert.equal(item.encrypted_content === done.item.encrypted_content, true, "recorded reasoning continuation does not match item.done");
     assert.deepEqual(item.summary, final.summary, "recorded reasoning history summary differs from the completed item");
-    return { ...item, encrypted_content: final.encrypted_content };
+    return { ...item, encrypted_content: source === "done" ? done.item.encrypted_content : final.encrypted_content };
   }) };
 }
 
 export function responsesNativeRequests(bodies: Body[], tapes: Buffer[]) {
   return {
     direct: bodies.map((body, i) => directNativeRequest(body, tapes[i - 1])),
-    mounted: bodies.map(body => !body.reasoning ? body : {
-      ...body,
+    mounted: bodies.map((body, i) => !body.reasoning ? body : {
+      ...directNativeRequest(body, tapes[i - 1], "done"),
       include: ["reasoning.encrypted_content"],
-      input: history(body).filter(item => item.type !== "reasoning"),
     }),
   };
 }
