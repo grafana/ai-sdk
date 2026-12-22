@@ -100,10 +100,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 type usage struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+	InputTokens              int                  `json:"input_tokens"`
+	OutputTokens             int                  `json:"output_tokens"`
+	OutputTokensDetails      *outputTokensDetails `json:"output_tokens_details,omitempty"`
+	CacheReadInputTokens     int                  `json:"cache_read_input_tokens,omitempty"`
+	CacheCreationInputTokens int                  `json:"cache_creation_input_tokens,omitempty"`
+}
+
+type outputTokensDetails struct {
+	ThinkingTokens int `json:"thinking_tokens"`
 }
 
 func (u *usage) update(value provider.Usage) {
@@ -122,6 +127,9 @@ func (u *usage) update(value provider.Usage) {
 		u.OutputTokens = *value.OutputTokens.Total
 	} else if value.OutputTokens.Text != nil && value.OutputTokens.Reasoning != nil {
 		u.OutputTokens = *value.OutputTokens.Text + *value.OutputTokens.Reasoning
+	}
+	if value.OutputTokens.Reasoning != nil {
+		u.OutputTokensDetails = &outputTokensDetails{ThinkingTokens: *value.OutputTokens.Reasoning}
 	}
 	if value.InputTokens.CacheRead != nil {
 		u.CacheReadInputTokens = *value.InputTokens.CacheRead
