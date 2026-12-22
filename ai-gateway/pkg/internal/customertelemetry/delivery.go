@@ -39,10 +39,11 @@ func NewDelivery[T any](signal Signal, pool *Pool[T]) (*Delivery[T], error) {
 // with cache updates; no exporter construction or cleanup runs under that lock.
 // The host supplies discovery and mounts any production recorders.
 type Controller struct {
-	cache      *Cache
-	deliveries []deliverySink
-	ready      atomic.Bool
-	timeout    time.Duration
+	cache       *Cache
+	deliveries  []deliverySink
+	metricReads map[*metricRead]struct{}
+	ready       atomic.Bool
+	timeout     time.Duration
 }
 
 // NewController claims empty open pools through their deliveries. On failure the
@@ -127,6 +128,11 @@ func (d *Delivery[T]) detach(c *Controller) {
 }
 
 func (c *Controller) publish(stack Stack, result CacheResult) {
+	for read := range c.metricReads {
+		if read.stack == stack && !read.matches(result, time.Now()) {
+			read.cancel()
+		}
+	}
 	for _, d := range c.deliveries {
 		d.publish(stack, result)
 	}

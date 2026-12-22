@@ -146,6 +146,13 @@ func newRecordingHarnessWithOtherStacks(t *testing.T, operatorEnabled bool, sett
 
 func newRecordingHarnessWithEnv(t *testing.T, operatorEnabled bool, settingsStatus int, extraEnv map[string]string) (*harness, *recordingReceiver) {
 	t.Helper()
+	env := map[string]string{"GF_PLUGIN_CUSTOMER_TELEMETRY_METRIC_STORE": "direct"}
+	maps.Copy(env, extraEnv)
+	return newRecordingHarnessWithStore(t, operatorEnabled, settingsStatus, env)
+}
+
+func newRecordingHarnessWithStore(t *testing.T, operatorEnabled bool, settingsStatus int, extraEnv map[string]string) (*harness, *recordingReceiver) {
+	t.Helper()
 	r := &recordingReceiver{
 		spans: map[string][]*tracepb.Span{}, metrics: map[string][]string{}, durations: map[string]map[string]uint64{},
 		catalogMetrics: map[string][]*metricspb.Metric{}, tokenMetrics: map[string][]*metricspb.HistogramDataPoint{}, reads: map[string]int{},
@@ -232,7 +239,11 @@ func newRecordingHarnessWithEnv(t *testing.T, operatorEnabled bool, settingsStat
 		"GF_PLUGIN_AGENTO11Y_TOKEN":                 "operator-canary",
 	}
 	maps.Copy(env, extraEnv)
-	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: env})
+	topology := platformhost.TopologyCloud
+	if env["GF_PLUGIN_ACCESS_MODE"] == "self-hosted" {
+		topology = platformhost.TopologySelfHosted
+	}
+	h := newHarnessWithOptions(t, topology, harnessOptions{env: env})
 	useNativeAnthropic(t, h.anthropic)
 	require.NotNil(t, h.gateway.sinks.customer)
 	return h, r
