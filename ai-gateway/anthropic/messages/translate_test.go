@@ -153,7 +153,7 @@ func TestHandler_StorageDisabled(t *testing.T) {
 	}{
 		{"openai", execution.Target{Type: execution.TargetOpenAI}, "openai"},
 		{"compatible", execution.Target{Type: execution.TargetOpenAICompatible, ProviderName: "vendor.chat"}, "vendor"},
-		{"compatible default", execution.Target{Type: execution.TargetOpenAICompatible}, "openai-compatible"},
+		{"compatible default", execution.Target{Type: execution.TargetOpenAICompatible}, "openaiCompatible"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			seen := serveForTarget(t, tc.target, `{"model":"alias","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`)

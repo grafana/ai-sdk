@@ -119,7 +119,7 @@ Model configuration SHALL accept `providers.<name>` instances with `type: openai
 - **THEN** the returned configuration error SHALL name `providers.<name>.providerName`
 
 #### Scenario: Provider named after the host controls
-- **WHEN** a compatible provider sets `providerName` to `gateway`, ` gateway` or `gateway.chat`
+- **WHEN** a compatible provider sets `providerName` to `gateway`, ` gateway`, `gateway.chat`, `gateway-` or `gateway_`
 - **THEN** the returned configuration error SHALL name `providers.<name>.providerName`
 
 #### Scenario: Provider named grafana

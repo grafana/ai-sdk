@@ -211,10 +211,10 @@ func (file File) validate(operator bool) error {
 			// use for this backend, and the host owns the call-level control
 			// namespace. Naming a provider after it would leave that backend's
 			// call options read as host controls.
-			// openai-compatible reads options under the name before the first dot,
-			// trimmed, so "gateway.chat" and " gateway" collide too.
-			namespace, _, _ := strings.Cut(provider.ProviderName, ".")
-			if strings.TrimSpace(namespace) == execution.ControlNamespace {
+			// The Gateway writes its defaults under the name before the first dot,
+			// trimmed and in camelCase, so "gateway.chat", " gateway" and
+			// "gateway-" collide too.
+			if (execution.Target{ProviderName: provider.ProviderName}).CompatibleNamespace() == execution.ControlNamespace {
 				return fmt.Errorf("config: providers.%s.providerName %q is reserved by the runtime as the host provider-option namespace; rename the provider", name, execution.ControlNamespace)
 			}
 		case "vertex":

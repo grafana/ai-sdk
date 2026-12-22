@@ -179,6 +179,7 @@ func TestTranslator_Targets(t *testing.T) {
 	}{
 		{execution.Target{Type: execution.TargetOpenAI}, `{"openai":{"store":false,"strictJsonSchema":false,"parallelToolCalls":false,"reasoningSummary":"auto","textVerbosity":"low"}}`},
 		{execution.Target{Type: execution.TargetOpenAICompatible, ProviderName: "vendor.chat"}, `{"vendor":{"store":false,"strictJsonSchema":false,"parallel_tool_calls":false}}`},
+		{execution.Target{Type: execution.TargetOpenAICompatible}, `{"openaiCompatible":{"store":false,"strictJsonSchema":false,"parallel_tool_calls":false}}`},
 		{execution.Target{Type: execution.TargetAnthropic}, `{"anthropic":{"disableParallelToolUse":true}}`},
 		{execution.Target{Type: execution.TargetBedrock}, `{"anthropic":{"disableParallelToolUse":true}}`},
 	} {

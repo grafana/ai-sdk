@@ -3,7 +3,6 @@ package responses
 import (
 	"encoding/json"
 	"maps"
-	"strings"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/provider"
@@ -11,7 +10,7 @@ import (
 
 func translator(r mappedRequest) execution.Translator {
 	return func(target execution.Target, options provider.CallOptions) (provider.CallOptions, error) {
-		namespace := target.ProviderName
+		var namespace string
 		values := map[string]any{}
 		switch target.Type {
 		case execution.TargetOpenAI:
@@ -33,11 +32,7 @@ func translator(r mappedRequest) execution.Translator {
 				values["disableParallelToolUse"] = !*r.Parallel
 			}
 		case execution.TargetOpenAICompatible:
-			namespace, _, _ = strings.Cut(namespace, ".")
-			namespace = strings.TrimSpace(namespace)
-			if namespace == "" {
-				namespace = "openai-compatible"
-			}
+			namespace = target.CompatibleNamespace()
 			values["store"] = false
 			values["strictJsonSchema"] = r.strictOutput
 			if r.Parallel != nil {
