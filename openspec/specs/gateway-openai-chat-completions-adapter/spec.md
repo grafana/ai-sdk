@@ -26,9 +26,10 @@ across fields and messages using the same decoded values.
 
 #### Scenario: Function continuation
 - **WHEN** history contains an assistant function call followed by its matching
-  tool result
-- **THEN** the adapter maps the result to that function's name and call ID;
-  an orphan result is refused.
+  tool result whose content is either a string or an array of text parts
+- **THEN** the adapter maps the result to that function's name and call ID,
+  concatenating text-part arrays in order into the equivalent text output;
+  non-text tool result parts and orphan results are refused.
 
 #### Scenario: Structured response name and self-contained schema
 - **WHEN** a supported JSON schema response format supplies its required name
