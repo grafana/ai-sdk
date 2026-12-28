@@ -1,10 +1,13 @@
 package openai
 
 import (
+	"encoding/json"
 	"sort"
 	"testing"
 
+	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetModelCapabilities(t *testing.T) {
@@ -147,4 +150,43 @@ func TestModelIDs(t *testing.T) {
 	original := append([]string(nil), ids...)
 	ids[0] = "mutated"
 	assert.Equal(t, original, ModelIDs())
+}
+
+func TestGetModelCapabilities_BedrockRegionalIDs(t *testing.T) {
+	tests := []struct {
+		modelID   string
+		reasoning bool
+	}{
+		{"openai.gpt-5.6-sol", true},
+		{"global.openai.gpt-5.6-sol", true},
+		{"us.openai.gpt-6.1-sol", true},
+		{"eu.openai.gpt-5.6-sol", true},
+		{"apac.openai.gpt-5.6-sol", true},
+		{"us-gov.openai.gpt-5.6-sol", true},
+		{"jp.openai.gpt-5.6-sol", true},
+		{"au.openai.gpt-5.6-sol", true},
+		{"ca.openai.gpt-5.6-sol", true},
+		{"global.openai.gpt-4o", false},
+		{"eu.openai.gpt-5-chat-latest", false},
+		{"custom.openai.gpt-5.6-sol", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.modelID, func(t *testing.T) {
+			assert.Equal(t, tt.reasoning, getModelCapabilities(tt.modelID).isReasoningModel)
+		})
+	}
+}
+
+func TestBuildParams_BedrockRegionalIDForwardsReasoningEffort(t *testing.T) {
+	const modelID = "global.openai.gpt-5.6-sol"
+	params, warnings, _, err := buildParamsForProvider(modelID, provider.CallOptions{
+		ProviderOptions: provider.ProviderOptions{"openai": OpenAIResponsesOptions{ReasoningEffort: "high"}},
+	}, "openai")
+	require.NoError(t, err)
+	assert.Empty(t, warnings)
+
+	body, err := json.Marshal(params)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"model":"global.openai.gpt-5.6-sol"`)
+	assert.Contains(t, string(body), `"effort":"high"`)
 }
