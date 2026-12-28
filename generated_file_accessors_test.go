@@ -30,6 +30,7 @@ func TestGeneratedFile_Accessors(t *testing.T) {
 		{"surrogate", GeneratedFile{Data: []byte{0xed, 0xa0, 0x80}}, "\uFFFD\uFFFD\uFFFD", "7aCA"},
 		{"unpadded base64", GeneratedFile{Base64: "aGk"}, "hi", "aGk"},
 		{"URL-safe base64", GeneratedFile{Base64: "Pz8_"}, "???", "Pz8_"},
+		{"trailing newline", GeneratedFile{Base64: "aGk=\r\n"}, "hi", "aGk=\r\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -42,12 +43,14 @@ func TestGeneratedFile_Accessors(t *testing.T) {
 }
 
 func TestGeneratedFile_InvalidBase64(t *testing.T) {
-	file := GeneratedFile{Base64: "not base64!"}
+	for _, encoded := range []string{"not base64!", "YQ=", "====", "aGk=="} {
+		file := GeneratedFile{Base64: encoded}
 
-	_, err := file.Bytes()
-	require.ErrorContains(t, err, "decoding generated file")
-	_, err = file.Text()
-	require.Error(t, err)
+		_, err := file.Bytes()
+		require.ErrorContains(t, err, "decoding generated file", encoded)
+		_, err = file.Text()
+		require.Error(t, err, encoded)
+	}
 }
 
 func TestGeneratedFile_StreamedAndUnaryMatch(t *testing.T) {

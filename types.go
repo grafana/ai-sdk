@@ -47,8 +47,13 @@ func (f GeneratedFile) Bytes() ([]byte, error) {
 	if f.Data != nil {
 		return f.Data, nil
 	}
-	normalized := strings.TrimRight(strings.NewReplacer("-", "+", "_", "/").Replace(f.Base64), "=")
-	data, err := base64.RawStdEncoding.DecodeString(normalized)
+	normalized := strings.NewReplacer("-", "+", "_", "/", "\r", "", "\n", "").Replace(f.Base64)
+	// Padding is optional, but must be correct when present.
+	encoding := base64.RawStdEncoding
+	if strings.Contains(normalized, "=") {
+		encoding = base64.StdEncoding
+	}
+	data, err := encoding.DecodeString(normalized)
 	if err != nil {
 		return nil, fmt.Errorf("aisdk: decoding generated file: %w", err)
 	}
@@ -102,16 +107,18 @@ func illFormedLen(data []byte) int {
 		need = 1
 	case lead >= 0xE0 && lead <= 0xEF:
 		need = 2
-		if lead == 0xE0 {
+		switch lead {
+		case 0xE0:
 			low = 0xA0
-		} else if lead == 0xED {
+		case 0xED:
 			high = 0x9F
 		}
 	case lead >= 0xF0 && lead <= 0xF4:
 		need = 3
-		if lead == 0xF0 {
+		switch lead {
+		case 0xF0:
 			low = 0x90
-		} else if lead == 0xF4 {
+		case 0xF4:
 			high = 0x8F
 		}
 	}
