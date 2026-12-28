@@ -1036,6 +1036,9 @@ func (r *StreamTextResult) processStep(
 		r.callOnChunk(cfg, tsp)
 	}
 	startStep := func() {
+		if cfg.include != nil && cfg.include.RequestBody && streamResult.Request != nil && len(streamResult.Request.Body) > 0 {
+			step.Request.Body = streamResult.Request.Body
+		}
 		if !*stepStarted {
 			*stepStarted = true
 			r.emit(StreamStartStep{Warnings: step.Warnings, Request: step.Request.forStepStart()})
@@ -1115,12 +1118,7 @@ loop:
 			hasOutput = true
 		}
 
-		if !started {
-			started = true
-			if cfg.include != nil && cfg.include.RequestBody && streamResult.Request != nil && len(streamResult.Request.Body) > 0 {
-				step.Request.Body = streamResult.Request.Body
-			}
-		}
+		started = true
 		// An attempt that can still be discarded must not announce the step
 		// for its metadata alone.
 		if part.Type != provider.PartResponseMeta || !canRetry || attemptHasOutput {

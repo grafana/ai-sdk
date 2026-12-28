@@ -360,3 +360,26 @@ func TestStreamText_CancellationKeepsHeldMessageMetadata(t *testing.T) {
 	assert.Equal(t, 1, stepStarts)
 	assert.Equal(t, 1, customs)
 }
+
+func TestStreamText_HeldMetadataOnlyStepKeepsRequestBody(t *testing.T) {
+	body := json.RawMessage(`{"prompt":"test"}`)
+	model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+		ch := make(chan provider.StreamPart, 1)
+		ch <- provider.StreamPart{Type: provider.PartCustom, Kind: anthropicMessageStartKind}
+		close(ch)
+		return &provider.StreamResult{Stream: ch, Request: &provider.RequestMetadata{Body: body}}, nil
+	}}
+
+	result := StreamText(context.Background(), model, streamRetryTestOptions(WithInclude(Include{RequestBody: true}))...)
+
+	var starts []StreamStartStep
+	for part := range result.FullStream() {
+		if start, ok := part.(StreamStartStep); ok {
+			starts = append(starts, start)
+		}
+	}
+
+	require.Len(t, starts, 1)
+	require.NotNil(t, starts[0].Request)
+	assert.Equal(t, body, starts[0].Request.Body)
+}
