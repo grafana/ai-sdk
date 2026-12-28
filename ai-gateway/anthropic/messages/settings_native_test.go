@@ -177,3 +177,57 @@ func TestMessagesTranslator_PreservesOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestMessagesTranslator_TransformedTools(t *testing.T) {
+	in, options, err := mapRequest([]byte(`{"model":"alias","max_tokens":8,"stream":true,"messages":[{"role":"user","content":"hi"}],"tools":[
+		{"name":"Read","eager_input_streaming":true},{"name":"Edit","eager_input_streaming":false}
+	]}`))
+	require.NoError(t, err)
+	translate := messagesTranslator(in)
+	target := execution.Target{Type: execution.TargetAnthropic}
+
+	assertOptions := func(t *testing.T, tool provider.Tool, want string) {
+		t.Helper()
+		raw, err := json.Marshal(tool.ProviderOptions)
+		require.NoError(t, err)
+		assert.JSONEq(t, want, string(raw), tool.Name)
+	}
+
+	t.Run("filtered", func(t *testing.T) {
+		filtered := execution.CloneOptions(options)
+		filtered.Tools = filtered.Tools[1:]
+		filtered.Tools[0].ProviderOptions = provider.BuildProviderOptions(anthropic.CacheControlWithTTL("ephemeral", "1h"))
+		got, err := translate(target, filtered)
+		require.NoError(t, err)
+		require.Len(t, got.Tools, 1)
+		assertOptions(t, got.Tools[0], `{"anthropic":{"cacheControl":{"type":"ephemeral","ttl":"1h"},"eagerInputStreaming":false}}`)
+	})
+
+	t.Run("reordered and extended", func(t *testing.T) {
+		read, edit := options.Tools[0], options.Tools[1]
+		read.ProviderOptions = provider.BuildProviderOptions(
+			provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"allowedCallers":["direct"]}`)},
+			provider.RawProviderOption{Key: "other", Raw: json.RawMessage(`{"keep":true}`)},
+		)
+		deferLoading := true
+		edit.ProviderOptions = provider.BuildProviderOptions(anthropic.AnthropicToolOptions{DeferLoading: &deferLoading})
+		transformed := execution.CloneOptions(options)
+		transformed.Tools = []provider.Tool{
+			edit, read,
+			{Type: provider.ToolTypeFunction, Name: "Search"},
+			{Type: provider.ToolTypeProvider, Name: "web_search", ID: "anthropic.web_search"},
+		}
+		before, err := json.Marshal(transformed.Tools)
+		require.NoError(t, err)
+		got, err := translate(target, execution.CloneOptions(transformed))
+		require.NoError(t, err)
+		require.Len(t, got.Tools, 4)
+		assertOptions(t, got.Tools[0], `{"anthropic":{"deferLoading":true,"eagerInputStreaming":false}}`)
+		assertOptions(t, got.Tools[1], `{"anthropic":{"allowedCallers":["direct"],"eagerInputStreaming":true},"other":{"keep":true}}`)
+		assertOptions(t, got.Tools[2], `{"anthropic":{"eagerInputStreaming":false}}`)
+		assert.Nil(t, got.Tools[3].ProviderOptions)
+		after, err := json.Marshal(transformed.Tools)
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "a later attempt must see the original tool options")
+	})
+}
