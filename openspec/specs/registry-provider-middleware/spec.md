@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change registry-wrap-provider. Update Purpose after archive.
+Apply language model middleware to every model of one provider, keeping call order and resolution errors.
 
 ## Requirements
 
