@@ -25,6 +25,11 @@ func TestGeneratedFile_Accessors(t *testing.T) {
 		{"empty data", GeneratedFile{Data: []byte{}}, "", ""},
 		{"byte order mark", GeneratedFile{Data: []byte("\xef\xbb\xbfhi")}, "hi", "77u/aGk="},
 		{"invalid UTF-8", GeneratedFile{Data: []byte{'a', 0xff, 'b'}}, "a\uFFFDb", "Yf9i"},
+		{"adjacent invalid bytes", GeneratedFile{Data: []byte{0xff, 0xff}}, "\uFFFD\uFFFD", "//8="},
+		{"truncated sequence", GeneratedFile{Data: []byte{0xe2, 0x82, 'a'}}, "\uFFFDa", "4oJh"},
+		{"surrogate", GeneratedFile{Data: []byte{0xed, 0xa0, 0x80}}, "\uFFFD\uFFFD\uFFFD", "7aCA"},
+		{"unpadded base64", GeneratedFile{Base64: "aGk"}, "hi", "aGk"},
+		{"URL-safe base64", GeneratedFile{Base64: "Pz8_"}, "???", "Pz8_"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -54,4 +59,10 @@ func TestGeneratedFile_StreamedAndUnaryMatch(t *testing.T) {
 	unaryBytes, err := unary.Bytes()
 	require.NoError(t, err)
 	assert.Equal(t, unaryBytes, streamedBytes)
+
+	streamedText, err := streamed.Text()
+	require.NoError(t, err)
+	unaryText, err := unary.Text()
+	require.NoError(t, err)
+	assert.Equal(t, unaryText, streamedText)
 }
