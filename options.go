@@ -219,6 +219,11 @@ func WithSystemMessages(msgs ...SystemModelMessage) Option {
 
 // WithMaxRetries sets the maximum number of retry attempts for transient
 // errors. Default is 2 (up to 3 total attempts). Set to 0 to disable retry.
+// A negative value fails the call before the model is invoked.
+//
+// The budget is per step. It covers failures to start a model call and
+// retryable stream errors that arrive before the attempt produced any output.
+// Errors that follow output are never retried.
 func WithMaxRetries(n int) Option {
 	return sharedOption{fn: func(c *baseConfig) { c.maxRetries = &n }}
 }

@@ -7,7 +7,7 @@ Define retry eligibility, attempt budgets, backoff, cancellation, and exhaustion
 ## Requirements
 
 ### Requirement: MaxRetries option
-The system SHALL accept a `MaxRetries` option on both `StreamText` and `GenerateText` that controls how many retry attempts are made after the initial call fails. The default value SHALL be 2 (up to 3 total attempts). A value of 0 SHALL disable retry entirely.
+The system SHALL accept a `MaxRetries` option on both `StreamText` and `GenerateText` that controls how many retry attempts are made after the initial call fails. The default value SHALL be 2 (up to 3 total attempts). A value of 0 SHALL disable retry entirely. A negative value SHALL fail the call before the model is invoked.
 
 #### Scenario: Default retry behavior
 - **WHEN** `StreamText` is called without specifying `MaxRetries`
@@ -20,6 +20,10 @@ The system SHALL accept a `MaxRetries` option on both `StreamText` and `Generate
 #### Scenario: Custom retry count
 - **WHEN** `MaxRetries` is set to 5
 - **THEN** the system SHALL retry retryable errors up to 5 times (6 total attempts)
+
+#### Scenario: Negative retry count
+- **WHEN** `MaxRetries` is negative
+- **THEN** the call SHALL fail without invoking the model
 
 ### Requirement: Exponential backoff delay
 The system SHALL use exponential backoff between retry attempts with an initial delay of 2 seconds and a backoff factor of 2. The delay sequence SHALL be: 2s, 4s, 8s, 16s, etc.
@@ -44,10 +48,8 @@ The system SHALL only retry errors that are `*provider.APICallError` with `IsRet
 - **THEN** the system SHALL NOT retry and SHALL return the error
 
 #### Scenario: Retryable established-stream error is not replayed
-- **WHEN** `DoStream` successfully returns a provider stream
-- **AND** that established stream later emits a `PartError` whose `APICallError.IsRetryable` is true
+- **WHEN** an established provider stream has produced output and then emits a retryable `PartError`
 - **THEN** `StreamText` SHALL surface the stream error without invoking `DoStream` again
-- **AND** output or effects from the failed attempt SHALL NOT be duplicated by transparent replay
 
 ### Requirement: Context cancellation never retried
 The system SHALL never retry errors caused by context cancellation or deadline exceeded. If the context is cancelled during a retry delay, the system SHALL return the context error immediately.
@@ -107,3 +109,22 @@ The retry logic SHALL apply identically to both `StreamText` (wrapping `DoStream
 #### Scenario: GenerateText retries
 - **WHEN** `GenerateText` is called and `DoGenerate` returns a retryable error
 - **THEN** the system SHALL retry with the same exponential backoff as `StreamText`
+
+### Requirement: Retry of pre-output stream errors
+`StreamText` SHALL retry a `PartError` whose `APICallError.IsRetryable` is true when the attempt has emitted nothing but stream start, response metadata and raw parts. Request and stream retries SHALL share one per-step budget, so a step makes at most `MaxRetries + 1` model calls, and backoff SHALL continue across both. A discarded attempt SHALL NOT contribute step content, usage, error callbacks or UI chunks other than raw parts already forwarded. A tool choice violation SHALL NOT be retried.
+
+#### Scenario: Error before output
+- **WHEN** the first attempt emits a retryable error before any output and the second succeeds
+- **THEN** the result SHALL contain only the second attempt and `OnError` SHALL NOT be called
+
+#### Scenario: Budget exhausted
+- **WHEN** every attempt fails before output with a retryable stream error
+- **THEN** the last error SHALL be reported once after `MaxRetries + 1` model calls
+
+#### Scenario: Retry delay headers
+- **WHEN** the failing attempt carries `retry-after-ms` or `retry-after`
+- **THEN** the delay SHALL follow the rate-limit header rules
+
+#### Scenario: Canceled during delay
+- **WHEN** the context is canceled while waiting to retry
+- **THEN** the run SHALL abort without another model call

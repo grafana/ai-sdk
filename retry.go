@@ -28,6 +28,12 @@ var defaultRetryConfig = retryConfig{
 	backoffFactor:  2,
 }
 
+// delayMs is the exponential delay before the retry that follows retriesUsed
+// earlier retries.
+func (c retryConfig) delayMs(retriesUsed int) float64 {
+	return c.initialDelayMs * math.Pow(c.backoffFactor, float64(retriesUsed))
+}
+
 func retryWithExponentialBackoff[T any](
 	ctx context.Context,
 	cfg retryConfig,
@@ -121,6 +127,24 @@ func getRetryDelay(apiErr *provider.APICallError, exponentialDelay time.Duration
 	}
 
 	return exponentialDelay
+}
+
+// getStreamRetryDelay applies the failing attempt's retry headers, taken from
+// the error or, when it has none, from the stream response.
+func getStreamRetryDelay(apiErr *provider.APICallError, result *provider.StreamResult, metadataHeaders map[string]string, exponentialDelay time.Duration) time.Duration {
+	if apiErr.ResponseHeaders != nil {
+		return getRetryDelay(apiErr, exponentialDelay)
+	}
+	headers := http.Header{}
+	if result.Response != nil {
+		for name, value := range result.Response.Headers {
+			headers.Set(name, value)
+		}
+	}
+	for name, value := range metadataHeaders {
+		headers.Set(name, value)
+	}
+	return getRetryDelay(&provider.APICallError{ResponseHeaders: headers}, exponentialDelay)
 }
 
 func isReasonableDelay(d, exponentialDelay time.Duration) bool {

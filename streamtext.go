@@ -421,14 +421,14 @@ func toolMetadataFromProviderMetadata(meta provider.ProviderMetadata) json.RawMe
 	return out
 }
 
+// anthropicMessageStartKind is the metadata-only custom part that the Anthropic
+// provider sends before any content.
+const anthropicMessageStartKind = "anthropic.message_start"
+
 func buildRetryConfig(cfg *baseConfig) retryConfig {
 	rc := defaultRetryConfig
 	if cfg.maxRetries != nil {
-		v := *cfg.maxRetries
-		if v < 0 {
-			v = 0
-		}
-		rc.maxRetries = v
+		rc.maxRetries = *cfg.maxRetries
 	}
 	if cfg.retryInitDelay > 0 {
 		rc.initialDelayMs = cfg.retryInitDelay
@@ -472,6 +472,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 
 	if cfg.toolCallConcurrency != nil && *cfg.toolCallConcurrency < 1 {
 		r.emitError(fmt.Errorf("aisdk: toolCallConcurrency must be >= 1, got %d", *cfg.toolCallConcurrency), cfg.onError)
+		return
+	}
+	if cfg.maxRetries != nil && *cfg.maxRetries < 0 {
+		r.emitError(fmt.Errorf("aisdk: maxRetries must be >= 0, got %d", *cfg.maxRetries), cfg.onError)
 		return
 	}
 	if err := validateToolRoutes(cfg.tools, cfg.toolRoutes); err != nil {
@@ -723,21 +727,6 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			stepTimer = time.AfterFunc(cfg.timeout.Step, opCancel)
 		}
 
-		streamResult, err := retryWithExponentialBackoff(ctx, retryCfg, func() (*provider.StreamResult, error) {
-			return currentModel.DoStream(ctx, callOpts)
-		})
-		if err != nil {
-			if stepTimer != nil {
-				stepTimer.Stop()
-			}
-			if ctx.Err() != nil {
-				r.abort(ctx, cfg, err)
-				return
-			}
-			r.emitStreamError(err, cfg.onError)
-			return
-		}
-
 		stepCfg := *cfg
 		stepCfg.tools = executionTools
 		stepCfg.toolChoice = toolChoice
@@ -745,7 +734,62 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if toolSearch == nil && cfg.toolRoutes == nil {
 			providerResultTools = cfg.tools
 		}
-		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, stepRequest, opCancel)
+
+		// Request retries and retries of pre-output stream errors share one
+		// budget, so a step makes at most maxRetries+1 model calls.
+		var (
+			step        stepDraft
+			outcome     stepStreamOutcome
+			retriesUsed int
+			stepStarted bool
+		)
+		for {
+			callRetry := retryCfg
+			callRetry.maxRetries = retryCfg.maxRetries - retriesUsed
+			callRetry.initialDelayMs = retryCfg.delayMs(retriesUsed)
+			attemptCtx, cancelAttempt := context.WithCancel(ctx)
+			attempts := 0
+			streamResult, callErr := retryWithExponentialBackoff(ctx, callRetry, func() (*provider.StreamResult, error) {
+				attempts++
+				return currentModel.DoStream(attemptCtx, callOpts)
+			})
+			retriesUsed += max(attempts-1, 0)
+			if callErr != nil {
+				cancelAttempt()
+				if stepTimer != nil {
+					stepTimer.Stop()
+				}
+				if ctx.Err() != nil {
+					r.abort(ctx, cfg, callErr)
+					return
+				}
+				r.emitStreamError(callErr, cfg.onError)
+				return
+			}
+
+			step, outcome, err = r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, stepRequest, opCancel, &stepStarted, retriesUsed < retryCfg.maxRetries)
+			if outcome.retry == nil {
+				// The attempt context stays live until the run ends, so model
+				// wrappers do not observe a cancellation after a normal stream.
+				defer cancelAttempt()
+				break
+			}
+
+			cancelAttempt()
+			go func(stream <-chan provider.StreamPart) {
+				for range stream {
+				}
+			}(streamResult.Stream)
+			delay := getStreamRetryDelay(outcome.retry, streamResult, outcome.responseHeaders, time.Duration(retryCfg.delayMs(retriesUsed)*float64(time.Millisecond)))
+			retriesUsed++
+			if sleepWithContext(ctx, delay) != nil || ctx.Err() != nil {
+				if stepTimer != nil {
+					stepTimer.Stop()
+				}
+				r.abort(ctx, cfg, nil)
+				return
+			}
+		}
 		if stepTimer != nil {
 			stepTimer.Stop()
 		}
@@ -892,6 +936,10 @@ type stepStreamOutcome struct {
 	hasOutput          bool
 	toolChoiceViolated bool
 	failure            error
+	// retry is the retryable error that discarded an attempt before it
+	// produced any output, and responseHeaders that attempt's headers.
+	retry           *provider.APICallError
+	responseHeaders map[string]string
 }
 
 type stepDraft struct {
@@ -915,6 +963,8 @@ func (r *StreamTextResult) processStep(
 	currentMsgs []provider.Message,
 	request RequestMetadata,
 	opCancel context.CancelFunc,
+	stepStarted *bool,
+	canRetry bool,
 ) (stepDraft, stepStreamOutcome, error) {
 	step := stepDraft{StepResult: StepResult{
 		StepNumber: stepNum,
@@ -926,7 +976,7 @@ func (r *StreamTextResult) processStep(
 		step.StepType = StepTypeToolResult
 	}
 
-	var started bool
+	var started, attemptHasOutput bool
 	responseMeta := provider.ResponseMetadata{ID: generateConfigID(cfg), ModelID: stepModel.ModelID}
 	var responseHeaders map[string]string
 	// Step text joins each text block in the order it first appeared, as
@@ -972,6 +1022,35 @@ func (r *StreamTextResult) processStep(
 	}
 	defer outputTimer.stop()
 
+	// Anthropic's message_start part carries only metadata. It is held until the
+	// attempt produces something else, so that a discarded attempt never shows it.
+	var heldMetadata *provider.StreamPart
+	emitCustom := func(part provider.StreamPart) {
+		step.responseContent = append(step.responseContent, provider.ContentPart{
+			Type:            provider.ContentPartTypeCustom,
+			Kind:            part.Kind,
+			ProviderOptions: providerMetadataToOptions(part.ProviderMetadata),
+		})
+		tsp := StreamCustom{Kind: part.Kind, ProviderMetadata: part.ProviderMetadata}
+		r.emit(tsp)
+		r.callOnChunk(cfg, tsp)
+	}
+	startStep := func() {
+		if cfg.include != nil && cfg.include.RequestBody && streamResult.Request != nil && len(streamResult.Request.Body) > 0 {
+			step.Request.Body = streamResult.Request.Body
+		}
+		if !*stepStarted {
+			*stepStarted = true
+			r.emit(StreamStartStep{Warnings: step.Warnings, Request: step.Request.forStepStart()})
+		}
+	}
+	flushMetadata := func() {
+		if heldMetadata != nil {
+			emitCustom(*heldMetadata)
+			heldMetadata = nil
+		}
+	}
+
 	// Read from provider stream with context cancellation support.
 loop:
 	for {
@@ -995,9 +1074,11 @@ loop:
 			switch part.Type {
 			case provider.PartToolCall:
 				sawWithheldToolCall = true
+				attemptHasOutput = true
 				continue
 			case provider.PartToolInputStart, provider.PartToolInputDelta, provider.PartToolInputEnd,
 				provider.PartToolResult, provider.PartToolApprovalRequest:
+				attemptHasOutput = true
 				continue
 			}
 		}
@@ -1009,6 +1090,24 @@ loop:
 		if part.Type == provider.PartFinish || part.Type == provider.PartError {
 			outputTimer.stop()
 		}
+		switch part.Type {
+		case provider.PartError:
+			// Nothing from this attempt has reached the consumer except
+			// metadata and raw chunks, so it can be replaced without
+			// duplicating content, callbacks or tool effects.
+			if canRetry && !attemptHasOutput && ctx.Err() == nil && part.APICallError != nil && part.APICallError.IsRetryable {
+				return step, stepStreamOutcome{retry: part.APICallError, responseHeaders: responseHeaders}, nil
+			}
+		case provider.PartResponseMeta, provider.PartRaw:
+		default:
+			if part.Kind == anthropicMessageStartKind && part.Type == provider.PartCustom && !attemptHasOutput {
+				held := part
+				heldMetadata = &held
+				continue
+			}
+			// Unknown part types count as output, so they are never replayed.
+			attemptHasOutput = true
+		}
 		if isSemanticOutputStreamPart(part) {
 			if cfg.timeout.Chunk > 0 || (!hasOutput && cfg.timeout.FirstChunk > 0) {
 				outputTimer.reset(cfg.timeout.Chunk)
@@ -1019,12 +1118,14 @@ loop:
 			hasOutput = true
 		}
 
-		if !started {
-			started = true
-			if cfg.include != nil && cfg.include.RequestBody && streamResult.Request != nil && len(streamResult.Request.Body) > 0 {
-				step.Request.Body = streamResult.Request.Body
-			}
-			r.emit(StreamStartStep{Warnings: step.Warnings, Request: step.Request.forStepStart()})
+		started = true
+		// An attempt that can still be discarded must not announce the step
+		// for its metadata alone.
+		if part.Type != provider.PartResponseMeta || !canRetry || attemptHasOutput {
+			startStep()
+		}
+		if part.Type != provider.PartResponseMeta && part.Type != provider.PartRaw {
+			flushMetadata()
 		}
 
 		switch part.Type {
@@ -1366,14 +1467,7 @@ loop:
 			r.callOnChunk(cfg, tsp)
 
 		case provider.PartCustom:
-			step.responseContent = append(step.responseContent, provider.ContentPart{
-				Type:            provider.ContentPartTypeCustom,
-				Kind:            part.Kind,
-				ProviderOptions: providerMetadataToOptions(part.ProviderMetadata),
-			})
-			tsp := StreamCustom{Kind: part.Kind, ProviderMetadata: part.ProviderMetadata}
-			r.emit(tsp)
-			r.callOnChunk(cfg, tsp)
+			emitCustom(part)
 
 		case provider.PartError:
 			step.FinishReason.Unified = provider.FinishReasonError
@@ -1406,6 +1500,12 @@ loop:
 			r.reportStreamError(cfg, processingErr)
 		}
 	}
+	// The attempt is kept, so deliver what it held back, also after a
+	// cancellation or a timeout.
+	if started || heldMetadata != nil {
+		startStep()
+	}
+	flushMetadata()
 
 	outputTimer.stop()
 	terminated := completed || pendingError != nil

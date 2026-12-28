@@ -1,0 +1,3 @@
+{"type":"stream-start","warnings":[]}
+{"type":"response-metadata","id":"msg_failed","modelId":"test-model"}
+{"type":"error","error":{"message":"Overloaded","isRetryable":true,"statusCode":529,"responseHeaders":{"Retry-After-Ms":["0"]}}}

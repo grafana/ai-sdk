@@ -17,6 +17,17 @@ result := aisdk.StreamText(ctx, model,
 )
 ```
 
+The same budget covers a retryable provider error that arrives inside the
+response stream before the attempt produced any output, such as an overload
+event sent right after the response starts. The SDK drops the failed attempt and
+calls the same model again. `OnError` is not called for a recovered attempt.
+With raw chunks enabled, those of a dropped attempt have already been forwarded.
+
+Once an attempt produces output (text, reasoning, tool input, a tool call, a
+source, a file or custom content) its errors are not retried. Each step makes at
+most `maxRetries + 1` model calls across both kinds of failure. A negative
+value fails the call before the model is invoked.
+
 Set `WithMaxRetries(0)` when another layer owns retry policy or when duplicate
 requests are unacceptable. Retrying a model call can increase latency and cost;
 it does not guarantee the same output.

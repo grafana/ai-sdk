@@ -96,8 +96,10 @@ provider sent an in-band error. Treat its raw data as sensitive and do not
 serialize it into a public error response.
 
 The SDK may wrap repeated setup failures in `RetryError`, so preserve error
-chains with `%w`. Stream retryability does not permit replay of an established
-stream. For error events followed by recovery, see
+chains with `%w`. A retryable stream error is retried only when it arrives
+before the attempt produced any output (see
+[configure retries](../guides/retry-and-timeout.md#configure-retries)); after
+output, the SDK never replays the call. For error events followed by recovery, see
 [retry and timeout](../guides/retry-and-timeout.md#distinguish-stream-events-from-failed-calls).
 
 ## Treat cancellation separately
