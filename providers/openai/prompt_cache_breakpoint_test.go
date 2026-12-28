@@ -2,6 +2,9 @@ package openai
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -52,4 +55,42 @@ func TestOpenAIPartOptionsFor_AzureBreakpointWins(t *testing.T) {
 
 	require.NotNil(t, po.PromptCacheBreakpoint)
 	assert.Equal(t, "azure-mode", po.PromptCacheBreakpoint.Mode)
+}
+
+func TestModel_PromptCacheBreakpointByIdentity(t *testing.T) {
+	explicit := OpenAIPartOptions{PromptCacheBreakpoint: &PromptCacheBreakpoint{Mode: "explicit"}}
+
+	tests := []struct {
+		name      string
+		modelOpts []Option
+		namespace string
+		sent      bool
+	}{
+		{"azure identity reads openai", []Option{WithProviderName("azure.responses")}, "openai", true},
+		{"default identity ignores azure", nil, "azure", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var body []byte
+			model := additionalToolsModel(func(req *http.Request) (*http.Response, error) {
+				var err error
+				body, err = io.ReadAll(req.Body)
+				require.NoError(t, err)
+				return nil, errors.New("stop after capturing the request")
+			}, tt.modelOpts...)
+
+			_, err := model.DoGenerate(t.Context(), provider.CallOptions{Prompt: []provider.Message{{
+				Role: provider.RoleUser,
+				Content: []provider.ContentPart{{
+					Type:            provider.ContentPartTypeText,
+					Text:            "hi",
+					ProviderOptions: provider.ProviderOptions{tt.namespace: explicit},
+				}},
+			}}})
+
+			require.Error(t, err)
+			require.NotEmpty(t, body)
+			assert.Equal(t, tt.sent, strings.Contains(string(body), `"prompt_cache_breakpoint"`), string(body))
+		})
+	}
 }
