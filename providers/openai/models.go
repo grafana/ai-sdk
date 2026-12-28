@@ -36,6 +36,9 @@ var (
 	oSeriesModelPattern        = regexp.MustCompile(`^o(\d+)(?:-|$)`)
 	gptModelPattern            = regexp.MustCompile(`^gpt-(\d+)(?:\.(\d+))?(?:-(.+))?$`)
 	standardGPT5VariantPattern = regexp.MustCompile(`^(?:(?:mini|nano|sol|luna|terra)(?:-\d{4}-\d{2}-\d{2})?|\d{4}-\d{2}-\d{2})$`)
+	// bedrockModelPrefixPattern matches the Bedrock namespace, with the optional
+	// cross-region inference prefix.
+	bedrockModelPrefixPattern = regexp.MustCompile(`^(?:(?:global|us|eu|apac|us-gov|jp|au|ca)\.)?openai\.`)
 )
 
 type gptVersion struct {
@@ -47,8 +50,8 @@ type gptVersion struct {
 // getModelCapabilities returns capability flags using anchored OpenAI model
 // family parsing and endpoint-specific overrides.
 func getModelCapabilities(modelID string) modelCapabilities {
-	if canonicalID, ok := strings.CutPrefix(modelID, "openai."); ok {
-		return getBedrockMantleModelCapabilities(canonicalID)
+	if prefix := bedrockModelPrefixPattern.FindString(modelID); prefix != "" {
+		return getBedrockMantleModelCapabilities(modelID[len(prefix):])
 	}
 	return getOpenAIModelCapabilities(modelID)
 }
