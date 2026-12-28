@@ -3,6 +3,8 @@ package aisdk
 import (
 	"encoding/base64"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/grafana/ai-sdk/provider"
 )
@@ -36,6 +38,96 @@ func (f GeneratedFile) DataURL() string {
 		return ""
 	}
 	return fmt.Sprintf("data:%s;base64,%s", f.MediaType, data)
+}
+
+// Bytes returns the file content. It returns Data when set, and otherwise
+// decodes Base64, in the standard or URL-safe alphabet, with or without
+// padding. The result is empty for a file with no content.
+func (f GeneratedFile) Bytes() ([]byte, error) {
+	if f.Data != nil {
+		return f.Data, nil
+	}
+	normalized := strings.NewReplacer("-", "+", "_", "/", "\r", "", "\n", "").Replace(f.Base64)
+	// Padding is optional, but must be correct when present.
+	encoding := base64.RawStdEncoding
+	if strings.Contains(normalized, "=") {
+		encoding = base64.StdEncoding
+	}
+	data, err := encoding.DecodeString(normalized)
+	if err != nil {
+		return nil, fmt.Errorf("aisdk: decoding generated file: %w", err)
+	}
+	return data, nil
+}
+
+// Base64String returns the file content in standard base64 encoding. It
+// encodes Data when set, and otherwise returns Base64 unchanged.
+func (f GeneratedFile) Base64String() string {
+	if f.Data != nil {
+		return base64.StdEncoding.EncodeToString(f.Data)
+	}
+	return f.Base64
+}
+
+// Text returns the file content decoded as UTF-8, for text files such as SVG.
+// As the TextDecoder used upstream does, it drops a leading byte order mark
+// and replaces invalid sequences with U+FFFD.
+func (f GeneratedFile) Text() (string, error) {
+	data, err := f.Bytes()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(decodeUTF8(data), "\uFEFF"), nil
+}
+
+// decodeUTF8 decodes data as the WHATWG TextDecoder does: each maximal prefix
+// of an ill-formed sequence becomes one U+FFFD.
+func decodeUTF8(data []byte) string {
+	var text strings.Builder
+	text.Grow(len(data))
+	for len(data) > 0 {
+		r, size := utf8.DecodeRune(data)
+		if r == utf8.RuneError && size == 1 {
+			size = illFormedLen(data)
+		}
+		text.WriteRune(r)
+		data = data[size:]
+	}
+	return text.String()
+}
+
+// illFormedLen returns the length of the ill-formed sequence that starts data:
+// the lead byte and the continuation bytes that could still complete it.
+func illFormedLen(data []byte) int {
+	lead := data[0]
+	var need int
+	low, high := byte(0x80), byte(0xBF)
+	switch {
+	case lead >= 0xC2 && lead <= 0xDF:
+		need = 1
+	case lead >= 0xE0 && lead <= 0xEF:
+		need = 2
+		switch lead {
+		case 0xE0:
+			low = 0xA0
+		case 0xED:
+			high = 0x9F
+		}
+	case lead >= 0xF0 && lead <= 0xF4:
+		need = 3
+		switch lead {
+		case 0xF0:
+			low = 0x90
+		case 0xF4:
+			high = 0x8F
+		}
+	}
+	n := 1
+	for n <= need && n < len(data) && data[n] >= low && data[n] <= high {
+		n++
+		low, high = 0x80, 0xBF
+	}
+	return n
 }
 
 func generatedFileFromStreamData(data *provider.StreamFileData, mediaType string) GeneratedFile {
