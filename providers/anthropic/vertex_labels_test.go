@@ -85,3 +85,15 @@ func TestVertexLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestVertexOptions_JSON(t *testing.T) {
+	data, err := json.Marshal(VertexOptions{Labels: map[string]string{}})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"labels":{}}`, string(data))
+
+	var decoded VertexOptions
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.NotNil(t, decoded.Labels)
+
+	assert.ErrorContains(t, json.Unmarshal([]byte(`{"labels":{"team":null}}`), &decoded), "must be a string")
+}

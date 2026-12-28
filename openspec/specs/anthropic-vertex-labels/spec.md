@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This capability forwards billing attribution labels for Vertex Anthropic requests as the `x-vertex-ai-labels` header.
+Attribute Anthropic on Vertex usage in Google Cloud billing through request labels.
 
 ## Requirements
 

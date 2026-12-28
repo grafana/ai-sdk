@@ -17,11 +17,34 @@ const vertexLabelsHeader = "x-vertex-ai-labels"
 type VertexOptions struct {
 	// Labels attributes usage in Google Cloud billing. A non-nil map is sent as
 	// the x-vertex-ai-labels header, unless the call's Headers set that header.
-	Labels map[string]string `json:"labels,omitempty"`
+	Labels map[string]string `json:"labels,omitzero"`
 }
 
 // ProviderKey returns the provider options namespace.
 func (VertexOptions) ProviderKey() string { return "vertex" }
+
+// UnmarshalJSON rejects a null label value, which encoding/json would otherwise
+// decode as an empty string.
+func (o *VertexOptions) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Labels map[string]*string `json:"labels"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	o.Labels = nil
+	if raw.Labels == nil {
+		return nil
+	}
+	o.Labels = make(map[string]string, len(raw.Labels))
+	for key, value := range raw.Labels {
+		if value == nil {
+			return fmt.Errorf("label %q must be a string", key)
+		}
+		o.Labels[key] = *value
+	}
+	return nil
+}
 
 // vertexLabelOptions returns the request option for the labels of one call. It
 // goes before the call's headers, so that an explicit header replaces it.
