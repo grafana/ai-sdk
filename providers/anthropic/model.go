@@ -44,6 +44,7 @@ type model struct {
 	client        anthropic.Client
 	modelID       string
 	providerName  string
+	isVertex      bool
 	resolveModel  func(string) string
 	requestOpts   []option.RequestOption
 	authTokenFunc func(context.Context) (string, error)
@@ -246,6 +247,7 @@ func newVertexModel(modelID string, opts []Option) *model {
 		},
 		modelID:      modelID,
 		providerName: "anthropic.vertex",
+		isVertex:     true,
 		resolveModel: ResolveVertexModelID,
 		generateID:   defaultGenerateID,
 		capabilities: vertexProviderCapabilities,
@@ -304,6 +306,11 @@ func (m *model) DoStream(ctx context.Context, params provider.CallOptions) (*pro
 	if err != nil {
 		return nil, err
 	}
+	labelOpts, err := m.vertexLabelOptions(params.ProviderOptions)
+	if err != nil {
+		return nil, err
+	}
+	br.requestOptions = append(br.requestOptions, labelOpts...)
 
 	citDocs := extractCitationDocuments(params.Prompt)
 	var requestBody json.RawMessage
@@ -351,6 +358,11 @@ func (m *model) DoGenerate(ctx context.Context, params provider.CallOptions) (*p
 	if err != nil {
 		return nil, err
 	}
+	labelOpts, err := m.vertexLabelOptions(params.ProviderOptions)
+	if err != nil {
+		return nil, err
+	}
+	br.requestOptions = append(br.requestOptions, labelOpts...)
 
 	citDocs := extractCitationDocuments(params.Prompt)
 	var requestBody json.RawMessage
