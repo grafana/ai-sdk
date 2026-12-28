@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -306,4 +307,56 @@ func TestStreamText_AbortDuringStreamRetryDelay(t *testing.T) {
 	assert.Equal(t, []TextStreamPart{StreamStart{}, StreamAbort{Reason: context.Canceled.Error()}}, collectLifecycleParts(result))
 	assert.Equal(t, int32(1), calls.Load())
 	<-discarded
+}
+
+func TestStreamText_PreOutputStreamRetryStartsStepFromKeptAttempt(t *testing.T) {
+	var calls atomic.Int32
+	model := attemptModel(&calls, func(call int32) ([]provider.StreamPart, error) {
+		start := provider.StreamPart{Type: provider.PartStreamStart, Warnings: []provider.Warning{{Type: "other", Message: fmt.Sprintf("attempt %d", call)}}}
+		if call == 1 {
+			return []provider.StreamPart{start, {Type: provider.PartResponseMeta, ResponseID: "failed-id"}, retryableErrorPart()}, nil
+		}
+		return append([]provider.StreamPart{start}, recoveredParts()[1:]...), nil
+	})
+
+	result := StreamText(context.Background(), model, streamRetryTestOptions()...)
+	var warnings []string
+	for part := range result.FullStream() {
+		if start, ok := part.(StreamStartStep); ok {
+			for _, warning := range start.Warnings {
+				warnings = append(warnings, warning.Message)
+			}
+		}
+	}
+
+	require.NoError(t, result.Err())
+	assert.Equal(t, []string{"attempt 2"}, warnings)
+}
+
+func TestStreamText_CancellationKeepsHeldMessageMetadata(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := make(chan provider.StreamPart)
+	model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+		return &provider.StreamResult{Stream: ch}, nil
+	}}
+
+	result := StreamText(ctx, model, streamRetryTestOptions()...)
+	ch <- provider.StreamPart{Type: provider.PartCustom, Kind: anthropicMessageStartKind}
+	// The next part is received only after the held one has been processed.
+	ch <- provider.StreamPart{Type: provider.PartRaw, RawValue: json.RawMessage(`{}`)}
+	cancel()
+
+	var stepStarts, customs int
+	for part := range result.FullStream() {
+		switch part.(type) {
+		case StreamStartStep:
+			stepStarts++
+		case StreamCustom:
+			customs++
+		}
+	}
+
+	assert.Equal(t, 1, stepStarts)
+	assert.Equal(t, 1, customs)
 }

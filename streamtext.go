@@ -1035,6 +1035,12 @@ func (r *StreamTextResult) processStep(
 		r.emit(tsp)
 		r.callOnChunk(cfg, tsp)
 	}
+	startStep := func() {
+		if !*stepStarted {
+			*stepStarted = true
+			r.emit(StreamStartStep{Warnings: step.Warnings, Request: step.Request.forStepStart()})
+		}
+	}
 	flushMetadata := func() {
 		if heldMetadata != nil {
 			emitCustom(*heldMetadata)
@@ -1114,10 +1120,11 @@ loop:
 			if cfg.include != nil && cfg.include.RequestBody && streamResult.Request != nil && len(streamResult.Request.Body) > 0 {
 				step.Request.Body = streamResult.Request.Body
 			}
-			if !*stepStarted {
-				*stepStarted = true
-				r.emit(StreamStartStep{Warnings: step.Warnings, Request: step.Request.forStepStart()})
-			}
+		}
+		// An attempt that can still be discarded must not announce the step
+		// for its metadata alone.
+		if part.Type != provider.PartResponseMeta || !canRetry || attemptHasOutput {
+			startStep()
 		}
 		if part.Type != provider.PartResponseMeta && part.Type != provider.PartRaw {
 			flushMetadata()
@@ -1495,9 +1502,12 @@ loop:
 			r.reportStreamError(cfg, processingErr)
 		}
 	}
-	if ctx.Err() == nil {
-		flushMetadata()
+	// The attempt is kept, so deliver what it held back, also after a
+	// cancellation or a timeout.
+	if started || heldMetadata != nil {
+		startStep()
 	}
+	flushMetadata()
 
 	outputTimer.stop()
 	terminated := completed || pendingError != nil
