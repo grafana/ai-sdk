@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change anthropic-vertex-labels. Update Purpose after archive.
+This capability forwards billing attribution labels for Vertex Anthropic requests as the `x-vertex-ai-labels` header.
 
 ## Requirements
 
