@@ -1424,3 +1424,12 @@ Omitted function tools SHALL be excluded from allowed-tools selections with the 
 #### Scenario: Forced omitted function
 - **WHEN** tool choice forces an omitted function without an allowed-tools override
 - **THEN** the provider returns an error before making an HTTP request
+
+### Requirement: Azure reads cache breakpoints under openai
+
+For an Azure-identified model, the provider SHALL read `promptCacheBreakpoint` from `azure` and, when it is absent there, from `openai`. Other identities SHALL NOT read `azure` breakpoints.
+
+#### Scenario: Breakpoint under openai on Azure
+
+- **WHEN** a part sets a breakpoint under `openai` and other options under `azure`
+- **THEN** the request SHALL include the breakpoint
