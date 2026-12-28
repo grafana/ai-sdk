@@ -120,7 +120,8 @@ func TestModel_ToolErrorResults(t *testing.T) {
 									want = string(encoded)
 								}
 								var wire any = want
-								if location != "none" && location != "inactive" {
+								// Azure also reads a breakpoint set under openai.
+								if location != "none" && (location != "inactive" || namespace == "azure") {
 									wire = []any{map[string]any{"type": "input_text", "text": want, "prompt_cache_breakpoint": map[string]any{"mode": "explicit"}}}
 								}
 								expected = append(expected, map[string]any{"type": itemType, "call_id": part.ToolCallID, "output": wire})

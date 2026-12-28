@@ -437,7 +437,18 @@ type ignoredPartOption struct{}
 
 func (*ignoredPartOption) UnmarshalJSON([]byte) error { return nil }
 
+// openAIPartOptionsFor returns the part options under providerOptionsName. As
+// upstream does, Azure falls back to the openai key for promptCacheBreakpoint
+// only.
 func openAIPartOptionsFor(opts provider.ProviderOptions, providerOptionsName string) OpenAIPartOptions {
+	po := namespacedPartOptions(opts, providerOptionsName)
+	if providerOptionsName == "azure" && po.PromptCacheBreakpoint == nil {
+		po.PromptCacheBreakpoint = namespacedPartOptions(opts, "openai").PromptCacheBreakpoint
+	}
+	return po
+}
+
+func namespacedPartOptions(opts provider.ProviderOptions, providerOptionsName string) OpenAIPartOptions {
 	if raw, ok := opts[providerOptionsName].(provider.RawProviderOption); ok {
 		var po OpenAIPartOptions
 		// Additional tools are validated only on the paths that replay them.
