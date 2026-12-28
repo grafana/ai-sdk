@@ -77,7 +77,7 @@ func TestStreamText_RetryOnTransientError(t *testing.T) {
 	assert.Equal(t, int32(2), callCount.Load())
 }
 
-func TestStreamText_RetryablePartErrorIsNotRetried(t *testing.T) {
+func TestStreamText_RetryablePartErrorAfterOutputIsNotRetried(t *testing.T) {
 	var callCount atomic.Int32
 	retryable := true
 	model := &mockModel{
@@ -500,29 +500,23 @@ func TestGenerateText_RetryAndTimeout(t *testing.T) {
 	assert.Equal(t, int32(2), callCount.Load())
 }
 
-func TestStreamText_NegativeMaxRetriesTreatedAsZero(t *testing.T) {
+func TestStreamText_NegativeMaxRetriesFailsBeforeModelCall(t *testing.T) {
+	var callCount atomic.Int32
 	model := &mockModel{
 		streamFunc: func(_ context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
-			return nil, retryableAPIError("transient", nil)
+			callCount.Add(1)
+			return &provider.StreamResult{Stream: textStreamParts("unused")}, nil
 		},
 	}
 
-	result := StreamText(context.Background(), model,
+	gen, err := GenerateText(context.Background(), model,
 		WithModelMessages(provider.UserText("hi")),
 		WithMaxRetries(-5),
 	)
 
-	for range result.FullStream() {
-	}
-
-	err := result.Err()
-	require.Error(t, err)
-
-	var apiErr *provider.APICallError
-	require.ErrorAs(t, err, &apiErr, "negative maxRetries should behave as 0 (no retry, unwrapped error)")
-
-	var retryErr *RetryError
-	assert.False(t, errors.As(err, &retryErr), "should not be wrapped in RetryError")
+	require.ErrorContains(t, err, "maxRetries must be >= 0")
+	assert.Nil(t, gen)
+	assert.Zero(t, callCount.Load())
 }
 
 func TestStreamText_StepTimeoutResetsBetweenSteps(t *testing.T) {
