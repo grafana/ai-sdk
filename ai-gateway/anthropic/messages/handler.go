@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	aisdk "github.com/grafana/ai-sdk"
@@ -60,6 +61,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, 400)
 		return
 	}
+	in.fineGrainedToolStreaming = hasFineGrainedToolStreaming(req.Header)
 	stopSequences := slices.Clone(in.Stop)
 	call, err := h.runtime.Call(req.Context(), in.Model, options, execution.WithTranslator(messagesTranslator(in)))
 	if err != nil {
@@ -97,6 +99,17 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(encoded)
+}
+
+func hasFineGrainedToolStreaming(headers http.Header) bool {
+	for _, value := range headers.Values("Anthropic-Beta") {
+		for token := range strings.SplitSeq(value, ",") {
+			if strings.TrimSpace(token) == "fine-grained-tool-streaming-2025-05-14" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type usage struct {

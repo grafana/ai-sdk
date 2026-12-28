@@ -11,6 +11,20 @@ import (
 
 func messagesTranslator(in request) execution.Translator {
 	return func(target execution.Target, options provider.CallOptions) (provider.CallOptions, error) {
+		// The provider defaults eager streaming on, but Messages clients opt in.
+		if target.Type == execution.TargetAnthropic && in.Stream {
+			for i, tool := range in.Tools {
+				eager := in.fineGrainedToolStreaming
+				if tool.EagerInputStreaming != nil {
+					eager = *tool.EagerInputStreaming
+				}
+				raw := json.RawMessage(`{"eagerInputStreaming":false}`)
+				if eager {
+					raw = json.RawMessage(`{"eagerInputStreaming":true}`)
+				}
+				options.Tools[i].ProviderOptions = provider.BuildProviderOptions(provider.RawProviderOption{Key: "anthropic", Raw: raw})
+			}
+		}
 		var effort *provider.ReasoningEffort
 		if target.Type == execution.TargetAnthropic && in.OutputConfig != nil {
 			effort = in.OutputConfig.Effort
