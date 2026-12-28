@@ -447,3 +447,53 @@ func TestCatalogRoutes_Messages(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogRoutes_MessagesToolInputStreaming(t *testing.T) {
+	const beta = "fine-grained-tool-streaming-2025-05-14"
+	const body = `{"model":"team","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}],"tools":[
+		{"name":"Read"},
+		{"name":"Search","eager_input_streaming":true},
+		{"name":"Edit","eager_input_streaming":false},
+		{"name":"Write","eager_input_streaming":null}
+	]}`
+	for _, tc := range []struct {
+		name        string
+		headers     []string
+		wantDefault bool
+	}{
+		{name: "no beta"},
+		{name: "unrelated beta", headers: []string{beta + "-other"}},
+		{name: "beta in second header", headers: []string{"other", "first, " + beta + ", last"}, wantDefault: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, platformhost.TopologyCloud)
+			native := newFakeAnthropic(t)
+			useNativeAnthropic(t, native)
+			h.createTeamCatalog(t)
+			auth := bearer(h.host.AddServiceAccount("messages-client", testNamespace))
+			req := chatRequest(t, h.catalogURL("v1/messages")+"?beta=true", body, auth)
+			for _, value := range tc.headers {
+				req.Header.Add("Anthropic-Beta", value)
+			}
+			status, response := do(t, req)
+			require.Equal(t, http.StatusOK, status, response)
+			assert.Contains(t, response, "event: message_stop")
+
+			_, bodies := native.nativeCalls()
+			require.Len(t, bodies, 1)
+			var sent struct {
+				Tools []map[string]any `json:"tools"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(bodies[0]), &sent))
+			require.Len(t, sent.Tools, 4)
+			for i, eager := range []bool{tc.wantDefault, true, false, tc.wantDefault} {
+				if eager {
+					assert.Equal(t, true, sent.Tools[i]["eager_input_streaming"], sent.Tools[i]["name"])
+				} else {
+					assert.NotContains(t, sent.Tools[i], "eager_input_streaming", sent.Tools[i]["name"])
+				}
+			}
+			assert.NotContains(t, strings.Join(native.recorded(), "\n"), beta)
+		})
+	}
+}

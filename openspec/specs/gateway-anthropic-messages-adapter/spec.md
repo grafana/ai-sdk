@@ -5,8 +5,8 @@ Define the Anthropic Messages request subset, response and SSE mapping, the
 catalog model list that Anthropic clients use for discovery, error documents and
 client evidence over the shared Gateway runtime and host contract.
 The platform owns authentication, and the runtime owns selection, execution and
-stream lifecycle. Fields that tune only the Anthropic wire are accepted and not
-yet applied.
+stream lifecycle. The adapter applies selected Anthropic settings, including
+per-tool input streaming preferences.
 
 ## Requirements
 
@@ -22,7 +22,8 @@ catalog validation and catalog access decision, and declare `get` access on
 client SHALL address it by using `/apis/<group>/<version>/namespaces/<namespace>`
 as the Anthropic base URL. Any query string, including `?beta=true`, and the
 `anthropic-version` and `anthropic-beta` headers SHALL be accepted and SHALL NOT
-change the result. Another method or path SHALL NOT reach the adapter.
+change the result, except for the fine-grained tool streaming beta described
+below. Another method or path SHALL NOT reach the adapter.
 
 #### Scenario: Official client addresses the namespaced route
 - **WHEN** an official Anthropic client uses the namespaced API prefix as its base URL and creates a message
@@ -34,7 +35,7 @@ change the result. Another method or path SHALL NOT reach the adapter.
 - **AND** an unknown model or catalog fails without calling a provider
 
 #### Scenario: Beta query and headers
-- **WHEN** a request targets `v1/messages?beta=true` with `anthropic-beta` and `anthropic-version` headers
+- **WHEN** a request targets `v1/messages?beta=true` with an unrelated `anthropic-beta` value and an `anthropic-version` header
 - **THEN** the adapter serves it exactly as it would without them
 
 #### Scenario: Wrong method or media type
@@ -460,3 +461,24 @@ fields and the route SHALL ignore query parameters in this format.
 #### Scenario: Empty OpenAI list
 - **WHEN** a request without `anthropic-version` targets an accessible catalog with no effective model IDs
 - **THEN** the response is `200` with `{"object":"list","data":[]}`
+
+### Requirement: Client tool input streaming
+
+For streaming Messages requests to Anthropic, the adapter SHALL enable eager
+input streaming only for tools that opt in. A tool's explicit
+`eager_input_streaming` boolean SHALL override the default from the
+`fine-grained-tool-streaming-2025-05-14` token in `anthropic-beta`. The adapter
+SHALL NOT forward the caller's beta headers or apply this setting to unary
+requests or other targets.
+
+#### Scenario: Ordinary Read tool
+- **WHEN** a streaming request declares Read without either opt-in
+- **THEN** the native tool omits `eager_input_streaming`
+
+#### Scenario: Individual tool preferences
+- **WHEN** one tool opts in and another opts out
+- **THEN** only the first native tool carries `eager_input_streaming: true`
+
+#### Scenario: Beta default
+- **WHEN** the exact token appears among comma-separated or repeated beta headers
+- **THEN** tools with an omitted or null setting opt in and an explicit false still opts out

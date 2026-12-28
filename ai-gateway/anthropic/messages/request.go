@@ -27,6 +27,8 @@ type request struct {
 	TopP         *float64        `json:"top_p"`
 	TopK         *int            `json:"top_k"`
 	Stream       bool            `json:"stream"`
+
+	fineGrainedToolStreaming bool
 }
 
 type message struct {
@@ -46,11 +48,12 @@ type block struct {
 }
 
 type tool struct {
-	Type        toolType        `json:"type"`
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	InputSchema json.RawMessage `json:"input_schema"`
-	Strict      *bool           `json:"strict"`
+	Type                toolType        `json:"type"`
+	Name                string          `json:"name"`
+	Description         string          `json:"description"`
+	InputSchema         json.RawMessage `json:"input_schema"`
+	Strict              *bool           `json:"strict"`
+	EagerInputStreaming *bool           `json:"eager_input_streaming"`
 }
 
 type toolChoice struct {

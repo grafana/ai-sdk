@@ -2,8 +2,8 @@
 
 The Gateway's Messages adapter lets an Anthropic client call a configured
 Gateway model. The adapter serves text, client-executed tools, tool-result
-continuations and streaming. It accepts, but does not yet apply, the fields that
-tune only the Anthropic wire, such as thinking and cache control. The
+continuations and streaming. It accepts some Anthropic settings, such as
+thinking and cache control, without applying them. The
 [limitations](#what-is-accepted-and-not-applied) section lists each one.
 Do not treat the route as Claude Code compatible until those fields are applied
 and a compatibility pass is recorded.
@@ -51,8 +51,8 @@ claude
 Claude Code also sends requests for its smaller background model. Point that at a
 catalog alias too (Claude Code documents `ANTHROPIC_DEFAULT_HAIKU_MODEL` for it),
 or those calls fail with a 404 for an unknown model. Claude Code appends
-`?beta=true` and sends `anthropic-beta` headers; the adapter accepts both and
-ignores them.
+`?beta=true` and sends `anthropic-beta` headers. Only the fine-grained tool
+streaming beta affects how the adapter sends tools to Anthropic.
 
 Evidence so far: Claude Code 2.1.326 completed a multi-turn read-and-edit task
 through a local Gateway against a live Anthropic model, with every
@@ -131,6 +131,12 @@ configured fallback attempts.
   newlines.
 - Client function tools, `tool_choice` (`auto`, `any`, `tool`, `none`),
   `stop_sequences`, `temperature`, `top_p`, `top_k` and `stream`.
+- On streaming requests to Anthropic, set `eager_input_streaming: true` on a
+  tool to receive its arguments as they are generated. By default the adapter
+  omits this field. The `fine-grained-tool-streaming-2025-05-14` token in
+  `anthropic-beta` opts in all tools except those explicitly set to `false`.
+  The adapter does not forward the header. Unary calls and other targets
+  ignore this setting.
 - `disable_parallel_tool_use`, applied per target: Anthropic's own option,
   the supported Claude mapping on Bedrock, and the inverse of
   `parallelToolCalls` or `parallel_tool_calls` for OpenAI and OpenAI-compatible
@@ -176,7 +182,8 @@ provider call does not carry them:
 - `context_management`: ignored.
 - `output_config` fields other than `effort`: ignored.
 - `metadata`, including `user_id`, and `service_tier`: ignored.
-- `anthropic-beta`, `anthropic-version` and `?beta=true`: accepted, no effect.
+- `anthropic-version`, `?beta=true` and all `anthropic-beta` tokens except
+  `fine-grained-tool-streaming-2025-05-14` on Messages requests.
 
 Responses never contain thinking blocks. `stop_sequence` is reported when the
 provider identifies which caller-supplied sequence ended the turn. Otherwise,

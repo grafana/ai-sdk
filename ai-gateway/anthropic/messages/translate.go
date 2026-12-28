@@ -6,11 +6,40 @@ import (
 	"strings"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	"github.com/grafana/ai-sdk/internal/provideroptions"
 	"github.com/grafana/ai-sdk/provider"
+	"github.com/grafana/ai-sdk/providers/anthropic"
 )
 
 func messagesTranslator(in request) execution.Translator {
+	// Extensions can replace or reorder tools before an attempt is translated.
+	var eagerByName map[string]bool
+	if in.Stream && len(in.Tools) > 0 {
+		eagerByName = make(map[string]bool)
+		for _, tool := range in.Tools {
+			if tool.EagerInputStreaming != nil {
+				eagerByName[tool.Name] = *tool.EagerInputStreaming
+			}
+		}
+	}
 	return func(target execution.Target, options provider.CallOptions) (provider.CallOptions, error) {
+		// The provider defaults eager streaming on, but Messages clients opt in.
+		if target.Type == execution.TargetAnthropic && in.Stream {
+			for i, tool := range options.Tools {
+				if tool.Type != provider.ToolTypeFunction {
+					continue
+				}
+				eager, ok := eagerByName[tool.Name]
+				if !ok {
+					eager = in.fineGrainedToolStreaming
+				}
+				merged, err := withEagerInputStreaming(tool.ProviderOptions, eager)
+				if err != nil {
+					return options, err
+				}
+				options.Tools[i].ProviderOptions = merged
+			}
+		}
 		var effort *provider.ReasoningEffort
 		if target.Type == execution.TargetAnthropic && in.OutputConfig != nil {
 			effort = in.OutputConfig.Effort
@@ -93,4 +122,19 @@ func messagesTranslator(in request) execution.Translator {
 		options.ProviderOptions[namespace] = provider.RawProviderOption{Key: namespace, Raw: raw}
 		return options, nil
 	}
+}
+
+func withEagerInputStreaming(opts provider.ProviderOptions, eager bool) (provider.ProviderOptions, error) {
+	settings := anthropic.AnthropicToolOptions{EagerInputStreaming: &eager}
+	if opts == nil {
+		return provider.BuildProviderOptions(settings), nil
+	}
+	// The cache-only shorthand stores the type and TTL outside cacheControl.
+	if cache, ok := opts["anthropic"].(anthropic.AnthropicCacheControl); ok {
+		settings.CacheControl = &anthropic.CacheControlType{Type: cache.CacheType, TTL: cache.TTL}
+		merged := maps.Clone(opts)
+		merged["anthropic"] = settings
+		return merged, nil
+	}
+	return provideroptions.Merge(opts, provider.BuildProviderOptions(settings))
 }
