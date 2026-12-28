@@ -3,6 +3,7 @@ package aisdk
 import (
 	"encoding/base64"
 	"fmt"
+	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
 )
@@ -36,6 +37,40 @@ func (f GeneratedFile) DataURL() string {
 		return ""
 	}
 	return fmt.Sprintf("data:%s;base64,%s", f.MediaType, data)
+}
+
+// Bytes returns the file content. It returns Data when set, and otherwise
+// decodes Base64. The result is empty for a file with no content.
+func (f GeneratedFile) Bytes() ([]byte, error) {
+	if f.Data != nil {
+		return f.Data, nil
+	}
+	data, err := base64.StdEncoding.DecodeString(f.Base64)
+	if err != nil {
+		return nil, fmt.Errorf("aisdk: decoding generated file: %w", err)
+	}
+	return data, nil
+}
+
+// Base64String returns the file content in standard base64 encoding. It
+// encodes Data when set, and otherwise returns Base64 unchanged.
+func (f GeneratedFile) Base64String() string {
+	if f.Data != nil {
+		return base64.StdEncoding.EncodeToString(f.Data)
+	}
+	return f.Base64
+}
+
+// Text returns the file content decoded as UTF-8, for text files such as SVG.
+// As the TextDecoder used upstream does, it drops a leading byte order mark
+// and replaces invalid sequences with U+FFFD.
+func (f GeneratedFile) Text() (string, error) {
+	data, err := f.Bytes()
+	if err != nil {
+		return "", err
+	}
+	text := strings.ToValidUTF8(string(data), "\uFFFD")
+	return strings.TrimPrefix(text, "\uFEFF"), nil
 }
 
 func generatedFileFromStreamData(data *provider.StreamFileData, mediaType string) GeneratedFile {
